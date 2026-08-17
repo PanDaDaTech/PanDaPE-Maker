@@ -4,6 +4,7 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
+#include <objidl.h>
 #include <gdiplus.h>
 
 #include <algorithm>

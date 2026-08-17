@@ -3,6 +3,7 @@
 
 #include <Windows.h>
 #include <commctrl.h>
+#include <objidl.h>
 #include <gdiplus.h>
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
