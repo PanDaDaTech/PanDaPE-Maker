@@ -11,10 +11,23 @@ permissions:
   contents: read
 
 jobs:
-  windows-x64:
-    name: Windows x64 / Release
+  windows:
+    name: Windows XP-${{ matrix.name }} compatible
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 35
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86
+            cmake_arch: Win32
+            build_dir: ci-x86
+            subsystem: "5.01"
+          - name: x64
+            cmake_arch: x64
+            build_dir: ci-x64
+            subsystem: "5.02"
 
     steps:
       - name: Check out source
@@ -24,22 +37,31 @@ jobs:
         run: >-
           cmake
           -S .
-          -B out/build/ci-x64
+          -B out/build/${{ matrix.build_dir }}
           -G "Visual Studio 17 2022"
-          -A x64
-          -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/out/install/ci-x64"
+          -A ${{ matrix.cmake_arch }}
 
-      - name: Restore NuGet packages and build
-        run: cmake --build out/build/ci-x64 --config Release -- /restore /m
+      - name: Restore dependencies and build
+        run: cmake --build out/build/${{ matrix.build_dir }} --config Release -- /restore /m
+
+      - name: Verify XP-compatible PE imports
+        shell: pwsh
+        run: >-
+          ./scripts/verify-pe.ps1
+          -Executable "out/build/${{ matrix.build_dir }}/Release/PanDaPE-Maker.exe"
+          -ExpectedSubsystem "${{ matrix.subsystem }}"
 
       - name: Create portable archive
         shell: pwsh
-        run: Compress-Archive -Path out/build/ci-x64/Release/* -DestinationPath PanDaPE-Maker-windows-x64.zip
+        run: >-
+          Compress-Archive
+          -Path "out/build/${{ matrix.build_dir }}/Release/PanDaPE-Maker.exe"
+          -DestinationPath "PanDaPE-Maker-windows-${{ matrix.name }}.zip"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PanDaPE-Maker-windows-x64
-          path: PanDaPE-Maker-windows-x64.zip
+          name: PanDaPE-Maker-windows-${{ matrix.name }}
+          path: PanDaPE-Maker-windows-${{ matrix.name }}.zip
           if-no-files-found: error
           retention-days: 14

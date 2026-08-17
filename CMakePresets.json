@@ -7,34 +7,32 @@
   },
   "configurePresets": [
     {
+      "name": "vs2022-x86",
+      "displayName": "Visual Studio 2022 - Windows XP x86",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/out/build/vs2022-x86"
+    },
+    {
       "name": "vs2022-x64",
-      "displayName": "Visual Studio 2022 - x64",
+      "displayName": "Visual Studio 2022 - Windows XP x64",
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/out/build/vs2022-x64",
-      "cacheVariables": {
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/out/install/vs2022-x64"
-      }
+      "binaryDir": "${sourceDir}/out/build/vs2022-x64"
     }
   ],
   "buildPresets": [
     {
-      "name": "debug",
-      "configurePreset": "vs2022-x64",
-      "configuration": "Debug",
-      "nativeToolOptions": [
-        "/restore",
-        "/m"
-      ]
+      "name": "release-x86",
+      "configurePreset": "vs2022-x86",
+      "configuration": "Release",
+      "nativeToolOptions": ["/restore", "/m"]
     },
     {
-      "name": "release",
+      "name": "release-x64",
       "configurePreset": "vs2022-x64",
       "configuration": "Release",
-      "nativeToolOptions": [
-        "/restore",
-        "/m"
-      ]
+      "nativeToolOptions": ["/restore", "/m"]
     }
   ]
 }

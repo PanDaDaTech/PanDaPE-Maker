@@ -1,97 +1,140 @@
 # PanDaPE Maker
 
-PanDaPE Maker 是一个面向 Windows 的现代化 U 盘启动盘制作工具骨架，使用 C++20、Windows App SDK / WinUI 3、Mica 背景与标准 Fluent 控件。当前版本实现了管理员启动、ISO/IMG 文件选择、可移动设备发现、安全确认界面和在线构建；原始磁盘写入仍保持禁用，避免在分区、镜像校验和断电恢复策略完成前误写真实设备。
+PanDaPE Maker 是一个面向 Windows XP 到 Windows 11 的 U 盘启动盘制作工具骨架，使用 C++20、纯 Win32、GDI/GDI+、YY-Thunks 1.2.2 和 VC-LTL 5.3.1。
 
-## 系统兼容性说明
+项目采用 **Fluent 视觉语言**，但不再依赖 WinUI 3、UWP、WinRT 或 Windows App SDK。这样才能让同一套 x86/x64 源码和可执行程序覆盖 Windows XP 到 Windows 11。
 
-这里存在一个无法由链接器解决的技术边界：**WinUI 3 / Windows App SDK 不能运行在 Windows 7 上**。本项目使用的 Windows App SDK 1.8 最低要求是 Windows 10 1809（build 17763）。YY-Thunks 可以补齐部分旧版 Windows 缺失的 Win32 API，但不能移植 WinUI 3 的合成器、WinRT 类型和系统运行时。
+当前版本实现了：
 
-因此当前架构采用以下边界：
+- Fluent 风格标题、卡片、强调色、圆角按钮、状态条和响应式布局
+- ISO/IMG 文件选择
+- 可移动磁盘发现
+- 数据清除确认与管理员权限清单
+- Windows 11 DWM 圆角/系统背景的运行时探测
+- 旧系统 GDI/GDI+ 纯色降级
+- GitHub Actions x86/x64 构建与 PE 兼容性检查
 
-- `pandape_core` 仅使用 Windows 7 已有的 Win32 API。
-- `PanDaPEWorker` 是实际可面向 Windows 7 SP1+ 构建的隔离进程，并通过 `WindowsTargetPlatformMinVersion=6.1.7601.0` 让 YY-Thunks 选择 `YY_Thunks_for_Win7.obj`。
-- `PanDaPEMaker` 使用 WinUI 3，实际运行要求 Windows 10 1809+。
-- 最终 EXE 仍精确集成 YY-Thunks 1.2.2 和 VC-LTL 5.3.1，以满足 Win32 API thunk 与轻量 CRT 链接要求，但它们不会降低 WinUI 3 的系统版本要求。
+原始磁盘写入暂未启用。在系统盘排除、物理磁盘映射、卷锁定和写后校验完成前，程序不会写入真实磁盘。
 
-VC-LTL 也不是传统意义上“把全部 CRT 代码静态塞进 EXE”。它会替换 MSVC 的 CRT 链接库并复用系统自带的 `msvcrt.dll` / `ucrtbase.dll`，从而减少体积和运行库部署依赖。本项目按其官方建议使用 `/MT` 编译模型。
+## 为什么不能使用 WinUI 3
+
+WinUI 3 / Windows App SDK 的运行时最低要求远高于 Windows XP。YY-Thunks 能补齐部分 Win32 API，但不能移植 WinRT、DirectComposition、现代 XAML 或 Windows App Runtime。
+
+因此以下两个要求不能同时成立：
+
+- 使用真正的 WinUI 3 控件和 Mica 运行时
+- 同一程序运行在 Windows XP
+
+本项目选择兼容性优先：用 XP 自带的 Win32、Common Controls 和 GDI+ 实现接近 Fluent 的视觉；在 Windows 11 上再通过 `LoadLibrary` / `GetProcAddress` 动态启用 DWM 新特性。XP 加载器不会看到任何新系统 API 的静态导入。
+
+## 系统范围
+
+| 架构 | 最低目标 | PE 子系统 | YY-Thunks 对象 |
+|---|---|---:|---|
+| x86 | Windows XP | 5.01 | `YY_Thunks_for_WinXP.obj` |
+| x64 | Windows XP Professional x64 | 5.02 | `YY_Thunks_for_WinXP.obj` |
+
+建议实际支持基线为 Windows XP SP3 x86 和 Windows XP Professional x64 SP2。Windows 11 的 DWM 效果属于增强项，核心工作流不依赖它。
 
 ## 目录结构
 
 ```text
 PanDaPE-Maker/
-├─ .github/workflows/build.yml       # GitHub Actions：还原、构建、打包
+├─ .github/workflows/build.yml       # x86/x64 在线构建
+├─ scripts/verify-pe.ps1             # 子系统版本和 DLL 导入检查
 ├─ src/
 │  ├─ app/
-│  │  ├─ main.cpp                    # WinUI 3 / Mica / Fluent UI
-│  │  └─ PanDaPEMaker.manifest       # 管理员权限、DPI、系统兼容声明
-│  ├─ worker/main.cpp                 # Windows 7+ 兼容的隔离进程入口
+│  │  ├─ main.cpp                    # Win32/GDI+ 初始化
+│  │  ├─ FluentWindow.cpp/.hpp       # Fluent 风格窗口与控件
+│  │  ├─ ModernEffects.cpp/.hpp      # 动态 DPI、DWM/Mica 能力探测
+│  │  └─ PanDaPEMaker.manifest       # 管理员权限、Common Controls v6
 │  └─ core/
-│     ├─ include/pandape/core/       # 可复用磁盘领域接口
-│     └─ src/UsbDriveService.cpp     # 安全的可移动设备枚举
-├─ CMakeLists.txt                    # C++20 目标和 MSBuild 属性
-├─ CMakePresets.json                 # VS 2022 x64 Debug/Release 预设
-├─ Directory.Build.props             # WinAppSDK、YY-Thunks、VC-LTL NuGet 集成
-└─ NuGet.config                      # 固定使用 nuget.org v3 源
+│     ├─ include/pandape/core/       # 磁盘领域接口
+│     └─ src/UsbDriveService.cpp     # XP 可用的设备枚举
+├─ CMakeLists.txt
+├─ CMakePresets.json
+├─ Directory.Build.props             # YY-Thunks / VC-LTL NuGet 集成
+└─ NuGet.config
 ```
 
-后续写盘模块建议继续拆分为：
+## 依赖与链接方式
 
-```text
-src/core/
-├─ image/       # ISO/IMG 格式识别、哈希和流式读取
-├─ disk/        # 物理磁盘映射、锁卷、卸载、分区与格式化
-├─ boot/        # BIOS/UEFI 引导文件和分区策略
-└─ safety/      # 系统盘排除、容量校验、确认令牌、写后校验
-```
-
-## 核心依赖
-
-所有版本都在 `Directory.Build.props` 中精确锁定：
+依赖精确锁定在 `Directory.Build.props`：
 
 | 包 | 版本 | 用途 |
 |---|---:|---|
-| Microsoft.WindowsAppSDK | 1.8.260804001 | WinUI 3 和 Windows App SDK 运行时 |
-| Microsoft.Windows.CppWinRT | 2.0.250303.1 | C++/WinRT 投影和构建支持 |
-| YY-Thunks | 1.2.2 | 缺失 Win32 API 的 thunk 链接 |
-| VC-LTL | 5.3.1 | 轻量 CRT 链接 |
+| YY-Thunks | 1.2.2 | 为旧 Windows 补齐现代 MSVC 可能引用的 Win32 API |
+| VC-LTL | 5.3.1 | 使用系统 CRT，避免部署 UCRT/VCRUNTIME DLL 并减小体积 |
 
-采用 `Directory.Build.props` 是 YY-Thunks 与 VC-LTL 官方文档为 CMake + Visual Studio 生成器推荐的方式。只把库名写进 `target_link_libraries` 并不完整，因为两个 NuGet 包都需要在 MSBuild 阶段导入自己的 `.props` / `.targets`。两个可执行目标都链接 YY-Thunks 与 VC-LTL；只有 UI 目标加载 WinAppSDK。
+YY-Thunks 和 VC-LTL 的 NuGet 包需要导入原生 `.props` / `.targets`，所以项目必须使用 Visual Studio CMake 生成器，并在构建时向 MSBuild 传入 `/restore`。
+
+`CMAKE_MSVC_RUNTIME_LIBRARY` 设置为 `/MT`，VC-LTL 随后替换默认 CRT 链接输入。CI 会拒绝包含以下导入的产物：
+
+- `api-ms-win-crt-*`
+- `ucrtbase.dll`
+- `vcruntime140*.dll`
+- `msvcp140*.dll`
+- `concrt140*.dll`
 
 ## 本地构建
 
-需要安装：
-
-- Visual Studio 2022，勾选“使用 C++ 的桌面开发”和 Windows 10/11 SDK
-- CMake 3.25 或更新版本（可以使用 Visual Studio 自带版本）
-- 网络访问，用于首次还原 NuGet 包
+需要 Visual Studio 2022 的 C++ 桌面工具链、Windows SDK 和 CMake 3.25+。
 
 ```powershell
+# Windows XP x86 / 32 位
+cmake --preset vs2022-x86
+cmake --build --preset release-x86
+
+# Windows XP x64 / 64 位
 cmake --preset vs2022-x64
-cmake --build --preset release
+cmake --build --preset release-x64
 ```
 
-`release` 预设会向 MSBuild 传入 `/restore`，自动还原 WinAppSDK、YY-Thunks 和 VC-LTL。必须使用 Visual Studio 生成器；Ninja 不会执行原生 NuGet/MSBuild 集成。
+输出目录：
+
+```text
+out/build/vs2022-x86/Release/PanDaPE-Maker.exe
+out/build/vs2022-x64/Release/PanDaPE-Maker.exe
+```
+
+## UI 降级策略
+
+| 系统 | 绘制路径 | 效果 |
+|---|---|---|
+| Windows 11 | Win32 + GDI/GDI+ + 动态 DWM | 圆角窗口、系统背景能力、Fluent 卡片和按钮 |
+| Windows Vista - 10 | Win32 + GDI/GDI+ | Fluent 卡片、圆角控件、强调色、ClearType 字体 |
+| Windows XP | Win32 + GDI/GDI+ | 相同布局和交互，系统字体自动回退，纯色背景 |
+
+动态能力探测代码只通过 `LoadLibraryW` 和 `GetProcAddress` 调用新 API。不要在后续代码中直接链接 `dwmapi.lib`、WinRT 或 Windows App SDK，否则会破坏 XP 加载兼容性。
 
 ## GitHub Actions
 
-`.github/workflows/build.yml` 在以下情况下运行：
+`.github/workflows/build.yml` 使用矩阵生成：
 
-- 推送到 `main`
-- 创建或更新 Pull Request
-- 推送 `v*` 标签
-- 手动触发 `workflow_dispatch`
+- `PanDaPE-Maker-windows-x86`
+- `PanDaPE-Maker-windows-x64`
 
-成功后会生成名为 `PanDaPE-Maker-windows-x64` 的可下载 artifact。工作流直接打包 `Release` 输出目录；Windows App SDK 设置为 self-contained，因此压缩包会同时携带所需运行时文件。
+每个任务都会：
 
-## 安全路线图
+1. 还原 YY-Thunks 1.2.2 和 VC-LTL 5.3.1。
+2. 使用 Visual Studio 2022 Release 构建。
+3. 检查 x86 子系统为 5.01、x64 为 5.02。
+4. 检查不存在现代 UCRT/VC Runtime 静态导入。
+5. 上传单文件 ZIP artifact。
 
-原始磁盘写入是破坏性操作。在启用“开始制作”前，至少应完成：
+PE 检查只能证明加载器和导入表满足 XP 基线。发布前仍需要在 XP x86、XP x64、Windows 7 和 Windows 11 虚拟机上进行启动、文件选择、U 盘枚举和高 DPI 回归测试。
 
-1. 从盘符追踪到唯一物理磁盘编号，并排除系统盘、页面文件盘和非 USB 固定磁盘。
-2. 验证镜像格式、大小和可选 SHA-256。
-3. 使用独占卷锁、卸载卷、分区和格式化 API，并提供可取消的分块写入。
-4. 写入后重新读取关键区域校验，记录可诊断日志。
-5. 对所有破坏性步骤编写虚拟磁盘集成测试，禁止 CI 接触真实可移动设备。
+## 后续写盘模块
+
+```text
+src/core/
+├─ image/       # ISO/IMG 识别、哈希和流式读取
+├─ disk/        # 物理磁盘映射、锁卷、卸载、分区与格式化
+├─ boot/        # BIOS/UEFI 引导策略
+└─ safety/      # 系统盘排除、容量校验、确认令牌、写后校验
+```
+
+所有磁盘 API 必须以 Windows XP 可用接口为基线。新系统增强功能必须动态解析，并提供旧系统回退路径。
 
 ## License
 
