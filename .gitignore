@@ -1,0 +1,30 @@
+# CMake / Visual Studio output
+/out/
+/build/
+/.vs/
+/CMakeUserPresets.json
+
+# NuGet packages and generated artifacts
+/packages/
+*.nupkg
+*.snupkg
+
+# Visual Studio user state
+*.suo
+*.user
+*.VC.db
+*.VC.VC.opendb
+
+# Compiler output
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+*.exp
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/

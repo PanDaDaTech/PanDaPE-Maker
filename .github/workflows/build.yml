@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Windows x64 / Release
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: >-
+          cmake
+          -S .
+          -B out/build/ci-x64
+          -G "Visual Studio 17 2022"
+          -A x64
+          -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/out/install/ci-x64"
+
+      - name: Restore NuGet packages and build
+        run: cmake --build out/build/ci-x64 --config Release -- /restore /m
+
+      - name: Create portable archive
+        shell: pwsh
+        run: Compress-Archive -Path out/build/ci-x64/Release/* -DestinationPath PanDaPE-Maker-windows-x64.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PanDaPE-Maker-windows-x64
+          path: PanDaPE-Maker-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
