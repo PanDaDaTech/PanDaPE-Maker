@@ -92,6 +92,9 @@ target_link_options(PanDaPEMaker PRIVATE
 # final PE subsystem to 5.01 for x86 and 5.02 for x64.
 set_target_properties(PanDaPEMaker PROPERTIES
     OUTPUT_NAME "PanDaPE-Maker"
+    VS_GLOBAL_EnableUAC "true"
+    VS_GLOBAL_UACExecutionLevel "RequireAdministrator"
+    VS_GLOBAL_UACUIAccess "false"
     VS_GLOBAL_WindowsTargetPlatformMinVersion "5.1.2600.0"
 )
 
