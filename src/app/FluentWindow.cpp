@@ -524,12 +524,12 @@ namespace pandape::ui
         RECT accentBar{scale(48), scale(485), scale(52), scale(533)};
         Gdiplus::SolidBrush accentBrush{
             Gdiplus::Color{255, GetRValue(m_statusAccent), GetGValue(m_statusAccent), GetBValue(m_statusAccent)}};
-        graphics.FillRectangle(
-            &accentBrush,
+        const Gdiplus::Rect accentRectangle{
             accentBar.left,
             accentBar.top,
             accentBar.right - accentBar.left,
-            accentBar.bottom - accentBar.top);
+            accentBar.bottom - accentBar.top};
+        graphics.FillRectangle(&accentBrush, accentRectangle);
 
         RECT statusTitle{scale(64), scale(480), client.right - scale(52), scale(505)};
         drawText(memoryDc, m_statusTitle.c_str(), statusTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
