@@ -428,7 +428,7 @@ namespace pandape::ui
             {
                 return HTCLIENT;
             }
-            if (y < toolbarHeight && x < client.right - scale(112))
+            if (y < toolbarHeight)
             {
                 return HTCAPTION;
             }
@@ -445,7 +445,9 @@ namespace pandape::ui
                 // same button. This avoids accidental close/minimize while the
                 // pointer is being dragged across the custom title bar.
                 m_pressedCaptionButton = button;
+                m_hoveredCaptionButton = button;
                 ::SetCapture(m_window);
+                ::InvalidateRect(m_window, nullptr, FALSE);
                 return 0;
             }
             break;
@@ -474,6 +476,7 @@ namespace pandape::ui
                         : SC_CLOSE;
                     ::PostMessageW(m_window, WM_SYSCOMMAND, command, 0);
                 }
+                ::InvalidateRect(m_window, nullptr, FALSE);
                 return 0;
             }
 
@@ -515,6 +518,28 @@ namespace pandape::ui
         case WM_CAPTURECHANGED:
         case WM_CANCELMODE:
             m_pressedCaptionButton = CaptionButton::None;
+            ::InvalidateRect(m_window, nullptr, FALSE);
+            return 0;
+
+        case WM_MOUSEMOVE:
+        {
+            const CaptionButton hovered = hitCaptionButton(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            if (hovered != m_hoveredCaptionButton)
+            {
+                m_hoveredCaptionButton = hovered;
+                ::InvalidateRect(m_window, nullptr, FALSE);
+            }
+            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, m_window, 0};
+            ::TrackMouseEvent(&tracking);
+            return 0;
+        }
+
+        case WM_MOUSELEAVE:
+            if (m_hoveredCaptionButton != CaptionButton::None)
+            {
+                m_hoveredCaptionButton = CaptionButton::None;
+                ::InvalidateRect(m_window, nullptr, FALSE);
+            }
             return 0;
 
         case WM_LBUTTONDBLCLK:
@@ -736,12 +761,24 @@ namespace pandape::ui
         drawText(memoryDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         drawText(memoryDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-        const int minimizeLeft = client.right - scale(112);
-        const int closeLeft = client.right - scale(56);
-        RECT minimizeGlyph{minimizeLeft, scale(8), minimizeLeft + scale(56), scale(56)};
-        RECT closeGlyph{closeLeft, scale(8), closeLeft + scale(56), scale(56)};
-        drawText(memoryDc, L"\uE921", minimizeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-        drawText(memoryDc, L"\uE8BB", closeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        const RECT minimizeGlyph = captionButtonBounds(CaptionButton::Minimize);
+        const RECT closeGlyph = captionButtonBounds(CaptionButton::Close);
+        const auto drawCaptionButton = [&](CaptionButton button, const RECT& bounds, const wchar_t* glyph)
+        {
+            const bool pressed = m_pressedCaptionButton == button;
+            const bool hovered = m_hoveredCaptionButton == button;
+            if (pressed || hovered)
+            {
+                const bool dark = GetRValue(backgroundColor) < 100;
+                const COLORREF fill = button == CaptionButton::Close
+                    ? (dark ? RGB(118, 52, 52) : RGB(253, 232, 232))
+                    : (dark ? RGB(67, 67, 67) : RGB(231, 237, 246));
+                fillRoundedRectangle(graphics, bounds, scale(6), fill);
+            }
+            drawText(memoryDc, glyph, bounds, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        };
+        drawCaptionButton(CaptionButton::Minimize, minimizeGlyph, L"\uE921");
+        drawCaptionButton(CaptionButton::Close, closeGlyph, L"\uE8BB");
 
         const auto drawNavigation = [&](HDC dc, Gdiplus::Graphics& targetGraphics)
         {
@@ -1104,20 +1141,48 @@ namespace pandape::ui
         ::InvalidateRect(m_window, nullptr, TRUE);
     }
 
-    FluentWindow::CaptionButton FluentWindow::hitCaptionButton(int x, int y) const
+    RECT FluentWindow::captionButtonBounds(CaptionButton button) const
     {
-        if (y < 0 || y >= scale(64) || m_window == nullptr)
+        if (m_window == nullptr)
         {
-            return CaptionButton::None;
+            return {};
         }
 
         RECT client{};
         ::GetClientRect(m_window, &client);
-        if (x >= client.right - scale(56) && x < client.right)
+        const int margin = scale(8);
+        const int width = scale(42);
+        const int gap = scale(4);
+        const int top = scale(11);
+        const int bottom = scale(53);
+        const int closeLeft = client.right - margin - width;
+        if (button == CaptionButton::Close)
+        {
+            return RECT{closeLeft, top, closeLeft + width, bottom};
+        }
+        if (button == CaptionButton::Minimize)
+        {
+            const int minimizeLeft = closeLeft - gap - width;
+            return RECT{minimizeLeft, top, minimizeLeft + width, bottom};
+        }
+        return {};
+    }
+
+    FluentWindow::CaptionButton FluentWindow::hitCaptionButton(int x, int y) const
+    {
+        if (y < 0 || y >= scale(64))
+        {
+            return CaptionButton::None;
+        }
+
+        const POINT point{x, y};
+        const RECT close = captionButtonBounds(CaptionButton::Close);
+        if (::PtInRect(&close, point) != FALSE)
         {
             return CaptionButton::Close;
         }
-        if (x >= client.right - scale(112) && x < client.right - scale(56))
+        const RECT minimize = captionButtonBounds(CaptionButton::Minimize);
+        if (::PtInRect(&minimize, point) != FALSE)
         {
             return CaptionButton::Minimize;
         }
