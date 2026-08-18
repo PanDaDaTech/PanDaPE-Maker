@@ -26,12 +26,17 @@ namespace
     constexpr int progressId = 1006;
     constexpr int startButtonId = 1007;
 
-    constexpr COLORREF backgroundColor = RGB(243, 243, 243);
+    // The remote-console reference uses a cool, very light chrome with crisp
+    // white work surfaces.  Keep the palette deliberately small so the UI
+    // stays readable on older Windows themes too.
+    constexpr COLORREF backgroundColor = RGB(245, 248, 251);
+    constexpr COLORREF sidebarColor = RGB(241, 246, 250);
+    constexpr COLORREF toolbarColor = RGB(248, 250, 253);
     constexpr COLORREF cardColor = RGB(255, 255, 255);
-    constexpr COLORREF textColor = RGB(31, 31, 31);
-    constexpr COLORREF mutedTextColor = RGB(96, 96, 96);
-    constexpr COLORREF accentColor = RGB(0, 103, 192);
-    constexpr COLORREF borderColor = RGB(218, 218, 218);
+    constexpr COLORREF textColor = RGB(24, 26, 28);
+    constexpr COLORREF mutedTextColor = RGB(92, 101, 112);
+    constexpr COLORREF accentColor = RGB(59, 124, 246);
+    constexpr COLORREF borderColor = RGB(222, 226, 231);
 
     void addRoundedRectangle(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& rect, float radius)
     {
@@ -58,6 +63,33 @@ namespace
         addRoundedRectangle(path, rect, static_cast<Gdiplus::REAL>(radius));
         Gdiplus::SolidBrush brush{Gdiplus::Color{255, GetRValue(color), GetGValue(color), GetBValue(color)}};
         graphics.FillPath(&brush, &path);
+    }
+
+    void strokeRoundedRectangle(
+        Gdiplus::Graphics& graphics,
+        const RECT& bounds,
+        int radius,
+        COLORREF color)
+    {
+        const Gdiplus::RectF rect{
+            static_cast<Gdiplus::REAL>(bounds.left) + 0.5F,
+            static_cast<Gdiplus::REAL>(bounds.top) + 0.5F,
+            static_cast<Gdiplus::REAL>(bounds.right - bounds.left - 1),
+            static_cast<Gdiplus::REAL>(bounds.bottom - bounds.top - 1)};
+        Gdiplus::GraphicsPath path;
+        addRoundedRectangle(path, rect, static_cast<Gdiplus::REAL>(radius));
+        Gdiplus::Pen pen{Gdiplus::Color{255, GetRValue(color), GetGValue(color), GetBValue(color)}, 1.0F};
+        graphics.DrawPath(&pen, &path);
+    }
+
+    void drawLine(HDC dc, int x1, int y1, int x2, int y2, COLORREF color, int width = 1)
+    {
+        const HPEN pen = ::CreatePen(PS_SOLID, width, color);
+        const HGDIOBJ previous = ::SelectObject(dc, pen);
+        ::MoveToEx(dc, x1, y1, nullptr);
+        ::LineTo(dc, x2, y2);
+        ::SelectObject(dc, previous);
+        ::DeleteObject(pen);
     }
 
     void drawText(
@@ -172,8 +204,8 @@ namespace pandape::ui
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            920,
-            690,
+            1280,
+            780,
             nullptr,
             nullptr,
             m_instance,
@@ -225,8 +257,8 @@ namespace pandape::ui
         case WM_GETMINMAXINFO:
         {
             auto info = reinterpret_cast<MINMAXINFO*>(lParam);
-            info->ptMinTrackSize.x = scale(760);
-            info->ptMinTrackSize.y = scale(660);
+            info->ptMinTrackSize.x = scale(980);
+            info->ptMinTrackSize.y = scale(680);
             return 0;
         }
 
@@ -408,15 +440,15 @@ namespace pandape::ui
         ::DeleteObject(m_smallFont);
 
         m_titleFont = ::CreateFontW(
-            -scale(28), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            -scale(30), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_bodyFont = ::CreateFontW(
-            -scale(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            -scale(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_labelFont = ::CreateFontW(
-            -scale(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            -scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_smallFont = ::CreateFontW(
@@ -454,18 +486,21 @@ namespace pandape::ui
         RECT client{};
         ::GetClientRect(m_window, &client);
         const int width = client.right - client.left;
-        const int margin = scale(48);
-        const int buttonWidth = scale(104);
+        const int sidebar = scale(238);
+        const int mainLeft = sidebar + scale(42);
+        const int mainRight = scale(36);
+        const int buttonWidth = scale(92);
         const int fieldHeight = scale(38);
-        const int contentWidth = width - margin * 2;
+        const int contentWidth = width - mainLeft - mainRight;
+        const int fieldWidth = contentWidth - buttonWidth - scale(56);
 
-        ::MoveWindow(m_imagePath, margin, scale(232), contentWidth - buttonWidth - scale(12), fieldHeight, TRUE);
-        ::MoveWindow(m_browseButton, width - margin - buttonWidth, scale(232), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_driveSelector, margin, scale(315), contentWidth - buttonWidth - scale(12), scale(240), TRUE);
-        ::MoveWindow(m_refreshButton, width - margin - buttonWidth, scale(315), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_confirmation, margin, scale(378), contentWidth, scale(28), TRUE);
-        ::MoveWindow(m_progress, margin, scale(423), contentWidth, scale(8), TRUE);
-        ::MoveWindow(m_startButton, width - margin - scale(142), client.bottom - scale(64), scale(142), scale(40), TRUE);
+        ::MoveWindow(m_imagePath, mainLeft + scale(22), scale(265), fieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_browseButton, mainLeft + scale(22) + fieldWidth + scale(12), scale(265), buttonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_driveSelector, mainLeft + scale(22), scale(392), fieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_refreshButton, mainLeft + scale(22) + fieldWidth + scale(12), scale(392), buttonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_confirmation, mainLeft + scale(22), scale(439), contentWidth - scale(44), scale(28), TRUE);
+        ::MoveWindow(m_progress, mainLeft + scale(22), scale(511), contentWidth - scale(44), scale(6), TRUE);
+        ::MoveWindow(m_startButton, mainLeft + contentWidth - scale(126), scale(554), scale(126), scale(40), TRUE);
     }
 
     void FluentWindow::paintWindow() const
@@ -540,6 +575,107 @@ namespace pandape::ui
             L"  |  C++20  |  YY-Thunks 1.2.2  |  VC-LTL 5.3.1";
         RECT footerBounds{scale(48), client.bottom - scale(58), client.right - scale(210), client.bottom - scale(28)};
         drawText(memoryDc, footer.c_str(), footerBounds, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+
+        // Redraw the client area as a compact remote-console inspired workspace.
+        // Controls remain native children, so the existing device and image workflow
+        // stays accessible while the surrounding chrome is fully custom drawn.
+        const int toolbarHeight = scale(70);
+        const int sidebarWidth = scale(238);
+        const int mainLeft = sidebarWidth + scale(42);
+        const int mainRight = scale(36);
+        const int mainWidth = client.right - mainLeft - mainRight;
+        Gdiplus::SolidBrush toolbarBrush{Gdiplus::Color{255, GetRValue(toolbarColor), GetGValue(toolbarColor), GetBValue(toolbarColor)}};
+        Gdiplus::SolidBrush sidebarBrush{Gdiplus::Color{255, GetRValue(sidebarColor), GetGValue(sidebarColor), GetBValue(sidebarColor)}};
+        Gdiplus::SolidBrush mainBrush{Gdiplus::Color{255, GetRValue(backgroundColor), GetGValue(backgroundColor), GetBValue(backgroundColor)}};
+        graphics.FillRectangle(&toolbarBrush, 0, 0, client.right, toolbarHeight);
+        graphics.FillRectangle(&sidebarBrush, 0, toolbarHeight, sidebarWidth, client.bottom - toolbarHeight);
+        graphics.FillRectangle(&mainBrush, sidebarWidth, toolbarHeight, client.right - sidebarWidth, client.bottom - toolbarHeight);
+        drawLine(memoryDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
+        drawLine(memoryDc, sidebarWidth - 1, toolbarHeight, sidebarWidth - 1, client.bottom, RGB(232, 236, 241));
+
+        Gdiplus::SolidBrush logoBrush{Gdiplus::Color{255, 0, 139, 255}};
+        const int logoX = scale(78);
+        const int logoY = scale(21);
+        Gdiplus::GraphicsPath logo;
+        Gdiplus::Point logoPoints[]{{logoX, logoY + scale(10)}, {logoX + scale(18), logoY}, {logoX + scale(29), logoY + scale(16)}, {logoX + scale(17), logoY + scale(27)}};
+        logo.AddPolygon(logoPoints, static_cast<INT>(std::size(logoPoints)));
+        graphics.FillPath(&logoBrush, &logo);
+        drawLine(memoryDc, scale(28), scale(35), scale(48), scale(35), textColor, scale(2));
+        drawLine(memoryDc, scale(28), scale(35), scale(37), scale(26), textColor, scale(2));
+        drawLine(memoryDc, scale(28), scale(35), scale(37), scale(44), textColor, scale(2));
+        RECT product{scale(122), scale(16), scale(280), scale(54)};
+        drawText(memoryDc, L"PanDaPE Maker", product, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+        const int toolX = client.right - scale(232);
+        RECT refreshGlyph{toolX, scale(18), toolX + scale(32), scale(52)};
+        drawText(memoryDc, L"\u21bb", refreshGlyph, m_titleFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        RECT windowGlyph{toolX + scale(63), scale(22), toolX + scale(91), scale(48)};
+        strokeRoundedRectangle(graphics, windowGlyph, scale(5), textColor);
+        RECT menuGlyph{toolX + scale(126), scale(18), toolX + scale(158), scale(52)};
+        drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(7), menuGlyph.right, menuGlyph.top + scale(7), textColor, scale(2));
+        drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(17), menuGlyph.right, menuGlyph.top + scale(17), textColor, scale(2));
+        drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(27), menuGlyph.right, menuGlyph.top + scale(27), textColor, scale(2));
+
+        RECT taskCard{scale(14), scale(88), sidebarWidth - scale(14), scale(205)};
+        fillRoundedRectangle(graphics, taskCard, scale(6), accentColor);
+        RECT taskTitle{scale(32), scale(110), sidebarWidth - scale(20), scale(143)};
+        drawText(memoryDc, L"\u5f53\u524d\u4efb\u52a1", taskTitle, m_labelFont, RGB(255, 255, 255), DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT taskText{scale(32), scale(146), sidebarWidth - scale(18), scale(181)};
+        drawText(memoryDc, L"\u521b\u5efa\u53ef\u542f\u52a8\u7684 Windows U \u76d8", taskText, m_smallFont, RGB(235, 245, 255), DT_LEFT | DT_WORDBREAK);
+        RECT expandGlyph{sidebarWidth - scale(52), scale(98), sidebarWidth - scale(20), scale(132)};
+        drawText(memoryDc, L"\u2197", expandGlyph, m_bodyFont, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+
+        RECT navHeader{scale(28), scale(235), sidebarWidth - scale(18), scale(269)};
+        drawText(memoryDc, L"\u6211\u7684\u5de5\u5177", navHeader, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT selected{scale(12), scale(278), sidebarWidth - scale(12), scale(326)};
+        fillRoundedRectangle(graphics, selected, scale(6), RGB(225, 235, 250));
+        RECT selectedIcon{scale(30), scale(291), scale(50), scale(311)};
+        strokeRoundedRectangle(graphics, selectedIcon, scale(4), accentColor);
+        RECT selectedText{scale(64), scale(278), sidebarWidth - scale(18), scale(326)};
+        drawText(memoryDc, L"\u5236\u4f5c\u542f\u52a8\u76d8", selectedText, m_bodyFont, accentColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT iconOne{scale(30), scale(344), scale(50), scale(364)};
+        RECT iconTwo{scale(30), scale(392), scale(50), scale(412)};
+        strokeRoundedRectangle(graphics, iconOne, scale(4), mutedTextColor);
+        strokeRoundedRectangle(graphics, iconTwo, scale(4), mutedTextColor);
+        RECT navOne{scale(64), scale(334), sidebarWidth - scale(18), scale(374)};
+        RECT navTwo{scale(64), scale(382), sidebarWidth - scale(18), scale(422)};
+        drawText(memoryDc, L"\u955c\u50cf\u7ba1\u7406", navOne, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        drawText(memoryDc, L"\u5e2e\u52a9\u4e0e\u8bbe\u7f6e", navTwo, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+        RECT mainTitle{mainLeft, scale(98), client.right - mainRight, scale(145)};
+        drawText(memoryDc, L"\u5236\u4f5c\u542f\u52a8\u76d8", mainTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT mainSubtitle{mainLeft, scale(145), client.right - mainRight, scale(174)};
+        drawText(memoryDc, L"\u9009\u62e9\u955c\u50cf\u548c\u53ef\u79fb\u52a8\u8bbe\u5907\uff0c\u5feb\u901f\u521b\u5efa\u53ef\u542f\u52a8\u7684 Windows \u5b89\u88c5\u4ecb\u8d28\u3002", mainSubtitle, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        RECT activeTab{mainLeft, scale(184), mainLeft + scale(72), scale(214)};
+        drawText(memoryDc, L"\u5e38\u89c4", activeTab, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        fillRoundedRectangle(graphics, RECT{mainLeft + scale(2), scale(211), mainLeft + scale(32), scale(215)}, scale(2), accentColor);
+        RECT inactiveTab{mainLeft + scale(112), scale(184), mainLeft + scale(235), scale(214)};
+        drawText(memoryDc, L"\u9ad8\u7ea7\u9009\u9879", inactiveTab, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+        RECT imageCard{mainLeft, scale(230), mainLeft + mainWidth, scale(328)};
+        RECT driveCard{mainLeft, scale(345), mainLeft + mainWidth, scale(482)};
+        RECT newStatusCard{mainLeft, scale(499), mainLeft + mainWidth, scale(535)};
+        fillRoundedRectangle(graphics, imageCard, scale(7), cardColor);
+        fillRoundedRectangle(graphics, driveCard, scale(7), cardColor);
+        fillRoundedRectangle(graphics, newStatusCard, scale(7), cardColor);
+        strokeRoundedRectangle(graphics, imageCard, scale(7), borderColor);
+        strokeRoundedRectangle(graphics, driveCard, scale(7), borderColor);
+        strokeRoundedRectangle(graphics, newStatusCard, scale(7), borderColor);
+        RECT imageLabelNew{mainLeft + scale(22), scale(236), mainLeft + mainWidth - scale(22), scale(262)};
+        drawText(memoryDc, L"\u542f\u52a8\u955c\u50cf", imageLabelNew, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT imageHelp{mainLeft + scale(130), scale(236), mainLeft + mainWidth - scale(22), scale(262)};
+        drawText(memoryDc, L"ISO \u6216 IMG \u683c\u5f0f", imageHelp, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT driveLabelNew{mainLeft + scale(22), scale(352), mainLeft + mainWidth - scale(22), scale(382)};
+        drawText(memoryDc, L"\u76ee\u6807 U \u76d8", driveLabelNew, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT driveHelp{mainLeft + scale(130), scale(352), mainLeft + mainWidth - scale(22), scale(382)};
+        drawText(memoryDc, L"\u4ec5\u663e\u793a\u53ef\u79fb\u52a8\u8bbe\u5907", driveHelp, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+        Gdiplus::SolidBrush statusBrush{Gdiplus::Color{255, GetRValue(m_statusAccent), GetGValue(m_statusAccent), GetBValue(m_statusAccent)}};
+        graphics.FillRectangle(&statusBrush, mainLeft, scale(499), scale(4), scale(36));
+        RECT statusTitleNew{mainLeft + scale(18), scale(499), mainLeft + scale(172), scale(535)};
+        drawText(memoryDc, m_statusTitle.c_str(), statusTitleNew, m_smallFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        RECT statusMessageNew{mainLeft + scale(178), scale(499), mainLeft + mainWidth - scale(22), scale(535)};
+        drawText(memoryDc, m_statusMessage.c_str(), statusMessageNew, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 
         ::BitBlt(windowDc, 0, 0, client.right, client.bottom, memoryDc, 0, 0, SRCCOPY);
         ::SelectObject(memoryDc, oldBitmap);
