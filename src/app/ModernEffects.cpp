@@ -68,7 +68,7 @@ namespace pandape::ui
         }
     }
 
-    bool enableModernBackdrop(HWND window, int titleBarHeight, int navigationWidth)
+    bool enableModernBackdrop(HWND window, int titleBarHeight, int navigationWidth, bool dark)
     {
         HMODULE dwmapi = ::LoadLibraryW(L"dwmapi.dll");
         if (dwmapi == nullptr)
@@ -85,12 +85,20 @@ namespace pandape::ui
         bool enabled = false;
         if (setWindowAttribute != nullptr && build >= 22000)
         {
+            constexpr DWORD dwmwaUseImmersiveDarkMode = 20;
             constexpr DWORD dwmwaWindowCornerPreference = 33;
             constexpr DWORD dwmwaSystemBackdropType = 38;
             constexpr DWORD dwmwaMicaEffect = 1029;
             constexpr int roundCorners = 2;
             constexpr int mainWindowBackdrop = 2;
             const BOOL enable = TRUE;
+            const BOOL useDarkMode = dark ? TRUE : FALSE;
+
+            setWindowAttribute(
+                window,
+                dwmwaUseImmersiveDarkMode,
+                &useDarkMode,
+                sizeof(useDarkMode));
 
             setWindowAttribute(
                 window,
@@ -130,7 +138,11 @@ namespace pandape::ui
             {
                 constexpr int windowCompositionAccentPolicy = 19;
                 constexpr int accentEnableAcrylicBlurBehind = 4;
-                AccentPolicy accent{accentEnableAcrylicBlurBehind, 0, 0xCCF4F7FBU, 0};
+                AccentPolicy accent{
+                    accentEnableAcrylicBlurBehind,
+                    0,
+                    dark ? 0xCC202020U : 0xCCF4F7FBU,
+                    0};
                 WindowCompositionAttributeData data{
                     windowCompositionAccentPolicy,
                     &accent,

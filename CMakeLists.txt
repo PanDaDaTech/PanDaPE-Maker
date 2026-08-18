@@ -55,6 +55,7 @@ target_link_libraries(PanDaPEMaker
         comdlg32
         gdiplus
         gdi32
+        advapi32
         shell32
         user32
 )

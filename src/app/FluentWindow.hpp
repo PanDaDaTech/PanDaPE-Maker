@@ -30,6 +30,13 @@ namespace pandape::ui
             Settings
         };
 
+        enum class Theme
+        {
+            System,
+            Light,
+            Dark
+        };
+
         static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
         LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -47,6 +54,7 @@ namespace pandape::ui
         void setActivePage(Page page);
         void updatePageVisibility() const;
         void showStatus(std::wstring title, std::wstring message, COLORREF accent);
+        void applyTheme();
 
         [[nodiscard]] int scale(int value) const;
         [[nodiscard]] int currentDpi() const;
@@ -67,12 +75,14 @@ namespace pandape::ui
         HFONT m_bodyFont{};
         HFONT m_labelFont{};
         HFONT m_smallFont{};
+        HFONT m_iconFont{};
         HBRUSH m_backgroundBrush{};
         HBRUSH m_cardBrush{};
 
         int m_dpi{96};
         bool m_hasModernBackdrop{false};
         Page m_activePage{Page::Home};
+        Theme m_theme{Theme::System};
         std::wstring m_statusTitle{L"\u51c6\u5907\u5c31\u7eea"};
         std::wstring m_statusMessage{L"\u8bf7\u9009\u62e9 ISO \u6587\u4ef6\u548c\u76ee\u6807 U \u76d8\u3002"};
         COLORREF m_statusAccent{RGB(59, 124, 246)};

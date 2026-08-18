@@ -30,14 +30,83 @@ namespace
     constexpr int partitionSelectorId = 1008;
     constexpr int certificateSupportId = 1009;
 
-    constexpr COLORREF backgroundColor = RGB(255, 255, 255);
-    constexpr COLORREF sidebarColor = RGB(246, 249, 253);
-    constexpr COLORREF toolbarColor = RGB(244, 247, 251);
-    constexpr COLORREF cardColor = RGB(255, 255, 255);
-    constexpr COLORREF textColor = RGB(22, 28, 36);
-    constexpr COLORREF mutedTextColor = RGB(94, 106, 122);
-    constexpr COLORREF accentColor = RGB(58, 124, 246);
-    constexpr COLORREF borderColor = RGB(224, 230, 237);
+    COLORREF backgroundColor = RGB(255, 255, 255);
+    COLORREF sidebarColor = RGB(246, 249, 253);
+    COLORREF toolbarColor = RGB(244, 247, 251);
+    COLORREF cardColor = RGB(255, 255, 255);
+    COLORREF textColor = RGB(22, 28, 36);
+    COLORREF mutedTextColor = RGB(94, 106, 122);
+    COLORREF accentColor = RGB(58, 124, 246);
+    COLORREF borderColor = RGB(224, 230, 237);
+    COLORREF selectionColor = RGB(225, 235, 252);
+
+    [[nodiscard]] DWORD currentWindowsBuild()
+    {
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+        const HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+        const auto rtlGetVersion = ntdll != nullptr
+            ? reinterpret_cast<RtlGetVersionFn>(::GetProcAddress(ntdll, "RtlGetVersion"))
+            : nullptr;
+        if (rtlGetVersion == nullptr)
+        {
+            return 0;
+        }
+
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+        return rtlGetVersion(&version) == 0 && version.dwMajorVersion == 10
+            ? version.dwBuildNumber
+            : 0;
+    }
+
+    [[nodiscard]] bool systemPrefersDarkMode()
+    {
+        HKEY key{};
+        constexpr wchar_t personalizeKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+        if (::RegOpenKeyExW(HKEY_CURRENT_USER, personalizeKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+        {
+            return false;
+        }
+
+        DWORD appsUseLightTheme = 1;
+        DWORD size = sizeof(appsUseLightTheme);
+        const LSTATUS result = ::RegQueryValueExW(
+            key,
+            L"AppsUseLightTheme",
+            nullptr,
+            nullptr,
+            reinterpret_cast<BYTE*>(&appsUseLightTheme),
+            &size);
+        ::RegCloseKey(key);
+        return result == ERROR_SUCCESS && appsUseLightTheme == 0;
+    }
+
+    void setColors(bool dark)
+    {
+        if (dark)
+        {
+            backgroundColor = RGB(31, 31, 31);
+            sidebarColor = RGB(37, 37, 37);
+            toolbarColor = RGB(43, 43, 43);
+            cardColor = RGB(45, 45, 45);
+            textColor = RGB(245, 245, 245);
+            mutedTextColor = RGB(185, 185, 185);
+            accentColor = RGB(92, 158, 255);
+            borderColor = RGB(74, 74, 74);
+            selectionColor = RGB(49, 75, 112);
+            return;
+        }
+
+        backgroundColor = RGB(255, 255, 255);
+        sidebarColor = RGB(246, 249, 253);
+        toolbarColor = RGB(244, 247, 251);
+        cardColor = RGB(255, 255, 255);
+        textColor = RGB(22, 28, 36);
+        mutedTextColor = RGB(94, 106, 122);
+        accentColor = RGB(58, 124, 246);
+        borderColor = RGB(224, 230, 237);
+        selectionColor = RGB(225, 235, 252);
+    }
 
     [[nodiscard]] Gdiplus::Color makeGdiPlusColor(COLORREF color)
     {
@@ -141,10 +210,11 @@ namespace
 namespace pandape::ui
 {
     FluentWindow::FluentWindow(HINSTANCE instance)
-        : m_instance(instance),
-          m_backgroundBrush(::CreateSolidBrush(backgroundColor)),
-          m_cardBrush(::CreateSolidBrush(cardColor))
+        : m_instance(instance)
     {
+        setColors(systemPrefersDarkMode());
+        m_backgroundBrush = ::CreateSolidBrush(backgroundColor);
+        m_cardBrush = ::CreateSolidBrush(cardColor);
     }
 
     FluentWindow::~FluentWindow()
@@ -153,6 +223,7 @@ namespace pandape::ui
         ::DeleteObject(m_bodyFont);
         ::DeleteObject(m_labelFont);
         ::DeleteObject(m_smallFont);
+        ::DeleteObject(m_iconFont);
         ::DeleteObject(m_backgroundBrush);
         ::DeleteObject(m_cardBrush);
     }
@@ -214,8 +285,9 @@ namespace pandape::ui
             return false;
         }
 
-        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240));
         ::ShowWindow(m_window, showCommand);
+        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240), systemPrefersDarkMode());
+        ::InvalidateRect(m_window, nullptr, TRUE);
         ::UpdateWindow(m_window);
         return true;
     }
@@ -249,13 +321,9 @@ namespace pandape::ui
             return 0;
 
         case WM_NCCALCSIZE:
-            // Keep a normal overlapped style for DWM shadow and system animations,
-            // while making its caption area available to the custom title bar.
-            if (wParam != 0)
-            {
-                return 0;
-            }
-            break;
+            // Keep WS_OVERLAPPEDWINDOW for DWM animations and shadows, but reserve
+            // the full client rectangle for the custom rounded title bar.
+            return 0;
 
         case WM_SIZE:
             layoutControls();
@@ -399,6 +467,16 @@ namespace pandape::ui
             {
                 setActivePage(Page::Settings);
             }
+            else if (m_activePage == Page::Settings && x >= scale(280))
+            {
+                const int themeTop = scale(252);
+                const int themeRowHeight = scale(66);
+                if (y >= themeTop && y < themeTop + themeRowHeight * 3)
+                {
+                    m_theme = static_cast<Theme>((y - themeTop) / themeRowHeight);
+                    applyTheme();
+                }
+            }
             return 0;
         }
 
@@ -427,11 +505,20 @@ namespace pandape::ui
                 SWP_NOZORDER | SWP_NOACTIVATE);
             recreateFonts();
             applyFonts();
-            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240));
+            const bool dark = m_theme == Theme::Dark ||
+                (m_theme == Theme::System && systemPrefersDarkMode());
+            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240), dark);
             layoutControls();
             ::InvalidateRect(m_window, nullptr, TRUE);
             return 0;
         }
+
+        case WM_SETTINGCHANGE:
+            if (m_theme == Theme::System)
+            {
+                applyTheme();
+            }
+            break;
 
         case WM_DESTROY:
             ::PostQuitMessage(0);
@@ -505,23 +592,29 @@ namespace pandape::ui
         ::DeleteObject(m_bodyFont);
         ::DeleteObject(m_labelFont);
         ::DeleteObject(m_smallFont);
+        ::DeleteObject(m_iconFont);
 
         m_titleFont = ::CreateFontW(
             -scale(28), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_bodyFont = ::CreateFontW(
             -scale(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_labelFont = ::CreateFontW(
             -scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_smallFont = ::CreateFontW(
             -scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        m_iconFont = ::CreateFontW(
+            -scale(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            currentWindowsBuild() >= 22000 ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
     }
 
     void FluentWindow::applyFonts() const
@@ -597,37 +690,19 @@ namespace pandape::ui
         graphics.FillRectangle(&sidebarBrush, 0, toolbarHeight, sidebarWidth, client.bottom - toolbarHeight);
         drawLine(memoryDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
 
-        // Mica is applied to the native frame by enableModernBackdrop. These light,
-        // opaque surfaces are the compatible fallback on Windows versions without it.
-        const int logoX = scale(84);
-        const int logoY = scale(17);
-        Gdiplus::GraphicsPath logo;
-        Gdiplus::Point logoPoints[]{{logoX, logoY + scale(12)}, {logoX + scale(20), logoY}, {logoX + scale(32), logoY + scale(18)}, {logoX + scale(18), logoY + scale(31)}};
-        Gdiplus::SolidBrush logoBrush{Gdiplus::Color{255, 21, 132, 247}};
-        logo.AddPolygon(logoPoints, static_cast<INT>(std::size(logoPoints)));
-        graphics.FillPath(&logoBrush, &logo);
-        drawLine(memoryDc, scale(24), scale(32), scale(48), scale(32), textColor, scale(2));
-        drawLine(memoryDc, scale(24), scale(32), scale(35), scale(21), textColor, scale(2));
-        drawLine(memoryDc, scale(24), scale(32), scale(35), scale(43), textColor, scale(2));
-        drawLine(memoryDc, scale(66), scale(16), scale(66), scale(48), borderColor);
-        RECT appTitle{scale(128), scale(11), scale(340), scale(53)};
+        RECT backGlyph{scale(16), scale(12), scale(56), scale(52)};
+        RECT appGlyph{scale(68), scale(12), scale(108), scale(52)};
+        RECT appTitle{scale(116), scale(11), scale(340), scale(53)};
+        drawText(memoryDc, L"\uE72B", backGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        drawText(memoryDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         drawText(memoryDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-        const int toolX = client.right - scale(318);
-        RECT refreshGlyph{toolX, scale(14), toolX + scale(34), scale(50)};
-        drawText(memoryDc, L"\u21bb", refreshGlyph, m_titleFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-        RECT squareGlyph{toolX + scale(65), scale(16), toolX + scale(98), scale(49)};
-        strokeRoundedRectangle(graphics, squareGlyph, scale(7), textColor);
-        RECT menuGlyph{toolX + scale(140), scale(15), toolX + scale(174), scale(50)};
-        drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(5), menuGlyph.right, menuGlyph.top + scale(5), textColor, scale(3));
-        drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(18), menuGlyph.right, menuGlyph.top + scale(18), textColor, scale(3));
-        drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(31), menuGlyph.right, menuGlyph.top + scale(31), textColor, scale(3));
 
         const int minimizeLeft = client.right - scale(112);
         const int closeLeft = client.right - scale(56);
-        drawLine(memoryDc, minimizeLeft + scale(20), scale(32), minimizeLeft + scale(36), scale(32), textColor, scale(2));
-        drawLine(memoryDc, closeLeft + scale(20), scale(24), closeLeft + scale(36), scale(40), textColor, scale(2));
-        drawLine(memoryDc, closeLeft + scale(36), scale(24), closeLeft + scale(20), scale(40), textColor, scale(2));
+        RECT minimizeGlyph{minimizeLeft, scale(8), minimizeLeft + scale(56), scale(56)};
+        RECT closeGlyph{closeLeft, scale(8), closeLeft + scale(56), scale(56)};
+        drawText(memoryDc, L"\uE921", minimizeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        drawText(memoryDc, L"\uE8BB", closeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
         const auto drawNavigation = [&](HDC dc, Gdiplus::Graphics& targetGraphics)
         {
@@ -641,6 +716,8 @@ namespace pandape::ui
                 L"U \u76d8\u5236\u4f5c",
                 L"ISO \u5236\u4f5c",
                 L"\u672c\u5730\u6a21\u5f0f"};
+            constexpr std::array<const wchar_t*, 4> navIcons{
+                L"\uE80F", L"\uE88E", L"\uE8B7", L"\uE7C3"};
             const int navTop = scale(112);
             const int navHeight = scale(44);
             const int activeIndex = static_cast<int>(m_activePage);
@@ -650,15 +727,15 @@ namespace pandape::ui
                 const bool active = index == activeIndex;
                 if (active)
                 {
-                    fillRoundedRectangle(targetGraphics, item, scale(7), RGB(225, 235, 252));
+                    fillRoundedRectangle(targetGraphics, item, scale(7), selectionColor);
                 }
-                RECT icon{scale(28), item.top + scale(12), scale(47), item.top + scale(31)};
-                strokeRoundedRectangle(targetGraphics, icon, scale(5), active ? accentColor : mutedTextColor);
+                RECT icon{scale(24), item.top + scale(7), scale(52), item.bottom - scale(7)};
+                drawText(dc, navIcons[static_cast<std::size_t>(index)], icon, m_iconFont, active ? accentColor : mutedTextColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
                 RECT itemText{scale(64), item.top, sidebarWidth - scale(16), item.bottom};
                 drawText(dc, navLabels[static_cast<std::size_t>(index)], itemText, m_bodyFont, active ? accentColor : textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                 if (index < static_cast<int>(navLabels.size()) - 1)
                 {
-                    drawLine(dc, scale(24), item.bottom, sidebarWidth - scale(24), item.bottom, RGB(235, 239, 244));
+                    drawLine(dc, scale(24), item.bottom, sidebarWidth - scale(24), item.bottom, borderColor);
                 }
             }
 
@@ -668,16 +745,62 @@ namespace pandape::ui
             const bool settingsActive = m_activePage == Page::Settings;
             if (settingsActive)
             {
-                fillRoundedRectangle(targetGraphics, settingsItem, scale(7), RGB(225, 235, 252));
+                fillRoundedRectangle(targetGraphics, settingsItem, scale(7), selectionColor);
             }
-            RECT settingsIcon{scale(28), settingsTop + scale(12), scale(47), settingsTop + scale(31)};
-            strokeRoundedRectangle(targetGraphics, settingsIcon, scale(5), settingsActive ? accentColor : mutedTextColor);
+            RECT settingsIcon{scale(24), settingsTop + scale(7), scale(52), settingsTop + scale(47)};
+            drawText(dc, L"\uE713", settingsIcon, m_iconFont, settingsActive ? accentColor : mutedTextColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
             RECT settingsText{scale(64), settingsTop, sidebarWidth - scale(16), client.bottom - scale(14)};
             drawText(dc, L"\u8bbe\u7f6e", settingsText, m_bodyFont, settingsActive ? accentColor : textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         };
         drawNavigation(memoryDc, graphics);
 
-        if (m_activePage != Page::UsbMaker)
+        if (m_activePage == Page::Settings)
+        {
+            RECT pageTitle{mainLeft, scale(86), client.right - mainRight, scale(130)};
+            drawText(memoryDc, L"\u8bbe\u7f6e", pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            RECT themeTab{mainLeft, scale(166), mainLeft + scale(68), scale(202)};
+            drawText(memoryDc, L"\u4e3b\u9898", themeTab, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            fillRoundedRectangle(graphics, RECT{mainLeft, scale(198), mainLeft + scale(34), scale(202)}, scale(2), accentColor);
+
+            RECT themeCard{mainLeft, scale(220), mainLeft + contentWidth, scale(464)};
+            fillRoundedRectangle(graphics, themeCard, scale(9), cardColor);
+            strokeRoundedRectangle(graphics, themeCard, scale(9), borderColor);
+            RECT themeHeading{mainLeft + scale(22), scale(228), mainLeft + contentWidth - scale(22), scale(254)};
+            drawText(memoryDc, L"\u5e94\u7528\u5916\u89c2", themeHeading, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            constexpr std::array<const wchar_t*, 3> themeLabels{L"\u8ddf\u968f\u7cfb\u7edf", L"\u6d45\u8272", L"\u6df1\u8272"};
+            constexpr std::array<const wchar_t*, 3> themeDescriptions{
+                L"\u6839\u636e Windows \u7684\u5e94\u7528\u989c\u8272\u6a21\u5f0f\u81ea\u52a8\u5207\u6362",
+                L"\u4f7f\u7528\u6e05\u6670\u7684\u6d45\u8272\u754c\u9762",
+                L"\u4f7f\u7528\u9002\u5408\u5f31\u5149\u73af\u5883\u7684\u6df1\u8272\u754c\u9762"};
+            const int themeTop = scale(252);
+            const int themeRowHeight = scale(66);
+            for (int index = 0; index < static_cast<int>(themeLabels.size()); ++index)
+            {
+                const RECT row{mainLeft + scale(10), themeTop + index * themeRowHeight, mainLeft + contentWidth - scale(10), themeTop + (index + 1) * themeRowHeight};
+                const bool selected = static_cast<int>(m_theme) == index;
+                if (selected)
+                {
+                    fillRoundedRectangle(graphics, row, scale(7), selectionColor);
+                }
+                const RECT label{row.left + scale(18), row.top + scale(7), row.right - scale(60), row.top + scale(33)};
+                const RECT description{row.left + scale(18), row.top + scale(31), row.right - scale(60), row.bottom - scale(6)};
+                drawText(memoryDc, themeLabels[static_cast<std::size_t>(index)], label, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                drawText(memoryDc, themeDescriptions[static_cast<std::size_t>(index)], description, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                const RECT marker{row.right - scale(42), row.top + scale(17), row.right - scale(18), row.top + scale(41)};
+                strokeRoundedRectangle(graphics, marker, scale(12), selected ? accentColor : mutedTextColor);
+                if (selected)
+                {
+                    fillRoundedRectangle(graphics, RECT{marker.left + scale(6), marker.top + scale(6), marker.right - scale(6), marker.bottom - scale(6)}, scale(6), accentColor);
+                }
+                if (index < static_cast<int>(themeLabels.size()) - 1)
+                {
+                    drawLine(memoryDc, row.left + scale(12), row.bottom, row.right - scale(12), row.bottom, borderColor);
+                }
+            }
+        }
+        else if (m_activePage != Page::UsbMaker)
         {
             const wchar_t* title = L"";
             const wchar_t* description = L"";
@@ -707,7 +830,7 @@ namespace pandape::ui
             RECT pageDescription{mainLeft, scale(133), client.right - mainRight, scale(159)};
             drawText(memoryDc, description, pageDescription, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             RECT emptyCard{mainLeft, scale(196), mainLeft + contentWidth, scale(342)};
-            fillRoundedRectangle(graphics, emptyCard, scale(9), RGB(250, 252, 255));
+            fillRoundedRectangle(graphics, emptyCard, scale(9), cardColor);
             strokeRoundedRectangle(graphics, emptyCard, scale(9), borderColor);
             RECT emptyTitle{mainLeft + scale(26), scale(224), mainLeft + contentWidth - scale(26), scale(252)};
             const bool isHome = m_activePage == Page::Home;
@@ -789,29 +912,26 @@ namespace pandape::ui
 
         if (m_hasModernBackdrop)
         {
+            // A DWM frame is not automatically erased by BeginPaint. Clearing
+            // these extended regions before every redraw prevents old glyphs
+            // from being blended into the next navigation state.
+            const HBRUSH transparentFrame = ::CreateSolidBrush(RGB(0, 0, 0));
+            const RECT titleFrame{0, 0, client.right, toolbarHeight};
+            const RECT navigationFrame{0, toolbarHeight, sidebarWidth, client.bottom};
+            ::FillRect(windowDc, &titleFrame, transparentFrame);
+            ::FillRect(windowDc, &navigationFrame, transparentFrame);
+            ::DeleteObject(transparentFrame);
+
             // The upper and left regions are DWM extended frames. Leave their
             // Mica/Acrylic visible and render only navigation and title glyphs.
             Gdiplus::Graphics titleGraphics{windowDc};
             titleGraphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             drawNavigation(windowDc, titleGraphics);
-            Gdiplus::GraphicsPath titleLogo;
-            Gdiplus::Point titleLogoPoints[]{{logoX, logoY + scale(12)}, {logoX + scale(20), logoY}, {logoX + scale(32), logoY + scale(18)}, {logoX + scale(18), logoY + scale(31)}};
-            titleLogo.AddPolygon(titleLogoPoints, static_cast<INT>(std::size(titleLogoPoints)));
-            Gdiplus::SolidBrush titleLogoBrush{Gdiplus::Color{255, 21, 132, 247}};
-            titleGraphics.FillPath(&titleLogoBrush, &titleLogo);
-            drawLine(windowDc, scale(24), scale(32), scale(48), scale(32), textColor, scale(2));
-            drawLine(windowDc, scale(24), scale(32), scale(35), scale(21), textColor, scale(2));
-            drawLine(windowDc, scale(24), scale(32), scale(35), scale(43), textColor, scale(2));
-            drawLine(windowDc, scale(66), scale(16), scale(66), scale(48), borderColor);
+            drawText(windowDc, L"\uE72B", backGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            drawText(windowDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
             drawText(windowDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            drawText(windowDc, L"\u21bb", refreshGlyph, m_titleFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-            strokeRoundedRectangle(titleGraphics, squareGlyph, scale(7), textColor);
-            drawLine(windowDc, menuGlyph.left, menuGlyph.top + scale(5), menuGlyph.right, menuGlyph.top + scale(5), textColor, scale(3));
-            drawLine(windowDc, menuGlyph.left, menuGlyph.top + scale(18), menuGlyph.right, menuGlyph.top + scale(18), textColor, scale(3));
-            drawLine(windowDc, menuGlyph.left, menuGlyph.top + scale(31), menuGlyph.right, menuGlyph.top + scale(31), textColor, scale(3));
-            drawLine(windowDc, minimizeLeft + scale(20), scale(32), minimizeLeft + scale(36), scale(32), textColor, scale(2));
-            drawLine(windowDc, closeLeft + scale(20), scale(24), closeLeft + scale(36), scale(40), textColor, scale(2));
-            drawLine(windowDc, closeLeft + scale(36), scale(24), closeLeft + scale(20), scale(40), textColor, scale(2));
+            drawText(windowDc, L"\uE921", minimizeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            drawText(windowDc, L"\uE8BB", closeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
             drawLine(windowDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
         }
         ::SelectObject(memoryDc, oldBitmap);
@@ -835,12 +955,13 @@ namespace pandape::ui
 
         if (disabled)
         {
-            fill = RGB(226, 230, 235);
-            foreground = RGB(143, 151, 161);
+            const bool dark = GetRValue(backgroundColor) < 100;
+            fill = dark ? RGB(73, 73, 73) : RGB(226, 230, 235);
+            foreground = dark ? RGB(154, 154, 154) : RGB(143, 151, 161);
         }
         else if (pressed)
         {
-            fill = primary ? RGB(38, 101, 219) : RGB(242, 245, 249);
+            fill = primary ? RGB(38, 101, 219) : (GetRValue(backgroundColor) < 100 ? RGB(62, 62, 62) : RGB(242, 245, 249));
         }
 
         Gdiplus::Graphics graphics{item.hDC};
@@ -959,6 +1080,30 @@ namespace pandape::ui
         m_statusMessage = std::move(message);
         m_statusAccent = accent;
         ::InvalidateRect(m_window, nullptr, FALSE);
+    }
+
+    void FluentWindow::applyTheme()
+    {
+        const bool dark = m_theme == Theme::Dark ||
+            (m_theme == Theme::System && systemPrefersDarkMode());
+        setColors(dark);
+
+        ::DeleteObject(m_backgroundBrush);
+        ::DeleteObject(m_cardBrush);
+        m_backgroundBrush = ::CreateSolidBrush(backgroundColor);
+        m_cardBrush = ::CreateSolidBrush(cardColor);
+
+        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240), dark);
+        for (HWND control : {m_imagePath, m_browseButton, m_driveSelector, m_refreshButton,
+                             m_partitionSelector, m_confirmation, m_certificateSupport,
+                             m_progress, m_startButton})
+        {
+            if (control != nullptr)
+            {
+                ::InvalidateRect(control, nullptr, TRUE);
+            }
+        }
+        ::InvalidateRect(m_window, nullptr, TRUE);
     }
 
     int FluentWindow::scale(int value) const
