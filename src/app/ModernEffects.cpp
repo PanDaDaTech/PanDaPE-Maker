@@ -193,4 +193,33 @@ namespace pandape::ui
         ::FreeLibrary(dwmapi);
         return enabled;
     }
+
+    void disableLegacyAcrylicBackdrop(HWND window)
+    {
+        const DWORD build = currentWindowsBuild();
+        if (window == nullptr || build < 10240 || build >= 22000)
+        {
+            return;
+        }
+
+        using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttributeData*);
+        HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+        const auto setCompositionAttribute = user32 != nullptr
+            ? reinterpret_cast<SetWindowCompositionAttributeFn>(
+                ::GetProcAddress(user32, "SetWindowCompositionAttribute"))
+            : nullptr;
+        if (setCompositionAttribute == nullptr)
+        {
+            return;
+        }
+
+        constexpr int windowCompositionAccentPolicy = 19;
+        constexpr int accentDisabled = 0;
+        AccentPolicy accent{accentDisabled, 0, 0, 0};
+        WindowCompositionAttributeData data{
+            windowCompositionAccentPolicy,
+            &accent,
+            sizeof(accent)};
+        setCompositionAttribute(window, &data);
+    }
 }

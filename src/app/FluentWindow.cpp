@@ -273,7 +273,9 @@ namespace pandape::ui
             WS_EX_CONTROLPARENT,
             windowClassName,
             L"PanDaPE Maker",
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            // Keep the native overlapped frame for DWM transitions, while
+            // explicitly removing the maximize box from this fixed workflow.
+            (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX) | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             // At 175% this produces a compact window close to the UU Remote
@@ -410,19 +412,14 @@ namespace pandape::ui
             const int y = point.y;
             const int border = scale(7);
             const int toolbarHeight = scale(36);
-            const bool maximized = ::IsZoomed(m_window) != FALSE;
-
-            if (!maximized)
-            {
-                if (x < border && y < border) return HTTOPLEFT;
-                if (x >= client.right - border && y < border) return HTTOPRIGHT;
-                if (x < border && y >= client.bottom - border) return HTBOTTOMLEFT;
-                if (x >= client.right - border && y >= client.bottom - border) return HTBOTTOMRIGHT;
-                if (y < border) return HTTOP;
-                if (y >= client.bottom - border) return HTBOTTOM;
-                if (x < border) return HTLEFT;
-                if (x >= client.right - border) return HTRIGHT;
-            }
+            if (x < border && y < border) return HTTOPLEFT;
+            if (x >= client.right - border && y < border) return HTTOPRIGHT;
+            if (x < border && y >= client.bottom - border) return HTBOTTOMLEFT;
+            if (x >= client.right - border && y >= client.bottom - border) return HTBOTTOMRIGHT;
+            if (y < border) return HTTOP;
+            if (y >= client.bottom - border) return HTBOTTOM;
+            if (x < border) return HTLEFT;
+            if (x >= client.right - border) return HTRIGHT;
 
             if (y < toolbarHeight && x >= scale(6) && x < scale(34))
             {
@@ -553,17 +550,36 @@ namespace pandape::ui
             }
             return 0;
 
-        case WM_LBUTTONDBLCLK:
+        case WM_NCLBUTTONDBLCLK:
         {
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
-            if (y < scale(36) && hitCaptionButton(x, y) == CaptionButton::None &&
-                !(x >= scale(6) && x < scale(38)))
+            if (wParam == HTCAPTION)
             {
-                ::SendMessageW(m_window, WM_SYSCOMMAND, ::IsZoomed(m_window) ? SC_RESTORE : SC_MAXIMIZE, 0);
                 return 0;
             }
             break;
+        }
+
+        case WM_SYSCOMMAND:
+            if ((wParam & 0xFFF0U) == SC_MAXIMIZE)
+            {
+                return 0;
+            }
+            break;
+
+        case WM_ENTERSIZEMOVE:
+            // Acrylic is expensive on the Win10 redirected GDI surface. Turn
+            // it off only while Windows is moving or sizing the window, then
+            // restore the selected material on release.
+            disableLegacyAcrylicBackdrop(m_window);
+            return 0;
+
+        case WM_EXITSIZEMOVE:
+        {
+            const bool dark = m_theme == Theme::Dark ||
+                (m_theme == Theme::System && systemPrefersDarkMode());
+            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(36), scale(240), dark);
+            ::InvalidateRect(m_window, nullptr, FALSE);
+            return 0;
         }
 
         case 0x02E0: // WM_DPICHANGED
@@ -755,7 +771,28 @@ namespace pandape::ui
         RECT client{};
         ::GetClientRect(m_window, &client);
         HDC memoryDc = ::CreateCompatibleDC(windowDc);
-        HBITMAP bitmap = ::CreateCompatibleBitmap(windowDc, client.right, client.bottom);
+        BITMAPINFO bitmapInfo{};
+        bitmapInfo.bmiHeader.biSize = sizeof(bitmapInfo.bmiHeader);
+        bitmapInfo.bmiHeader.biWidth = client.right;
+        bitmapInfo.bmiHeader.biHeight = -client.bottom;
+        bitmapInfo.bmiHeader.biPlanes = 1;
+        bitmapInfo.bmiHeader.biBitCount = 32;
+        bitmapInfo.bmiHeader.biCompression = BI_RGB;
+        PVOID bitmapBits{};
+        HBITMAP bitmap = ::CreateDIBSection(windowDc, &bitmapInfo, DIB_RGB_COLORS, &bitmapBits, nullptr, 0);
+        if (memoryDc == nullptr || bitmap == nullptr)
+        {
+            if (bitmap != nullptr)
+            {
+                ::DeleteObject(bitmap);
+            }
+            if (memoryDc != nullptr)
+            {
+                ::DeleteDC(memoryDc);
+            }
+            ::EndPaint(m_window, &paint);
+            return;
+        }
         const HGDIOBJ oldBitmap = ::SelectObject(memoryDc, bitmap);
 
         ::FillRect(memoryDc, &client, m_backgroundBrush);
@@ -1001,6 +1038,18 @@ namespace pandape::ui
             drawText(memoryDc, m_statusTitle.c_str(), statusTitle, m_smallFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             RECT statusMessage{mainLeft + scale(168), statusY, mainLeft + contentWidth - scale(18), statusY + scale(30)};
             drawText(memoryDc, m_statusMessage.c_str(), statusMessage, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+
+        // Win10's Acrylic compositor reads the alpha channel of a redirected
+        // GDI surface. A compatible bitmap leaves that channel undefined,
+        // which is why light-theme text was treated as transparent. The DIB is
+        // explicitly made opaque after all GDI/GDI+ drawing is complete.
+        graphics.Flush(Gdiplus::FlushIntentionSync);
+        auto* pixels = static_cast<DWORD*>(bitmapBits);
+        const auto pixelCount = static_cast<ULONGLONG>(client.right) * static_cast<ULONGLONG>(client.bottom);
+        for (ULONGLONG index = 0; pixels != nullptr && index < pixelCount; ++index)
+        {
+            pixels[index] |= 0xFF000000U;
         }
 
         ::BitBlt(windowDc, 0, 0, client.right, client.bottom, memoryDc, 0, 0, SRCCOPY);
