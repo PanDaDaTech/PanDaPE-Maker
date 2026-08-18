@@ -4,6 +4,8 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
+#include <objidl.h>
+#include <windowsx.h>
 #include <gdiplus.h>
 
 #include <algorithm>
@@ -36,6 +38,16 @@ namespace
     constexpr COLORREF mutedTextColor = RGB(94, 106, 122);
     constexpr COLORREF accentColor = RGB(58, 124, 246);
     constexpr COLORREF borderColor = RGB(224, 230, 237);
+
+    [[nodiscard]] Gdiplus::Color makeGdiPlusColor(COLORREF color)
+    {
+        const auto value = static_cast<Gdiplus::ARGB>(
+            0xFF000000U |
+            (static_cast<DWORD>(GetRValue(color)) << 16U) |
+            (static_cast<DWORD>(GetGValue(color)) << 8U) |
+            static_cast<DWORD>(GetBValue(color)));
+        return Gdiplus::Color{value};
+    }
 
     HMENU controlId(int id)
     {
@@ -458,7 +470,7 @@ namespace pandape::ui
         const int buttonWidth = scale(112);
         const int fieldHeight = scale(42);
         const int fieldWidth = contentWidth - buttonWidth - scale(42);
-        const int startY = std::max(scale(620), client.bottom - scale(92));
+        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(92));
         const int statusY = startY - scale(72);
 
         ::MoveWindow(m_imagePath, mainLeft + scale(22), scale(279), fieldWidth, fieldHeight, TRUE);
@@ -492,11 +504,11 @@ namespace pandape::ui
         const int mainLeft = sidebarWidth + scale(52);
         const int mainRight = scale(52);
         const int contentWidth = client.right - mainLeft - mainRight;
-        const int startY = std::max(scale(620), client.bottom - scale(92));
+        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(92));
         const int statusY = startY - scale(72);
 
-        Gdiplus::SolidBrush toolbarBrush{Gdiplus::Color{255, GetRValue(toolbarColor), GetGValue(toolbarColor), GetBValue(toolbarColor)}};
-        Gdiplus::SolidBrush sidebarBrush{Gdiplus::Color{255, GetRValue(sidebarColor), GetGValue(sidebarColor), GetBValue(sidebarColor)}};
+        Gdiplus::SolidBrush toolbarBrush{makeGdiPlusColor(toolbarColor)};
+        Gdiplus::SolidBrush sidebarBrush{makeGdiPlusColor(sidebarColor)};
         graphics.FillRectangle(&toolbarBrush, 0, 0, client.right, toolbarHeight);
         graphics.FillRectangle(&sidebarBrush, 0, toolbarHeight, sidebarWidth, client.bottom - toolbarHeight);
         drawLine(memoryDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
