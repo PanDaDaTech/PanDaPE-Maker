@@ -2,27 +2,10 @@
 
 #include <dwmapi.h>
 
-#include <algorithm>
-
 namespace pandape::ui
 {
     namespace
     {
-        struct AccentPolicy
-        {
-            int state;
-            int flags;
-            DWORD gradientColor;
-            int animationId;
-        };
-
-        struct WindowCompositionAttributeData
-        {
-            int attribute;
-            PVOID data;
-            SIZE_T size;
-        };
-
         [[nodiscard]] DWORD currentWindowsBuild()
         {
             using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
@@ -140,53 +123,12 @@ namespace pandape::ui
             }
         }
 
-        // Windows 10 does not implement DWMWA_SYSTEMBACKDROP_TYPE. Its acrylic
-        // compositor is reached dynamically to keep XP/Windows 8.1 loadable.
-        if (!enabled && build >= 10240)
-        {
-            using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttributeData*);
-            HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
-            const auto setCompositionAttribute = user32 != nullptr
-                ? reinterpret_cast<SetWindowCompositionAttributeFn>(
-                    ::GetProcAddress(user32, "SetWindowCompositionAttribute"))
-                : nullptr;
-            if (setCompositionAttribute != nullptr)
-            {
-                constexpr int windowCompositionAccentPolicy = 19;
-                constexpr int accentDisabled = 0;
-                constexpr int accentEnableAcrylicBlurBehind = 4;
-
-                // SetWindowCompositionAttribute retains its prior alpha surface
-                // while a running window changes theme. Clear it first, then
-                // recreate Acrylic after DWMWA_USE_IMMERSIVE_DARK_MODE has been
-                // synchronized above. This matches the Mica theme-update path
-                // and keeps the GDI client area an opaque bitmap.
-                AccentPolicy clearAccent{accentDisabled, 0, 0, 0};
-                WindowCompositionAttributeData clearData{
-                    windowCompositionAccentPolicy,
-                    &clearAccent,
-                    sizeof(clearAccent)};
-                setCompositionAttribute(window, &clearData);
-
-                // AccentPolicy::gradientColor is ABGR, not ARGB. The prior
-                // light color swapped red and blue, which made the composited
-                // light surface wash out glyphs on Windows 10.
-                AccentPolicy accent{
-                    accentEnableAcrylicBlurBehind,
-                    0,
-                    dark ? 0xCC202020U : 0xCCFBF7F4U,
-                    0};
-                WindowCompositionAttributeData data{
-                    windowCompositionAccentPolicy,
-                    &accent,
-                    sizeof(accent)};
-                enabled = setCompositionAttribute(window, &data) != FALSE;
-            }
-        }
-
-        // Keep the GDI/GDI+ client area opaque. Extending it into DWM glass makes
-        // near-black text transparent on some light-theme compositors. The DWM
-        // backdrop remains enabled for the native compositor frame and shadow.
+        // A whole-HWND ACCENT_ENABLE_ACRYLICBLURBEHIND surface is incompatible
+        // with the required native edit, combo box and checkbox children: on
+        // Windows 10 it treats their GDI glyphs as translucent and stalls while
+        // dragging. The Fluent color layers painted by FluentWindow therefore
+        // provide the stable Acrylic-style fallback on Windows 10 and below.
+        // Windows 11 continues to use the native Mica branch above.
         (void)titleBarHeight;
         (void)navigationWidth;
 
@@ -194,32 +136,4 @@ namespace pandape::ui
         return enabled;
     }
 
-    void disableLegacyAcrylicBackdrop(HWND window)
-    {
-        const DWORD build = currentWindowsBuild();
-        if (window == nullptr || build < 10240 || build >= 22000)
-        {
-            return;
-        }
-
-        using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttributeData*);
-        HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
-        const auto setCompositionAttribute = user32 != nullptr
-            ? reinterpret_cast<SetWindowCompositionAttributeFn>(
-                ::GetProcAddress(user32, "SetWindowCompositionAttribute"))
-            : nullptr;
-        if (setCompositionAttribute == nullptr)
-        {
-            return;
-        }
-
-        constexpr int windowCompositionAccentPolicy = 19;
-        constexpr int accentDisabled = 0;
-        AccentPolicy accent{accentDisabled, 0, 0, 0};
-        WindowCompositionAttributeData data{
-            windowCompositionAccentPolicy,
-            &accent,
-            sizeof(accent)};
-        setCompositionAttribute(window, &data);
-    }
 }

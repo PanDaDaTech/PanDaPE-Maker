@@ -566,22 +566,6 @@ namespace pandape::ui
             }
             break;
 
-        case WM_ENTERSIZEMOVE:
-            // Acrylic is expensive on the Win10 redirected GDI surface. Turn
-            // it off only while Windows is moving or sizing the window, then
-            // restore the selected material on release.
-            disableLegacyAcrylicBackdrop(m_window);
-            return 0;
-
-        case WM_EXITSIZEMOVE:
-        {
-            const bool dark = m_theme == Theme::Dark ||
-                (m_theme == Theme::System && systemPrefersDarkMode());
-            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(36), scale(240), dark);
-            ::InvalidateRect(m_window, nullptr, FALSE);
-            return 0;
-        }
-
         case 0x02E0: // WM_DPICHANGED
         {
             m_dpi = HIWORD(wParam);
@@ -689,19 +673,19 @@ namespace pandape::ui
 
         m_titleFont = ::CreateFontW(
             -scale(28), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_bodyFont = ::CreateFontW(
             -scale(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_labelFont = ::CreateFontW(
             -scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_smallFont = ::CreateFontW(
             -scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_iconFont = ::CreateFontW(
             -scale(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -710,7 +694,7 @@ namespace pandape::ui
             currentWindowsBuild() >= 22000 ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
         m_headerFont = ::CreateFontW(
             -scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_headerIconFont = ::CreateFontW(
             -scale(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -771,28 +755,7 @@ namespace pandape::ui
         RECT client{};
         ::GetClientRect(m_window, &client);
         HDC memoryDc = ::CreateCompatibleDC(windowDc);
-        BITMAPINFO bitmapInfo{};
-        bitmapInfo.bmiHeader.biSize = sizeof(bitmapInfo.bmiHeader);
-        bitmapInfo.bmiHeader.biWidth = client.right;
-        bitmapInfo.bmiHeader.biHeight = -client.bottom;
-        bitmapInfo.bmiHeader.biPlanes = 1;
-        bitmapInfo.bmiHeader.biBitCount = 32;
-        bitmapInfo.bmiHeader.biCompression = BI_RGB;
-        PVOID bitmapBits{};
-        HBITMAP bitmap = ::CreateDIBSection(windowDc, &bitmapInfo, DIB_RGB_COLORS, &bitmapBits, nullptr, 0);
-        if (memoryDc == nullptr || bitmap == nullptr)
-        {
-            if (bitmap != nullptr)
-            {
-                ::DeleteObject(bitmap);
-            }
-            if (memoryDc != nullptr)
-            {
-                ::DeleteDC(memoryDc);
-            }
-            ::EndPaint(m_window, &paint);
-            return;
-        }
+        HBITMAP bitmap = ::CreateCompatibleBitmap(windowDc, client.right, client.bottom);
         const HGDIOBJ oldBitmap = ::SelectObject(memoryDc, bitmap);
 
         ::FillRect(memoryDc, &client, m_backgroundBrush);
@@ -1038,18 +1001,6 @@ namespace pandape::ui
             drawText(memoryDc, m_statusTitle.c_str(), statusTitle, m_smallFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             RECT statusMessage{mainLeft + scale(168), statusY, mainLeft + contentWidth - scale(18), statusY + scale(30)};
             drawText(memoryDc, m_statusMessage.c_str(), statusMessage, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-        }
-
-        // Win10's Acrylic compositor reads the alpha channel of a redirected
-        // GDI surface. A compatible bitmap leaves that channel undefined,
-        // which is why light-theme text was treated as transparent. The DIB is
-        // explicitly made opaque after all GDI/GDI+ drawing is complete.
-        graphics.Flush(Gdiplus::FlushIntentionSync);
-        auto* pixels = static_cast<DWORD*>(bitmapBits);
-        const auto pixelCount = static_cast<ULONGLONG>(client.right) * static_cast<ULONGLONG>(client.bottom);
-        for (ULONGLONG index = 0; pixels != nullptr && index < pixelCount; ++index)
-        {
-            pixels[index] |= 0xFF000000U;
         }
 
         ::BitBlt(windowDc, 0, 0, client.right, client.bottom, memoryDc, 0, 0, SRCCOPY);
