@@ -892,48 +892,7 @@ namespace pandape::ui
             drawText(memoryDc, m_statusMessage.c_str(), statusMessage, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
 
-        if (m_hasModernBackdrop)
-        {
-            ::BitBlt(
-                windowDc,
-                sidebarWidth,
-                toolbarHeight,
-                client.right - sidebarWidth,
-                client.bottom - toolbarHeight,
-                memoryDc,
-                sidebarWidth,
-                toolbarHeight,
-                SRCCOPY);
-        }
-        else
-        {
-            ::BitBlt(windowDc, 0, 0, client.right, client.bottom, memoryDc, 0, 0, SRCCOPY);
-        }
-
-        if (m_hasModernBackdrop)
-        {
-            // A DWM frame is not automatically erased by BeginPaint. Clearing
-            // these extended regions before every redraw prevents old glyphs
-            // from being blended into the next navigation state.
-            const HBRUSH transparentFrame = ::CreateSolidBrush(RGB(0, 0, 0));
-            const RECT titleFrame{0, 0, client.right, toolbarHeight};
-            const RECT navigationFrame{0, toolbarHeight, sidebarWidth, client.bottom};
-            ::FillRect(windowDc, &titleFrame, transparentFrame);
-            ::FillRect(windowDc, &navigationFrame, transparentFrame);
-            ::DeleteObject(transparentFrame);
-
-            // The upper and left regions are DWM extended frames. Leave their
-            // Mica/Acrylic visible and render only navigation and title glyphs.
-            Gdiplus::Graphics titleGraphics{windowDc};
-            titleGraphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            drawNavigation(windowDc, titleGraphics);
-            drawText(windowDc, L"\uE72B", backGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-            drawText(windowDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-            drawText(windowDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            drawText(windowDc, L"\uE921", minimizeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-            drawText(windowDc, L"\uE8BB", closeGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-            drawLine(windowDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
-        }
+        ::BitBlt(windowDc, 0, 0, client.right, client.bottom, memoryDc, 0, 0, SRCCOPY);
         ::SelectObject(memoryDc, oldBitmap);
         ::DeleteObject(bitmap);
         ::DeleteDC(memoryDc);

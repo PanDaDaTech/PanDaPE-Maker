@@ -151,23 +151,11 @@ namespace pandape::ui
             }
         }
 
-        if (enabled)
-        {
-            using DwmExtendFrameIntoClientAreaFn = HRESULT(WINAPI*)(HWND, const MARGINS*);
-            const auto extendFrame = reinterpret_cast<DwmExtendFrameIntoClientAreaFn>(
-                ::GetProcAddress(dwmapi, "DwmExtendFrameIntoClientArea"));
-            if (extendFrame != nullptr)
-            {
-                // Only the custom title bar and left navigation are extended.
-                // The actual content page remains an opaque white client surface.
-                const MARGINS titleAndNavigation{
-                    std::max(navigationWidth, 0),
-                    0,
-                    std::max(titleBarHeight, 0),
-                    0};
-                extendFrame(window, &titleAndNavigation);
-            }
-        }
+        // Keep the GDI/GDI+ client area opaque. Extending it into DWM glass makes
+        // near-black text transparent on some light-theme compositors. The DWM
+        // backdrop remains enabled for the native compositor frame and shadow.
+        (void)titleBarHeight;
+        (void)navigationWidth;
 
         ::FreeLibrary(dwmapi);
         return enabled;
