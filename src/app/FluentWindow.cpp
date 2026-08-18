@@ -509,7 +509,7 @@ namespace pandape::ui
         drawText(
             memoryDc,
             m_hasModernBackdrop
-                ? L"已启用 Windows 11 DWM 圆角与系统背景；旧系统自动使用 GDI/GDI+ 纯色降级。"
+                ? L"已启用 Windows 11 DWM 圆角；客户区保持不透明 GDI/GDI+ 绘制，确保浅色模式文字清晰。"
                 : L"当前系统使用 GDI/GDI+ 纯色 Fluent 降级，不依赖 WinRT、UWP 或 Windows App SDK。",
             infoText,
             m_smallFont,

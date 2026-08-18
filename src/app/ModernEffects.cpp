@@ -1,15 +1,5 @@
 #include "ModernEffects.hpp"
 
-namespace
-{
-    struct DwmMargins
-    {
-        int leftWidth;
-        int rightWidth;
-        int topHeight;
-        int bottomHeight;
-    };
-}
 namespace pandape::ui
 {
     void enableBestDpiAwareness()
@@ -46,12 +36,9 @@ namespace pandape::ui
         }
 
         using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, const void*, DWORD);
-        using DwmExtendFrameIntoClientAreaFn = HRESULT(WINAPI*)(HWND, const DwmMargins*);
 
         const auto setWindowAttribute = reinterpret_cast<DwmSetWindowAttributeFn>(
             ::GetProcAddress(dwmapi, "DwmSetWindowAttribute"));
-        const auto extendFrame = reinterpret_cast<DwmExtendFrameIntoClientAreaFn>(
-            ::GetProcAddress(dwmapi, "DwmExtendFrameIntoClientArea"));
 
         bool enabled = false;
         if (setWindowAttribute != nullptr)
@@ -74,11 +61,9 @@ namespace pandape::ui
                 sizeof(mainWindowBackdrop)));
         }
 
-        if (enabled && extendFrame != nullptr)
-        {
-            const DwmMargins margins{-1, -1, -1, -1};
-            extendFrame(window, &margins);
-        }
+        // Do not call DwmExtendFrameIntoClientArea with negative margins here.
+        // Full-client glass treats black GDI pixels as transparent composition
+        // data and makes light-theme text disappear. The client stays opaque.
 
         ::FreeLibrary(dwmapi);
         return enabled;

@@ -10,7 +10,7 @@ PanDaPE Maker 是一个面向 Windows XP 到 Windows 11 的 U 盘启动盘制作
 - ISO/IMG 文件选择
 - 可移动磁盘发现
 - 数据清除确认与管理员权限清单
-- Windows 11 DWM 圆角/系统背景的运行时探测
+- Windows 11 DWM 圆角/系统背景能力的运行时探测
 - 旧系统 GDI/GDI+ 纯色降级
 - GitHub Actions x86/x64 构建与 PE 兼容性检查
 
@@ -101,11 +101,13 @@ out/build/vs2022-x64/Release/PanDaPE-Maker.exe
 
 | 系统 | 绘制路径 | 效果 |
 |---|---|---|
-| Windows 11 | Win32 + GDI/GDI+ + 动态 DWM | 圆角窗口、系统背景能力、Fluent 卡片和按钮 |
+| Windows 11 | Win32 + GDI/GDI+ + 动态 DWM | 圆角窗口、Fluent 卡片和按钮；客户区保持不透明以保证文字清晰 |
 | Windows Vista - 10 | Win32 + GDI/GDI+ | Fluent 卡片、圆角控件、强调色、ClearType 字体 |
 | Windows XP | Win32 + GDI/GDI+ | 相同布局和交互，系统字体自动回退，纯色背景 |
 
 动态能力探测代码只通过 `LoadLibraryW` 和 `GetProcAddress` 调用新 API。不要在后续代码中直接链接 `dwmapi.lib`、WinRT 或 Windows App SDK，否则会破坏 XP 加载兼容性。
+
+GDI/GDI+ 客户区不能使用 `DwmExtendFrameIntoClientArea(-1)` 扩展全窗口玻璃。该模式会让黑色 GDI 像素参与透明合成，导致浅色模式的标题、标签和状态文字消失。项目只启用不改变客户区 alpha 语义的 DWM 属性。
 
 ## GitHub Actions
 
