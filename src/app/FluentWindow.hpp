@@ -86,6 +86,8 @@ namespace pandape::ui
         HFONT m_labelFont{};
         HFONT m_smallFont{};
         HFONT m_iconFont{};
+        HFONT m_headerFont{};
+        HFONT m_headerIconFont{};
         HBRUSH m_backgroundBrush{};
         HBRUSH m_cardBrush{};
 

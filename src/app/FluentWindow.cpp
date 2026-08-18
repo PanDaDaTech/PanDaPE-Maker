@@ -224,6 +224,8 @@ namespace pandape::ui
         ::DeleteObject(m_labelFont);
         ::DeleteObject(m_smallFont);
         ::DeleteObject(m_iconFont);
+        ::DeleteObject(m_headerFont);
+        ::DeleteObject(m_headerIconFont);
         ::DeleteObject(m_backgroundBrush);
         ::DeleteObject(m_cardBrush);
     }
@@ -288,7 +290,7 @@ namespace pandape::ui
         }
 
         ::ShowWindow(m_window, showCommand);
-        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(48), scale(240), systemPrefersDarkMode());
+        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(36), scale(240), systemPrefersDarkMode());
         ::InvalidateRect(m_window, nullptr, TRUE);
         ::UpdateWindow(m_window);
         return true;
@@ -407,7 +409,7 @@ namespace pandape::ui
             const int x = point.x;
             const int y = point.y;
             const int border = scale(7);
-            const int toolbarHeight = scale(48);
+            const int toolbarHeight = scale(36);
             const bool maximized = ::IsZoomed(m_window) != FALSE;
 
             if (!maximized)
@@ -422,7 +424,7 @@ namespace pandape::ui
                 if (x >= client.right - border) return HTRIGHT;
             }
 
-            if (y < toolbarHeight && x >= scale(8) && x < scale(48))
+            if (y < toolbarHeight && x >= scale(6) && x < scale(34))
             {
                 return HTCLIENT;
             }
@@ -491,9 +493,9 @@ namespace pandape::ui
 
             RECT client{};
             ::GetClientRect(m_window, &client);
-            if (y < scale(48))
+            if (y < scale(36))
             {
-                if (x >= scale(8) && x < scale(48))
+                if (x >= scale(6) && x < scale(34))
                 {
                     setActivePage(Page::Home);
                     return 0;
@@ -555,8 +557,8 @@ namespace pandape::ui
         {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
-            if (y < scale(48) && hitCaptionButton(x, y) == CaptionButton::None &&
-                !(x >= scale(8) && x < scale(48)))
+            if (y < scale(36) && hitCaptionButton(x, y) == CaptionButton::None &&
+                !(x >= scale(6) && x < scale(38)))
             {
                 ::SendMessageW(m_window, WM_SYSCOMMAND, ::IsZoomed(m_window) ? SC_RESTORE : SC_MAXIMIZE, 0);
                 return 0;
@@ -580,7 +582,7 @@ namespace pandape::ui
             applyFonts();
             const bool dark = m_theme == Theme::Dark ||
                 (m_theme == Theme::System && systemPrefersDarkMode());
-            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(48), scale(240), dark);
+            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(36), scale(240), dark);
             layoutControls();
             ::InvalidateRect(m_window, nullptr, TRUE);
             return 0;
@@ -666,6 +668,8 @@ namespace pandape::ui
         ::DeleteObject(m_labelFont);
         ::DeleteObject(m_smallFont);
         ::DeleteObject(m_iconFont);
+        ::DeleteObject(m_headerFont);
+        ::DeleteObject(m_headerIconFont);
 
         m_titleFont = ::CreateFontW(
             -scale(28), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
@@ -685,6 +689,15 @@ namespace pandape::ui
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_iconFont = ::CreateFontW(
             -scale(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            currentWindowsBuild() >= 22000 ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
+        m_headerFont = ::CreateFontW(
+            -scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        m_headerIconFont = ::CreateFontW(
+            -scale(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE,
             currentWindowsBuild() >= 22000 ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
@@ -749,7 +762,7 @@ namespace pandape::ui
         Gdiplus::Graphics graphics{memoryDc};
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-        const int toolbarHeight = scale(48);
+        const int toolbarHeight = scale(36);
         const int sidebarWidth = scale(240);
         const int mainLeft = sidebarWidth + scale(40);
         const int mainRight = scale(40);
@@ -764,10 +777,10 @@ namespace pandape::ui
         drawLine(memoryDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
 
         const RECT backGlyph = captionButtonBounds(CaptionButton::Back);
-        RECT appGlyph{scale(52), scale(6), scale(86), scale(42)};
-        RECT appTitle{scale(96), scale(4), scale(320), scale(44)};
-        drawText(memoryDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-        drawText(memoryDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        RECT appGlyph{scale(42), scale(4), scale(66), scale(32)};
+        RECT appTitle{scale(76), scale(2), scale(280), scale(34)};
+        drawText(memoryDc, L"\uE7C1", appGlyph, m_headerIconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        drawText(memoryDc, L"PanDaPE Maker", appTitle, m_headerFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
         const RECT minimizeGlyph = captionButtonBounds(CaptionButton::Minimize);
         const RECT closeGlyph = captionButtonBounds(CaptionButton::Close);
@@ -788,7 +801,7 @@ namespace pandape::ui
                 memoryDc,
                 glyph,
                 bounds,
-                m_iconFont,
+                m_headerIconFont,
                 disabled ? mutedTextColor : textColor,
                 DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         };
@@ -1150,7 +1163,7 @@ namespace pandape::ui
         m_backgroundBrush = ::CreateSolidBrush(backgroundColor);
         m_cardBrush = ::CreateSolidBrush(cardColor);
 
-        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(48), scale(240), dark);
+        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(36), scale(240), dark);
         for (HWND control : {m_imagePath, m_browseButton, m_driveSelector, m_refreshButton,
                              m_partitionSelector, m_confirmation, m_certificateSupport,
                              m_progress, m_startButton})
@@ -1173,14 +1186,14 @@ namespace pandape::ui
         RECT client{};
         ::GetClientRect(m_window, &client);
         const int margin = scale(6);
-        const int width = scale(34);
-        const int gap = scale(2);
-        const int top = scale(7);
-        const int bottom = scale(41);
+        const int width = scale(26);
+        const int gap = scale(10);
+        const int top = scale(5);
+        const int bottom = scale(31);
         const int closeLeft = client.right - margin - width;
         if (button == CaptionButton::Back)
         {
-            return RECT{scale(10), scale(4), scale(42), scale(44)};
+            return RECT{scale(6), scale(3), scale(34), scale(33)};
         }
         if (button == CaptionButton::Close)
         {
@@ -1196,7 +1209,7 @@ namespace pandape::ui
 
     FluentWindow::CaptionButton FluentWindow::hitCaptionButton(int x, int y) const
     {
-        if (y < 0 || y >= scale(48))
+        if (y < 0 || y >= scale(36))
         {
             return CaptionButton::None;
         }
