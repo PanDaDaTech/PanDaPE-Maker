@@ -197,11 +197,11 @@ namespace pandape::ui
             WS_EX_CONTROLPARENT,
             windowClassName,
             L"PanDaPE Maker",
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1360,
-            860,
+            1240,
+            760,
             nullptr,
             nullptr,
             m_instance,
@@ -245,6 +245,11 @@ namespace pandape::ui
             updatePageVisibility();
             return 0;
 
+        case WM_NCCALCSIZE:
+            // A popup with a thick frame keeps native DWM shadows, rounded corners,
+            // resize behavior and system animations while the client draws its own title bar.
+            return 0;
+
         case WM_SIZE:
             layoutControls();
             ::InvalidateRect(m_window, nullptr, FALSE);
@@ -253,8 +258,8 @@ namespace pandape::ui
         case WM_GETMINMAXINFO:
         {
             auto info = reinterpret_cast<MINMAXINFO*>(lParam);
-            info->ptMinTrackSize.x = scale(1120);
-            info->ptMinTrackSize.y = scale(760);
+            info->ptMinTrackSize.x = scale(980);
+            info->ptMinTrackSize.y = scale(700);
             return 0;
         }
 
@@ -316,18 +321,80 @@ namespace pandape::ui
             }
             break;
 
+        case WM_NCHITTEST:
+        {
+            POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ::ScreenToClient(m_window, &point);
+            RECT client{};
+            ::GetClientRect(m_window, &client);
+            const int x = point.x;
+            const int y = point.y;
+            const int border = scale(7);
+            const int toolbarHeight = scale(64);
+            const bool maximized = ::IsZoomed(m_window) != FALSE;
+
+            if (!maximized)
+            {
+                if (x < border && y < border) return HTTOPLEFT;
+                if (x >= client.right - border && y < border) return HTTOPRIGHT;
+                if (x < border && y >= client.bottom - border) return HTBOTTOMLEFT;
+                if (x >= client.right - border && y >= client.bottom - border) return HTBOTTOMRIGHT;
+                if (y < border) return HTTOP;
+                if (y >= client.bottom - border) return HTBOTTOM;
+                if (x < border) return HTLEFT;
+                if (x >= client.right - border) return HTRIGHT;
+            }
+
+            if (y < toolbarHeight && x < client.right - scale(112))
+            {
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+
         case WM_LBUTTONUP:
         {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
-            const int navTop = scale(278);
-            const int navHeight = scale(48);
-            if (x < scale(270) && y >= navTop && y < navTop + navHeight * 4)
+            RECT client{};
+            ::GetClientRect(m_window, &client);
+            if (y < scale(64))
+            {
+                if (x >= client.right - scale(56))
+                {
+                    ::PostMessageW(m_window, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                if (x >= client.right - scale(112))
+                {
+                    ::SendMessageW(m_window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                    return 0;
+                }
+            }
+
+            const int navTop = scale(242);
+            const int navHeight = scale(44);
+            if (x < scale(240) && y >= navTop && y < navTop + navHeight * 3)
             {
                 const int selected = (y - navTop) / navHeight;
                 setActivePage(static_cast<Page>(selected));
             }
+            else if (x < scale(240) && y >= client.bottom - scale(64))
+            {
+                setActivePage(Page::Settings);
+            }
             return 0;
+        }
+
+        case WM_LBUTTONDBLCLK:
+        {
+            const int y = GET_Y_LPARAM(lParam);
+            if (y < scale(64))
+            {
+                ::SendMessageW(m_window, WM_SYSCOMMAND, ::IsZoomed(m_window) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                return 0;
+            }
+            break;
         }
 
         case 0x02E0: // WM_DPICHANGED
@@ -423,19 +490,19 @@ namespace pandape::ui
         ::DeleteObject(m_smallFont);
 
         m_titleFont = ::CreateFontW(
-            -scale(34), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            -scale(28), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_bodyFont = ::CreateFontW(
-            -scale(17), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            -scale(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_labelFont = ::CreateFontW(
-            -scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            -scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         m_smallFont = ::CreateFontW(
-            -scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            -scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
     }
@@ -463,25 +530,25 @@ namespace pandape::ui
 
         RECT client{};
         ::GetClientRect(m_window, &client);
-        const int sidebarWidth = scale(270);
-        const int mainLeft = sidebarWidth + scale(52);
-        const int mainRight = scale(52);
+        const int sidebarWidth = scale(240);
+        const int mainLeft = sidebarWidth + scale(40);
+        const int mainRight = scale(40);
         const int contentWidth = client.right - mainLeft - mainRight;
-        const int buttonWidth = scale(112);
-        const int fieldHeight = scale(42);
-        const int fieldWidth = contentWidth - buttonWidth - scale(42);
-        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(92));
-        const int statusY = startY - scale(72);
+        const int buttonWidth = scale(100);
+        const int fieldHeight = scale(38);
+        const int fieldWidth = contentWidth - buttonWidth - scale(40);
+        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(78));
+        const int statusY = std::max(scale(558), startY - scale(62));
 
-        ::MoveWindow(m_imagePath, mainLeft + scale(22), scale(279), fieldWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_browseButton, mainLeft + scale(22) + fieldWidth + scale(14), scale(279), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_driveSelector, mainLeft + scale(22), scale(396), fieldWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_refreshButton, mainLeft + scale(22) + fieldWidth + scale(14), scale(396), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_partitionSelector, mainLeft + scale(22), scale(469), contentWidth - scale(44), fieldHeight, TRUE);
-        ::MoveWindow(m_confirmation, mainLeft + scale(22), scale(523), contentWidth - scale(44), scale(26), TRUE);
-        ::MoveWindow(m_certificateSupport, mainLeft + scale(22), scale(552), contentWidth - scale(44), scale(26), TRUE);
-        ::MoveWindow(m_progress, mainLeft + scale(22), statusY + scale(46), contentWidth - scale(44), scale(5), TRUE);
-        ::MoveWindow(m_startButton, mainLeft, startY, contentWidth, scale(64), TRUE);
+        ::MoveWindow(m_imagePath, mainLeft + scale(20), scale(242), fieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_browseButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(242), buttonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_driveSelector, mainLeft + scale(20), scale(350), fieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_refreshButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(350), buttonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_partitionSelector, mainLeft + scale(20), scale(426), contentWidth - scale(40), fieldHeight, TRUE);
+        ::MoveWindow(m_confirmation, mainLeft + scale(20), scale(474), contentWidth - scale(40), scale(23), TRUE);
+        ::MoveWindow(m_certificateSupport, mainLeft + scale(20), scale(501), contentWidth - scale(40), scale(23), TRUE);
+        ::MoveWindow(m_progress, mainLeft + scale(20), statusY + scale(42), contentWidth - scale(40), scale(5), TRUE);
+        ::MoveWindow(m_startButton, mainLeft, startY, contentWidth, scale(56), TRUE);
     }
 
     void FluentWindow::paintWindow() const
@@ -499,13 +566,13 @@ namespace pandape::ui
         Gdiplus::Graphics graphics{memoryDc};
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-        const int toolbarHeight = scale(78);
-        const int sidebarWidth = scale(270);
-        const int mainLeft = sidebarWidth + scale(52);
-        const int mainRight = scale(52);
+        const int toolbarHeight = scale(64);
+        const int sidebarWidth = scale(240);
+        const int mainLeft = sidebarWidth + scale(40);
+        const int mainRight = scale(40);
         const int contentWidth = client.right - mainLeft - mainRight;
-        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(92));
-        const int statusY = startY - scale(72);
+        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(78));
+        const int statusY = std::max(scale(558), startY - scale(62));
 
         Gdiplus::SolidBrush toolbarBrush{makeGdiPlusColor(toolbarColor)};
         Gdiplus::SolidBrush sidebarBrush{makeGdiPlusColor(sidebarColor)};
@@ -516,60 +583,77 @@ namespace pandape::ui
 
         // Mica is applied to the native frame by enableModernBackdrop. These light,
         // opaque surfaces are the compatible fallback on Windows versions without it.
-        const int logoX = scale(98);
-        const int logoY = scale(25);
+        const int logoX = scale(84);
+        const int logoY = scale(17);
         Gdiplus::GraphicsPath logo;
         Gdiplus::Point logoPoints[]{{logoX, logoY + scale(12)}, {logoX + scale(20), logoY}, {logoX + scale(32), logoY + scale(18)}, {logoX + scale(18), logoY + scale(31)}};
         Gdiplus::SolidBrush logoBrush{Gdiplus::Color{255, 21, 132, 247}};
         logo.AddPolygon(logoPoints, static_cast<INT>(std::size(logoPoints)));
         graphics.FillPath(&logoBrush, &logo);
-        drawLine(memoryDc, scale(28), scale(39), scale(55), scale(39), textColor, scale(3));
-        drawLine(memoryDc, scale(28), scale(39), scale(40), scale(27), textColor, scale(3));
-        drawLine(memoryDc, scale(28), scale(39), scale(40), scale(51), textColor, scale(3));
-        RECT appTitle{scale(148), scale(18), scale(370), scale(61)};
+        drawLine(memoryDc, scale(24), scale(32), scale(48), scale(32), textColor, scale(2));
+        drawLine(memoryDc, scale(24), scale(32), scale(35), scale(21), textColor, scale(2));
+        drawLine(memoryDc, scale(24), scale(32), scale(35), scale(43), textColor, scale(2));
+        RECT appTitle{scale(128), scale(11), scale(340), scale(53)};
         drawText(memoryDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-        const int toolX = client.right - scale(250);
-        RECT refreshGlyph{toolX, scale(21), toolX + scale(38), scale(59)};
+        const int toolX = client.right - scale(318);
+        RECT refreshGlyph{toolX, scale(14), toolX + scale(34), scale(50)};
         drawText(memoryDc, L"\u21bb", refreshGlyph, m_titleFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-        RECT squareGlyph{toolX + scale(75), scale(23), toolX + scale(110), scale(58)};
+        RECT squareGlyph{toolX + scale(65), scale(16), toolX + scale(98), scale(49)};
         strokeRoundedRectangle(graphics, squareGlyph, scale(7), textColor);
-        RECT menuGlyph{toolX + scale(160), scale(22), toolX + scale(198), scale(58)};
+        RECT menuGlyph{toolX + scale(140), scale(15), toolX + scale(174), scale(50)};
         drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(5), menuGlyph.right, menuGlyph.top + scale(5), textColor, scale(3));
         drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(18), menuGlyph.right, menuGlyph.top + scale(18), textColor, scale(3));
         drawLine(memoryDc, menuGlyph.left, menuGlyph.top + scale(31), menuGlyph.right, menuGlyph.top + scale(31), textColor, scale(3));
 
-        RECT taskCard{scale(16), scale(104), sidebarWidth - scale(16), scale(220)};
+        const int minimizeLeft = client.right - scale(112);
+        const int closeLeft = client.right - scale(56);
+        drawLine(memoryDc, minimizeLeft + scale(20), scale(32), minimizeLeft + scale(36), scale(32), textColor, scale(2));
+        drawLine(memoryDc, closeLeft + scale(20), scale(24), closeLeft + scale(36), scale(40), textColor, scale(2));
+        drawLine(memoryDc, closeLeft + scale(36), scale(24), closeLeft + scale(20), scale(40), textColor, scale(2));
+
+        RECT taskCard{scale(14), scale(82), sidebarWidth - scale(14), scale(184)};
         fillRoundedRectangle(graphics, taskCard, scale(9), accentColor);
-        RECT taskTitle{scale(36), scale(125), sidebarWidth - scale(24), scale(158)};
+        RECT taskTitle{scale(30), scale(100), sidebarWidth - scale(20), scale(129)};
         drawText(memoryDc, L"\u5f53\u524d\u4efb\u52a1", taskTitle, m_labelFont, RGB(255, 255, 255), DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-        RECT taskDescription{scale(36), scale(160), sidebarWidth - scale(24), scale(199)};
+        RECT taskDescription{scale(30), scale(133), sidebarWidth - scale(20), scale(168)};
         drawText(memoryDc, L"\u521b\u5efa\u53ef\u542f\u52a8\u7684 Windows U \u76d8", taskDescription, m_smallFont, RGB(235, 245, 255), DT_LEFT | DT_WORDBREAK);
 
-        RECT toolsTitle{scale(30), scale(244), sidebarWidth - scale(22), scale(276)};
+        RECT toolsTitle{scale(26), scale(204), sidebarWidth - scale(18), scale(234)};
         drawText(memoryDc, L"\u6211\u7684\u5de5\u5177", toolsTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-        constexpr std::array<const wchar_t*, 4> navLabels{
+        constexpr std::array<const wchar_t*, 3> navLabels{
             L"U \u76d8\u5236\u4f5c",
             L"ISO \u5236\u4f5c",
-            L"\u672c\u5730\u6a21\u5f0f",
-            L"\u8bbe\u7f6e"};
-        const int navTop = scale(278);
-        const int navHeight = scale(48);
+            L"\u672c\u5730\u6a21\u5f0f"};
+        const int navTop = scale(242);
+        const int navHeight = scale(44);
         const int activeIndex = static_cast<int>(m_activePage);
         for (int index = 0; index < static_cast<int>(navLabels.size()); ++index)
         {
-            RECT item{scale(14), navTop + index * navHeight, sidebarWidth - scale(14), navTop + (index + 1) * navHeight};
+            RECT item{scale(12), navTop + index * navHeight, sidebarWidth - scale(12), navTop + (index + 1) * navHeight};
             const bool active = index == activeIndex;
             if (active)
             {
                 fillRoundedRectangle(graphics, item, scale(7), RGB(225, 235, 252));
             }
-            RECT icon{scale(34), item.top + scale(14), scale(55), item.top + scale(35)};
+            RECT icon{scale(28), item.top + scale(12), scale(47), item.top + scale(31)};
             strokeRoundedRectangle(graphics, icon, scale(5), active ? accentColor : mutedTextColor);
-            RECT itemText{scale(76), item.top, sidebarWidth - scale(20), item.bottom};
+            RECT itemText{scale(64), item.top, sidebarWidth - scale(16), item.bottom};
             drawText(memoryDc, navLabels[static_cast<std::size_t>(index)], itemText, m_bodyFont, active ? accentColor : textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         }
+
+        const int settingsTop = client.bottom - scale(64);
+        RECT settingsItem{scale(12), settingsTop, sidebarWidth - scale(12), client.bottom - scale(14)};
+        const bool settingsActive = m_activePage == Page::Settings;
+        if (settingsActive)
+        {
+            fillRoundedRectangle(graphics, settingsItem, scale(7), RGB(225, 235, 252));
+        }
+        RECT settingsIcon{scale(28), settingsTop + scale(12), scale(47), settingsTop + scale(31)};
+        strokeRoundedRectangle(graphics, settingsIcon, scale(5), settingsActive ? accentColor : mutedTextColor);
+        RECT settingsText{scale(64), settingsTop, sidebarWidth - scale(16), client.bottom - scale(14)};
+        drawText(memoryDc, L"\u8bbe\u7f6e", settingsText, m_bodyFont, settingsActive ? accentColor : textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
         if (m_activePage != Page::UsbMaker)
         {
@@ -592,32 +676,32 @@ namespace pandape::ui
             default:
                 break;
             }
-            RECT pageTitle{mainLeft, scale(118), client.right - mainRight, scale(168)};
+            RECT pageTitle{mainLeft, scale(86), client.right - mainRight, scale(130)};
             drawText(memoryDc, title, pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT pageDescription{mainLeft, scale(177), client.right - mainRight, scale(207)};
+            RECT pageDescription{mainLeft, scale(133), client.right - mainRight, scale(159)};
             drawText(memoryDc, description, pageDescription, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT emptyCard{mainLeft, scale(246), mainLeft + contentWidth, scale(402)};
+            RECT emptyCard{mainLeft, scale(196), mainLeft + contentWidth, scale(342)};
             fillRoundedRectangle(graphics, emptyCard, scale(9), RGB(250, 252, 255));
             strokeRoundedRectangle(graphics, emptyCard, scale(9), borderColor);
-            RECT emptyTitle{mainLeft + scale(30), scale(278), mainLeft + contentWidth - scale(30), scale(308)};
+            RECT emptyTitle{mainLeft + scale(26), scale(224), mainLeft + contentWidth - scale(26), scale(252)};
             drawText(memoryDc, L"\u529f\u80fd\u5373\u5c06\u63d0\u4f9b", emptyTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT emptyDescription{mainLeft + scale(30), scale(315), mainLeft + contentWidth - scale(30), scale(354)};
+            RECT emptyDescription{mainLeft + scale(26), scale(260), mainLeft + contentWidth - scale(26), scale(298)};
             drawText(memoryDc, L"\u8bf7\u4f7f\u7528\u5de6\u4fa7\u201cU \u76d8\u5236\u4f5c\u201d\u9875\u5b8c\u6210\u542f\u52a8\u4ecb\u8d28\u7684\u521b\u5efa\u3002", emptyDescription, m_bodyFont, mutedTextColor, DT_LEFT | DT_WORDBREAK);
         }
         else
         {
-            RECT pageTitle{mainLeft, scale(110), client.right - mainRight, scale(161)};
+            RECT pageTitle{mainLeft, scale(86), client.right - mainRight, scale(130)};
             drawText(memoryDc, L"U \u76d8\u5236\u4f5c", pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT pageDescription{mainLeft, scale(166), client.right - mainRight, scale(197)};
+            RECT pageDescription{mainLeft, scale(133), client.right - mainRight, scale(159)};
             drawText(memoryDc, L"\u9009\u62e9 ISO \u955c\u50cf\u3001\u7269\u7406\u78c1\u76d8\u548c\u5206\u533a\u6a21\u5f0f\uff0c\u7136\u540e\u5f00\u59cb\u5236\u4f5c\u3002", pageDescription, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT activeTab{mainLeft, scale(207), mainLeft + scale(70), scale(238)};
+            RECT activeTab{mainLeft, scale(170), mainLeft + scale(66), scale(200)};
             drawText(memoryDc, L"\u5e38\u89c4", activeTab, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            fillRoundedRectangle(graphics, RECT{mainLeft + scale(2), scale(234), mainLeft + scale(34), scale(238)}, scale(2), accentColor);
-            RECT advancedTab{mainLeft + scale(110), scale(207), mainLeft + scale(240), scale(238)};
+            fillRoundedRectangle(graphics, RECT{mainLeft + scale(2), scale(197), mainLeft + scale(30), scale(201)}, scale(2), accentColor);
+            RECT advancedTab{mainLeft + scale(100), scale(170), mainLeft + scale(220), scale(200)};
             drawText(memoryDc, L"\u9ad8\u7ea7\u9009\u9879", advancedTab, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-            RECT imageCard{mainLeft, scale(248), mainLeft + contentWidth, scale(340)};
-            RECT settingsCard{mainLeft, scale(356), mainLeft + contentWidth, scale(586)};
+            RECT imageCard{mainLeft, scale(210), mainLeft + contentWidth, scale(294)};
+            RECT settingsCard{mainLeft, scale(308), mainLeft + contentWidth, scale(535)};
             RECT statusCard{mainLeft, statusY, mainLeft + contentWidth, startY - scale(14)};
             fillRoundedRectangle(graphics, imageCard, scale(9), cardColor);
             fillRoundedRectangle(graphics, settingsCard, scale(9), cardColor);
@@ -626,22 +710,22 @@ namespace pandape::ui
             strokeRoundedRectangle(graphics, settingsCard, scale(9), borderColor);
             strokeRoundedRectangle(graphics, statusCard, scale(9), borderColor);
 
-            RECT imageLabel{mainLeft + scale(22), scale(250), mainLeft + contentWidth - scale(22), scale(276)};
+            RECT imageLabel{mainLeft + scale(20), scale(212), mainLeft + contentWidth - scale(20), scale(238)};
             drawText(memoryDc, L"ISO \u6587\u4ef6", imageLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT imageHint{mainLeft + scale(130), scale(250), mainLeft + contentWidth - scale(22), scale(276)};
+            RECT imageHint{mainLeft + scale(120), scale(212), mainLeft + contentWidth - scale(20), scale(238)};
             drawText(memoryDc, L"ISO \u6216 IMG \u683c\u5f0f", imageHint, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT driveLabel{mainLeft + scale(22), scale(363), mainLeft + contentWidth - scale(22), scale(391)};
+            RECT driveLabel{mainLeft + scale(20), scale(313), mainLeft + contentWidth - scale(20), scale(340)};
             drawText(memoryDc, L"\u7269\u7406\u78c1\u76d8", driveLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT driveHint{mainLeft + scale(130), scale(363), mainLeft + contentWidth - scale(22), scale(391)};
+            RECT driveHint{mainLeft + scale(120), scale(313), mainLeft + contentWidth - scale(20), scale(340)};
             drawText(memoryDc, L"\u4ec5\u663e\u793a\u53ef\u79fb\u52a8\u8bbe\u5907", driveHint, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT partitionLabel{mainLeft + scale(22), scale(436), mainLeft + contentWidth - scale(22), scale(464)};
+            RECT partitionLabel{mainLeft + scale(20), scale(390), mainLeft + contentWidth - scale(20), scale(417)};
             drawText(memoryDc, L"\u5206\u533a\u6a21\u5f0f", partitionLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
             Gdiplus::SolidBrush statusBrush{Gdiplus::Color{255, GetRValue(m_statusAccent), GetGValue(m_statusAccent), GetBValue(m_statusAccent)}};
             graphics.FillRectangle(&statusBrush, mainLeft, statusY, scale(4), startY - scale(14) - statusY);
-            RECT statusTitle{mainLeft + scale(20), statusY, mainLeft + scale(185), statusY + scale(34)};
+            RECT statusTitle{mainLeft + scale(18), statusY, mainLeft + scale(165), statusY + scale(30)};
             drawText(memoryDc, m_statusTitle.c_str(), statusTitle, m_smallFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-            RECT statusMessage{mainLeft + scale(186), statusY, mainLeft + contentWidth - scale(20), statusY + scale(34)};
+            RECT statusMessage{mainLeft + scale(168), statusY, mainLeft + contentWidth - scale(18), statusY + scale(30)};
             drawText(memoryDc, m_statusMessage.c_str(), statusMessage, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
 
@@ -795,7 +879,9 @@ namespace pandape::ui
 
     int FluentWindow::scale(int value) const
     {
-        return ::MulDiv(value, m_dpi, 96);
+        // Keep the vector-drawn and ClearType UI compact beyond 125% scaling, so
+        // high-resolution displays gain working space instead of oversized chrome.
+        return ::MulDiv(value, std::min(m_dpi, 120), 96);
     }
 
     int FluentWindow::currentDpi() const
