@@ -23,6 +23,7 @@ namespace pandape::ui
     private:
         enum class Page
         {
+            Home,
             UsbMaker,
             IsoMaker,
             LocalMode,
@@ -71,7 +72,7 @@ namespace pandape::ui
 
         int m_dpi{96};
         bool m_hasModernBackdrop{false};
-        Page m_activePage{Page::UsbMaker};
+        Page m_activePage{Page::Home};
         std::wstring m_statusTitle{L"\u51c6\u5907\u5c31\u7eea"};
         std::wstring m_statusMessage{L"\u8bf7\u9009\u62e9 ISO \u6587\u4ef6\u548c\u76ee\u6807 U \u76d8\u3002"};
         COLORREF m_statusAccent{RGB(59, 124, 246)};
