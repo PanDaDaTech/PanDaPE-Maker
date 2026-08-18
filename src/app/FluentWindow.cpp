@@ -811,18 +811,22 @@ namespace pandape::ui
             const int navTop = scale(112);
             const int navHeight = scale(44);
             const int activeIndex = static_cast<int>(m_activePage);
+            const bool dark = GetRValue(backgroundColor) < 100;
+            const COLORREF activeTabColor = dark ? RGB(65, 65, 65) : RGB(229, 234, 239);
             for (int index = 0; index < static_cast<int>(navLabels.size()); ++index)
             {
                 RECT item{scale(12), navTop + index * navHeight, sidebarWidth - scale(12), navTop + (index + 1) * navHeight};
                 const bool active = index == activeIndex;
                 if (active)
                 {
-                    fillRoundedRectangle(targetGraphics, item, scale(7), selectionColor);
+                    fillRoundedRectangle(targetGraphics, item, scale(7), activeTabColor);
+                    RECT indicator{item.left, item.top + scale(10), item.left + scale(4), item.bottom - scale(10)};
+                    fillRoundedRectangle(targetGraphics, indicator, scale(2), accentColor);
                 }
                 RECT icon{scale(24), item.top + scale(7), scale(52), item.bottom - scale(7)};
                 drawText(dc, navIcons[static_cast<std::size_t>(index)], icon, m_iconFont, active ? accentColor : mutedTextColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
                 RECT itemText{scale(64), item.top, sidebarWidth - scale(16), item.bottom};
-                drawText(dc, navLabels[static_cast<std::size_t>(index)], itemText, m_bodyFont, active ? accentColor : textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                drawText(dc, navLabels[static_cast<std::size_t>(index)], itemText, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                 if (index < static_cast<int>(navLabels.size()) - 1)
                 {
                     drawLine(dc, scale(24), item.bottom, sidebarWidth - scale(24), item.bottom, borderColor);
@@ -835,12 +839,14 @@ namespace pandape::ui
             const bool settingsActive = m_activePage == Page::Settings;
             if (settingsActive)
             {
-                fillRoundedRectangle(targetGraphics, settingsItem, scale(7), selectionColor);
+                fillRoundedRectangle(targetGraphics, settingsItem, scale(7), activeTabColor);
+                RECT indicator{settingsItem.left, settingsItem.top + scale(10), settingsItem.left + scale(4), settingsItem.bottom - scale(10)};
+                fillRoundedRectangle(targetGraphics, indicator, scale(2), accentColor);
             }
             RECT settingsIcon{scale(24), settingsTop + scale(7), scale(52), settingsTop + scale(47)};
             drawText(dc, L"\uE713", settingsIcon, m_iconFont, settingsActive ? accentColor : mutedTextColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
             RECT settingsText{scale(64), settingsTop, sidebarWidth - scale(16), client.bottom - scale(14)};
-            drawText(dc, L"\u8bbe\u7f6e", settingsText, m_bodyFont, settingsActive ? accentColor : textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            drawText(dc, L"\u8bbe\u7f6e", settingsText, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         };
         drawNavigation(memoryDc, graphics);
 
