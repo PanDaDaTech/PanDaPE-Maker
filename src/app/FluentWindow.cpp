@@ -274,8 +274,10 @@ namespace pandape::ui
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            scale(1240),
-            scale(760),
+            // At 175% this produces a compact window close to the UU Remote
+            // reference instead of expanding beyond the working area.
+            scale(920),
+            scale(690),
             nullptr,
             nullptr,
             m_instance,
@@ -333,8 +335,8 @@ namespace pandape::ui
         case WM_GETMINMAXINFO:
         {
             auto info = reinterpret_cast<MINMAXINFO*>(lParam);
-            info->ptMinTrackSize.x = scale(980);
-            info->ptMinTrackSize.y = scale(700);
+            info->ptMinTrackSize.x = scale(860);
+            info->ptMinTrackSize.y = scale(650);
             return 0;
         }
 
@@ -718,8 +720,8 @@ namespace pandape::ui
         const int buttonWidth = scale(100);
         const int fieldHeight = scale(38);
         const int fieldWidth = contentWidth - buttonWidth - scale(40);
-        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(78));
-        const int statusY = std::max(scale(558), startY - scale(62));
+        const int startY = std::max(scale(590), static_cast<int>(client.bottom) - scale(70));
+        const int statusY = std::max(scale(538), startY - scale(52));
 
         ::MoveWindow(m_imagePath, mainLeft + scale(20), scale(242), fieldWidth, fieldHeight, TRUE);
         ::MoveWindow(m_browseButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(242), buttonWidth, fieldHeight, TRUE);
@@ -752,8 +754,8 @@ namespace pandape::ui
         const int mainLeft = sidebarWidth + scale(40);
         const int mainRight = scale(40);
         const int contentWidth = client.right - mainLeft - mainRight;
-        const int startY = std::max(scale(620), static_cast<int>(client.bottom) - scale(78));
-        const int statusY = std::max(scale(558), startY - scale(62));
+        const int startY = std::max(scale(590), static_cast<int>(client.bottom) - scale(70));
+        const int statusY = std::max(scale(538), startY - scale(52));
 
         Gdiplus::SolidBrush toolbarBrush{makeGdiPlusColor(toolbarColor)};
         Gdiplus::SolidBrush sidebarBrush{makeGdiPlusColor(sidebarColor)};
