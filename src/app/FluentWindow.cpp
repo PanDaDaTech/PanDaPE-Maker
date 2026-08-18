@@ -468,6 +468,13 @@ namespace pandape::ui
 
                 if (pressed == hitCaptionButton(x, y))
                 {
+                    if (pressed == CaptionButton::Back)
+                    {
+                        m_hoveredCaptionButton = CaptionButton::None;
+                        setActivePage(Page::Home);
+                        return 0;
+                    }
+
                     // Dispatch through the shell's standard command handler.
                     // WS_OVERLAPPEDWINDOW is deliberately retained, so DWM owns
                     // minimize and close transitions even with a custom caption.
@@ -754,10 +761,9 @@ namespace pandape::ui
         graphics.FillRectangle(&sidebarBrush, 0, toolbarHeight, sidebarWidth, client.bottom - toolbarHeight);
         drawLine(memoryDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
 
-        RECT backGlyph{scale(16), scale(12), scale(56), scale(52)};
+        const RECT backGlyph = captionButtonBounds(CaptionButton::Back);
         RECT appGlyph{scale(68), scale(12), scale(108), scale(52)};
         RECT appTitle{scale(116), scale(11), scale(340), scale(53)};
-        drawText(memoryDc, L"\uE72B", backGlyph, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         drawText(memoryDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         drawText(memoryDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
@@ -775,8 +781,16 @@ namespace pandape::ui
                     : (dark ? RGB(67, 67, 67) : RGB(231, 237, 246));
                 fillRoundedRectangle(graphics, bounds, scale(6), fill);
             }
-            drawText(memoryDc, glyph, bounds, m_iconFont, textColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            const bool disabled = button == CaptionButton::Back && m_activePage == Page::Home;
+            drawText(
+                memoryDc,
+                glyph,
+                bounds,
+                m_iconFont,
+                disabled ? mutedTextColor : textColor,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         };
+        drawCaptionButton(CaptionButton::Back, backGlyph, L"\uE72B");
         drawCaptionButton(CaptionButton::Minimize, minimizeGlyph, L"\uE921");
         drawCaptionButton(CaptionButton::Close, closeGlyph, L"\uE8BB");
 
@@ -1156,6 +1170,10 @@ namespace pandape::ui
         const int top = scale(11);
         const int bottom = scale(53);
         const int closeLeft = client.right - margin - width;
+        if (button == CaptionButton::Back)
+        {
+            return RECT{scale(16), scale(11), scale(56), scale(53)};
+        }
         if (button == CaptionButton::Close)
         {
             return RECT{closeLeft, top, closeLeft + width, bottom};
@@ -1176,6 +1194,15 @@ namespace pandape::ui
         }
 
         const POINT point{x, y};
+        if (m_activePage != Page::Home)
+        {
+            const RECT back = captionButtonBounds(CaptionButton::Back);
+            if (::PtInRect(&back, point) != FALSE)
+            {
+                return CaptionButton::Back;
+            }
+        }
+
         const RECT close = captionButtonBounds(CaptionButton::Close);
         if (::PtInRect(&close, point) != FALSE)
         {

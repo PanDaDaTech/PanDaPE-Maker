@@ -40,6 +40,7 @@ namespace pandape::ui
         enum class CaptionButton
         {
             None,
+            Back,
             Minimize,
             Close
         };
