@@ -82,23 +82,39 @@ namespace pandape::ui
             ::GetProcAddress(dwmapi, "DwmSetWindowAttribute"));
 
         const DWORD build = currentWindowsBuild();
+        // Both the Mica and Acrylic paths must set the compositor's theme before
+        // their respective backdrop is selected. Windows 10 exposes this
+        // attribute from 1809 onward even though it has no Mica selector.
+        constexpr DWORD dwmwaUseImmersiveDarkMode = 20;
+        constexpr DWORD dwmwaUseImmersiveDarkModeLegacy = 19;
+        if (setWindowAttribute != nullptr && build >= 17763)
+        {
+            const BOOL useDarkMode = dark ? TRUE : FALSE;
+            const HRESULT darkModeResult = setWindowAttribute(
+                window,
+                dwmwaUseImmersiveDarkMode,
+                &useDarkMode,
+                sizeof(useDarkMode));
+            if (FAILED(darkModeResult))
+            {
+                // 1809 used the predecessor attribute number.
+                setWindowAttribute(
+                    window,
+                    dwmwaUseImmersiveDarkModeLegacy,
+                    &useDarkMode,
+                    sizeof(useDarkMode));
+            }
+        }
+
         bool enabled = false;
         if (setWindowAttribute != nullptr && build >= 22000)
         {
-            constexpr DWORD dwmwaUseImmersiveDarkMode = 20;
             constexpr DWORD dwmwaWindowCornerPreference = 33;
             constexpr DWORD dwmwaSystemBackdropType = 38;
             constexpr DWORD dwmwaMicaEffect = 1029;
             constexpr int roundCorners = 2;
             constexpr int mainWindowBackdrop = 2;
             const BOOL enable = TRUE;
-            const BOOL useDarkMode = dark ? TRUE : FALSE;
-
-            setWindowAttribute(
-                window,
-                dwmwaUseImmersiveDarkMode,
-                &useDarkMode,
-                sizeof(useDarkMode));
 
             setWindowAttribute(
                 window,
@@ -137,11 +153,28 @@ namespace pandape::ui
             if (setCompositionAttribute != nullptr)
             {
                 constexpr int windowCompositionAccentPolicy = 19;
+                constexpr int accentDisabled = 0;
                 constexpr int accentEnableAcrylicBlurBehind = 4;
+
+                // SetWindowCompositionAttribute retains its prior alpha surface
+                // while a running window changes theme. Clear it first, then
+                // recreate Acrylic after DWMWA_USE_IMMERSIVE_DARK_MODE has been
+                // synchronized above. This matches the Mica theme-update path
+                // and keeps the GDI client area an opaque bitmap.
+                AccentPolicy clearAccent{accentDisabled, 0, 0, 0};
+                WindowCompositionAttributeData clearData{
+                    windowCompositionAccentPolicy,
+                    &clearAccent,
+                    sizeof(clearAccent)};
+                setCompositionAttribute(window, &clearData);
+
+                // AccentPolicy::gradientColor is ABGR, not ARGB. The prior
+                // light color swapped red and blue, which made the composited
+                // light surface wash out glyphs on Windows 10.
                 AccentPolicy accent{
                     accentEnableAcrylicBlurBehind,
                     0,
-                    dark ? 0xCC202020U : 0xCCF4F7FBU,
+                    dark ? 0xCC202020U : 0xCCFBF7F4U,
                     0};
                 WindowCompositionAttributeData data{
                     windowCompositionAccentPolicy,
