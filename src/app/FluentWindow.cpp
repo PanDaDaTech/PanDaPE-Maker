@@ -288,7 +288,7 @@ namespace pandape::ui
         }
 
         ::ShowWindow(m_window, showCommand);
-        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240), systemPrefersDarkMode());
+        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(48), scale(240), systemPrefersDarkMode());
         ::InvalidateRect(m_window, nullptr, TRUE);
         ::UpdateWindow(m_window);
         return true;
@@ -407,7 +407,7 @@ namespace pandape::ui
             const int x = point.x;
             const int y = point.y;
             const int border = scale(7);
-            const int toolbarHeight = scale(64);
+            const int toolbarHeight = scale(48);
             const bool maximized = ::IsZoomed(m_window) != FALSE;
 
             if (!maximized)
@@ -422,7 +422,7 @@ namespace pandape::ui
                 if (x >= client.right - border) return HTRIGHT;
             }
 
-            if (y < toolbarHeight && x >= scale(12) && x < scale(68))
+            if (y < toolbarHeight && x >= scale(8) && x < scale(48))
             {
                 return HTCLIENT;
             }
@@ -491,16 +491,16 @@ namespace pandape::ui
 
             RECT client{};
             ::GetClientRect(m_window, &client);
-            if (y < scale(64))
+            if (y < scale(48))
             {
-                if (x >= scale(12) && x < scale(68))
+                if (x >= scale(8) && x < scale(48))
                 {
                     setActivePage(Page::Home);
                     return 0;
                 }
             }
 
-            const int navTop = scale(112);
+            const int navTop = scale(96);
             const int navHeight = scale(44);
             if (x < scale(240) && y >= navTop && y < navTop + navHeight * 4)
             {
@@ -513,7 +513,7 @@ namespace pandape::ui
             }
             else if (m_activePage == Page::Settings && x >= scale(280))
             {
-                const int themeTop = scale(252);
+                const int themeTop = scale(236);
                 const int themeRowHeight = scale(66);
                 if (y >= themeTop && y < themeTop + themeRowHeight * 3)
                 {
@@ -555,8 +555,8 @@ namespace pandape::ui
         {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
-            if (y < scale(64) && hitCaptionButton(x, y) == CaptionButton::None &&
-                !(x >= scale(12) && x < scale(68)))
+            if (y < scale(48) && hitCaptionButton(x, y) == CaptionButton::None &&
+                !(x >= scale(8) && x < scale(48)))
             {
                 ::SendMessageW(m_window, WM_SYSCOMMAND, ::IsZoomed(m_window) ? SC_RESTORE : SC_MAXIMIZE, 0);
                 return 0;
@@ -580,7 +580,7 @@ namespace pandape::ui
             applyFonts();
             const bool dark = m_theme == Theme::Dark ||
                 (m_theme == Theme::System && systemPrefersDarkMode());
-            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240), dark);
+            m_hasModernBackdrop = enableModernBackdrop(m_window, scale(48), scale(240), dark);
             layoutControls();
             ::InvalidateRect(m_window, nullptr, TRUE);
             return 0;
@@ -723,13 +723,13 @@ namespace pandape::ui
         const int startY = std::max(scale(590), static_cast<int>(client.bottom) - scale(70));
         const int statusY = std::max(scale(538), startY - scale(52));
 
-        ::MoveWindow(m_imagePath, mainLeft + scale(20), scale(242), fieldWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_browseButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(242), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_driveSelector, mainLeft + scale(20), scale(350), fieldWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_refreshButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(350), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_partitionSelector, mainLeft + scale(20), scale(426), contentWidth - scale(40), fieldHeight, TRUE);
-        ::MoveWindow(m_confirmation, mainLeft + scale(20), scale(474), contentWidth - scale(40), scale(23), TRUE);
-        ::MoveWindow(m_certificateSupport, mainLeft + scale(20), scale(501), contentWidth - scale(40), scale(23), TRUE);
+        ::MoveWindow(m_imagePath, mainLeft + scale(20), scale(226), fieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_browseButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(226), buttonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_driveSelector, mainLeft + scale(20), scale(334), fieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_refreshButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(334), buttonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_partitionSelector, mainLeft + scale(20), scale(410), contentWidth - scale(40), fieldHeight, TRUE);
+        ::MoveWindow(m_confirmation, mainLeft + scale(20), scale(458), contentWidth - scale(40), scale(23), TRUE);
+        ::MoveWindow(m_certificateSupport, mainLeft + scale(20), scale(485), contentWidth - scale(40), scale(23), TRUE);
         ::MoveWindow(m_progress, mainLeft + scale(20), statusY + scale(42), contentWidth - scale(40), scale(5), TRUE);
         ::MoveWindow(m_startButton, mainLeft, startY, contentWidth, scale(56), TRUE);
     }
@@ -749,7 +749,7 @@ namespace pandape::ui
         Gdiplus::Graphics graphics{memoryDc};
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-        const int toolbarHeight = scale(64);
+        const int toolbarHeight = scale(48);
         const int sidebarWidth = scale(240);
         const int mainLeft = sidebarWidth + scale(40);
         const int mainRight = scale(40);
@@ -764,8 +764,8 @@ namespace pandape::ui
         drawLine(memoryDc, 0, toolbarHeight - 1, client.right, toolbarHeight - 1, borderColor);
 
         const RECT backGlyph = captionButtonBounds(CaptionButton::Back);
-        RECT appGlyph{scale(68), scale(12), scale(108), scale(52)};
-        RECT appTitle{scale(116), scale(11), scale(340), scale(53)};
+        RECT appGlyph{scale(52), scale(6), scale(86), scale(42)};
+        RECT appTitle{scale(96), scale(4), scale(320), scale(44)};
         drawText(memoryDc, L"\uE7C1", appGlyph, m_iconFont, accentColor, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         drawText(memoryDc, L"PanDaPE Maker", appTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
@@ -799,9 +799,9 @@ namespace pandape::ui
         const auto drawNavigation = [&](HDC dc, Gdiplus::Graphics& targetGraphics)
         {
             drawLine(dc, sidebarWidth - 1, toolbarHeight, sidebarWidth - 1, client.bottom, borderColor);
-            RECT toolsTitle{scale(26), scale(76), sidebarWidth - scale(18), scale(104)};
+            RECT toolsTitle{scale(26), scale(60), sidebarWidth - scale(18), scale(88)};
             drawText(dc, L"\u5bfc\u822a", toolsTitle, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            drawLine(dc, scale(18), scale(106), sidebarWidth - scale(18), scale(106), borderColor);
+            drawLine(dc, scale(18), scale(90), sidebarWidth - scale(18), scale(90), borderColor);
 
             constexpr std::array<const wchar_t*, 4> navLabels{
                 L"\u4e3b\u9875",
@@ -810,7 +810,7 @@ namespace pandape::ui
                 L"\u672c\u5730\u6a21\u5f0f"};
             constexpr std::array<const wchar_t*, 4> navIcons{
                 L"\uE80F", L"\uE88E", L"\uE8B7", L"\uE7C3"};
-            const int navTop = scale(112);
+            const int navTop = scale(96);
             const int navHeight = scale(44);
             const int activeIndex = static_cast<int>(m_activePage);
             const bool dark = GetRValue(backgroundColor) < 100;
@@ -854,17 +854,17 @@ namespace pandape::ui
 
         if (m_activePage == Page::Settings)
         {
-            RECT pageTitle{mainLeft, scale(86), client.right - mainRight, scale(130)};
+            RECT pageTitle{mainLeft, scale(70), client.right - mainRight, scale(114)};
             drawText(memoryDc, L"\u8bbe\u7f6e", pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-            RECT themeTab{mainLeft, scale(166), mainLeft + scale(68), scale(202)};
+            RECT themeTab{mainLeft, scale(150), mainLeft + scale(68), scale(186)};
             drawText(memoryDc, L"\u4e3b\u9898", themeTab, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            fillRoundedRectangle(graphics, RECT{mainLeft, scale(198), mainLeft + scale(34), scale(202)}, scale(2), accentColor);
+            fillRoundedRectangle(graphics, RECT{mainLeft, scale(182), mainLeft + scale(34), scale(186)}, scale(2), accentColor);
 
-            RECT themeCard{mainLeft, scale(220), mainLeft + contentWidth, scale(464)};
+            RECT themeCard{mainLeft, scale(204), mainLeft + contentWidth, scale(448)};
             fillRoundedRectangle(graphics, themeCard, scale(9), cardColor);
             strokeRoundedRectangle(graphics, themeCard, scale(9), borderColor);
-            RECT themeHeading{mainLeft + scale(22), scale(228), mainLeft + contentWidth - scale(22), scale(254)};
+            RECT themeHeading{mainLeft + scale(22), scale(212), mainLeft + contentWidth - scale(22), scale(238)};
             drawText(memoryDc, L"\u5e94\u7528\u5916\u89c2", themeHeading, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
             constexpr std::array<const wchar_t*, 3> themeLabels{L"\u8ddf\u968f\u7cfb\u7edf", L"\u6d45\u8272", L"\u6df1\u8272"};
@@ -872,7 +872,7 @@ namespace pandape::ui
                 L"\u6839\u636e Windows \u7684\u5e94\u7528\u989c\u8272\u6a21\u5f0f\u81ea\u52a8\u5207\u6362",
                 L"\u4f7f\u7528\u6e05\u6670\u7684\u6d45\u8272\u754c\u9762",
                 L"\u4f7f\u7528\u9002\u5408\u5f31\u5149\u73af\u5883\u7684\u6df1\u8272\u754c\u9762"};
-            const int themeTop = scale(252);
+            const int themeTop = scale(236);
             const int themeRowHeight = scale(66);
             for (int index = 0; index < static_cast<int>(themeLabels.size()); ++index)
             {
@@ -923,14 +923,14 @@ namespace pandape::ui
             default:
                 break;
             }
-            RECT pageTitle{mainLeft, scale(86), client.right - mainRight, scale(130)};
+            RECT pageTitle{mainLeft, scale(70), client.right - mainRight, scale(114)};
             drawText(memoryDc, title, pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT pageDescription{mainLeft, scale(133), client.right - mainRight, scale(159)};
+            RECT pageDescription{mainLeft, scale(117), client.right - mainRight, scale(143)};
             drawText(memoryDc, description, pageDescription, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT emptyCard{mainLeft, scale(196), mainLeft + contentWidth, scale(342)};
+            RECT emptyCard{mainLeft, scale(180), mainLeft + contentWidth, scale(326)};
             fillRoundedRectangle(graphics, emptyCard, scale(9), cardColor);
             strokeRoundedRectangle(graphics, emptyCard, scale(9), borderColor);
-            RECT emptyTitle{mainLeft + scale(26), scale(224), mainLeft + contentWidth - scale(26), scale(252)};
+            RECT emptyTitle{mainLeft + scale(26), scale(208), mainLeft + contentWidth - scale(26), scale(236)};
             const bool isHome = m_activePage == Page::Home;
             drawText(
                 memoryDc,
@@ -939,7 +939,7 @@ namespace pandape::ui
                 m_labelFont,
                 textColor,
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT emptyDescription{mainLeft + scale(26), scale(260), mainLeft + contentWidth - scale(26), scale(298)};
+            RECT emptyDescription{mainLeft + scale(26), scale(244), mainLeft + contentWidth - scale(26), scale(282)};
             drawText(
                 memoryDc,
                 isHome ? L"\u8bf7\u4ece\u5de6\u4fa7\u5bfc\u822a\u9009\u62e9\u529f\u80fd\uff0c\u5f00\u59cb\u521b\u5efa\u542f\u52a8\u4ecb\u8d28\u3002"
@@ -951,18 +951,18 @@ namespace pandape::ui
         }
         else
         {
-            RECT pageTitle{mainLeft, scale(86), client.right - mainRight, scale(130)};
+            RECT pageTitle{mainLeft, scale(70), client.right - mainRight, scale(114)};
             drawText(memoryDc, L"U \u76d8\u5236\u4f5c", pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT pageDescription{mainLeft, scale(133), client.right - mainRight, scale(159)};
+            RECT pageDescription{mainLeft, scale(117), client.right - mainRight, scale(143)};
             drawText(memoryDc, L"\u9009\u62e9 ISO \u955c\u50cf\u3001\u7269\u7406\u78c1\u76d8\u548c\u5206\u533a\u6a21\u5f0f\uff0c\u7136\u540e\u5f00\u59cb\u5236\u4f5c\u3002", pageDescription, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT activeTab{mainLeft, scale(170), mainLeft + scale(66), scale(200)};
+            RECT activeTab{mainLeft, scale(154), mainLeft + scale(66), scale(184)};
             drawText(memoryDc, L"\u5e38\u89c4", activeTab, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            fillRoundedRectangle(graphics, RECT{mainLeft + scale(2), scale(197), mainLeft + scale(30), scale(201)}, scale(2), accentColor);
-            RECT advancedTab{mainLeft + scale(100), scale(170), mainLeft + scale(220), scale(200)};
+            fillRoundedRectangle(graphics, RECT{mainLeft + scale(2), scale(181), mainLeft + scale(30), scale(185)}, scale(2), accentColor);
+            RECT advancedTab{mainLeft + scale(100), scale(154), mainLeft + scale(220), scale(184)};
             drawText(memoryDc, L"\u9ad8\u7ea7\u9009\u9879", advancedTab, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-            RECT imageCard{mainLeft, scale(210), mainLeft + contentWidth, scale(294)};
-            RECT settingsCard{mainLeft, scale(308), mainLeft + contentWidth, scale(535)};
+            RECT imageCard{mainLeft, scale(194), mainLeft + contentWidth, scale(278)};
+            RECT settingsCard{mainLeft, scale(292), mainLeft + contentWidth, scale(519)};
             RECT statusCard{mainLeft, statusY, mainLeft + contentWidth, startY - scale(14)};
             fillRoundedRectangle(graphics, imageCard, scale(9), cardColor);
             fillRoundedRectangle(graphics, settingsCard, scale(9), cardColor);
@@ -971,15 +971,15 @@ namespace pandape::ui
             strokeRoundedRectangle(graphics, settingsCard, scale(9), borderColor);
             strokeRoundedRectangle(graphics, statusCard, scale(9), borderColor);
 
-            RECT imageLabel{mainLeft + scale(20), scale(212), mainLeft + contentWidth - scale(20), scale(238)};
+            RECT imageLabel{mainLeft + scale(20), scale(196), mainLeft + contentWidth - scale(20), scale(222)};
             drawText(memoryDc, L"ISO \u6587\u4ef6", imageLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT imageHint{mainLeft + scale(120), scale(212), mainLeft + contentWidth - scale(20), scale(238)};
+            RECT imageHint{mainLeft + scale(120), scale(196), mainLeft + contentWidth - scale(20), scale(222)};
             drawText(memoryDc, L"ISO \u6216 IMG \u683c\u5f0f", imageHint, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT driveLabel{mainLeft + scale(20), scale(313), mainLeft + contentWidth - scale(20), scale(340)};
+            RECT driveLabel{mainLeft + scale(20), scale(297), mainLeft + contentWidth - scale(20), scale(324)};
             drawText(memoryDc, L"\u7269\u7406\u78c1\u76d8", driveLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT driveHint{mainLeft + scale(120), scale(313), mainLeft + contentWidth - scale(20), scale(340)};
+            RECT driveHint{mainLeft + scale(120), scale(297), mainLeft + contentWidth - scale(20), scale(324)};
             drawText(memoryDc, L"\u4ec5\u663e\u793a\u53ef\u79fb\u52a8\u8bbe\u5907", driveHint, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT partitionLabel{mainLeft + scale(20), scale(390), mainLeft + contentWidth - scale(20), scale(417)};
+            RECT partitionLabel{mainLeft + scale(20), scale(374), mainLeft + contentWidth - scale(20), scale(401)};
             drawText(memoryDc, L"\u5206\u533a\u6a21\u5f0f", partitionLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
             Gdiplus::SolidBrush statusBrush{Gdiplus::Color{255, GetRValue(m_statusAccent), GetGValue(m_statusAccent), GetBValue(m_statusAccent)}};
@@ -1150,7 +1150,7 @@ namespace pandape::ui
         m_backgroundBrush = ::CreateSolidBrush(backgroundColor);
         m_cardBrush = ::CreateSolidBrush(cardColor);
 
-        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(64), scale(240), dark);
+        m_hasModernBackdrop = enableModernBackdrop(m_window, scale(48), scale(240), dark);
         for (HWND control : {m_imagePath, m_browseButton, m_driveSelector, m_refreshButton,
                              m_partitionSelector, m_confirmation, m_certificateSupport,
                              m_progress, m_startButton})
@@ -1172,15 +1172,15 @@ namespace pandape::ui
 
         RECT client{};
         ::GetClientRect(m_window, &client);
-        const int margin = scale(8);
-        const int width = scale(42);
-        const int gap = scale(4);
-        const int top = scale(11);
-        const int bottom = scale(53);
+        const int margin = scale(6);
+        const int width = scale(34);
+        const int gap = scale(2);
+        const int top = scale(7);
+        const int bottom = scale(41);
         const int closeLeft = client.right - margin - width;
         if (button == CaptionButton::Back)
         {
-            return RECT{scale(16), scale(11), scale(56), scale(53)};
+            return RECT{scale(10), scale(4), scale(42), scale(44)};
         }
         if (button == CaptionButton::Close)
         {
@@ -1196,7 +1196,7 @@ namespace pandape::ui
 
     FluentWindow::CaptionButton FluentWindow::hitCaptionButton(int x, int y) const
     {
-        if (y < 0 || y >= scale(64))
+        if (y < 0 || y >= scale(48))
         {
             return CaptionButton::None;
         }
