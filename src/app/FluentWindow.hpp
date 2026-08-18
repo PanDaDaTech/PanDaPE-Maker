@@ -37,6 +37,13 @@ namespace pandape::ui
             Dark
         };
 
+        enum class CaptionButton
+        {
+            None,
+            Minimize,
+            Close
+        };
+
         static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
         LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -56,6 +63,7 @@ namespace pandape::ui
         void showStatus(std::wstring title, std::wstring message, COLORREF accent);
         void applyTheme();
 
+        [[nodiscard]] CaptionButton hitCaptionButton(int x, int y) const;
         [[nodiscard]] int scale(int value) const;
         [[nodiscard]] int currentDpi() const;
 
@@ -83,6 +91,7 @@ namespace pandape::ui
         bool m_hasModernBackdrop{false};
         Page m_activePage{Page::Home};
         Theme m_theme{Theme::System};
+        CaptionButton m_pressedCaptionButton{CaptionButton::None};
         std::wstring m_statusTitle{L"\u51c6\u5907\u5c31\u7eea"};
         std::wstring m_statusMessage{L"\u8bf7\u9009\u62e9 ISO \u6587\u4ef6\u548c\u76ee\u6807 U \u76d8\u3002"};
         COLORREF m_statusAccent{RGB(59, 124, 246)};

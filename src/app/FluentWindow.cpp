@@ -424,6 +424,10 @@ namespace pandape::ui
             {
                 return HTCLIENT;
             }
+            if (hitCaptionButton(x, y) != CaptionButton::None)
+            {
+                return HTCLIENT;
+            }
             if (y < toolbarHeight && x < client.right - scale(112))
             {
                 return HTCAPTION;
@@ -431,10 +435,48 @@ namespace pandape::ui
             return HTCLIENT;
         }
 
+        case WM_LBUTTONDOWN:
+        {
+            const CaptionButton button = hitCaptionButton(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            if (button != CaptionButton::None)
+            {
+                // Mirror Hydrogen-Keyboard's header handling: capture the press
+                // and perform the action only if the mouse is released on the
+                // same button. This avoids accidental close/minimize while the
+                // pointer is being dragged across the custom title bar.
+                m_pressedCaptionButton = button;
+                ::SetCapture(m_window);
+                return 0;
+            }
+            break;
+        }
+
         case WM_LBUTTONUP:
         {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
+            if (m_pressedCaptionButton != CaptionButton::None)
+            {
+                const CaptionButton pressed = m_pressedCaptionButton;
+                m_pressedCaptionButton = CaptionButton::None;
+                if (::GetCapture() == m_window)
+                {
+                    ::ReleaseCapture();
+                }
+
+                if (pressed == hitCaptionButton(x, y))
+                {
+                    // Dispatch through the shell's standard command handler.
+                    // WS_OVERLAPPEDWINDOW is deliberately retained, so DWM owns
+                    // minimize and close transitions even with a custom caption.
+                    const WPARAM command = pressed == CaptionButton::Minimize
+                        ? SC_MINIMIZE
+                        : SC_CLOSE;
+                    ::PostMessageW(m_window, WM_SYSCOMMAND, command, 0);
+                }
+                return 0;
+            }
+
             RECT client{};
             ::GetClientRect(m_window, &client);
             if (y < scale(64))
@@ -442,16 +484,6 @@ namespace pandape::ui
                 if (x >= scale(12) && x < scale(68))
                 {
                     setActivePage(Page::Home);
-                    return 0;
-                }
-                if (x >= client.right - scale(56))
-                {
-                    ::PostMessageW(m_window, WM_CLOSE, 0, 0);
-                    return 0;
-                }
-                if (x >= client.right - scale(112))
-                {
-                    ::SendMessageW(m_window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
                     return 0;
                 }
             }
@@ -480,10 +512,17 @@ namespace pandape::ui
             return 0;
         }
 
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            m_pressedCaptionButton = CaptionButton::None;
+            return 0;
+
         case WM_LBUTTONDBLCLK:
         {
+            const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
-            if (y < scale(64))
+            if (y < scale(64) && hitCaptionButton(x, y) == CaptionButton::None &&
+                !(x >= scale(12) && x < scale(68)))
             {
                 ::SendMessageW(m_window, WM_SYSCOMMAND, ::IsZoomed(m_window) ? SC_RESTORE : SC_MAXIMIZE, 0);
                 return 0;
@@ -1063,6 +1102,26 @@ namespace pandape::ui
             }
         }
         ::InvalidateRect(m_window, nullptr, TRUE);
+    }
+
+    FluentWindow::CaptionButton FluentWindow::hitCaptionButton(int x, int y) const
+    {
+        if (y < 0 || y >= scale(64) || m_window == nullptr)
+        {
+            return CaptionButton::None;
+        }
+
+        RECT client{};
+        ::GetClientRect(m_window, &client);
+        if (x >= client.right - scale(56) && x < client.right)
+        {
+            return CaptionButton::Close;
+        }
+        if (x >= client.right - scale(112) && x < client.right - scale(56))
+        {
+            return CaptionButton::Minimize;
+        }
+        return CaptionButton::None;
     }
 
     int FluentWindow::scale(int value) const
