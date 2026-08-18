@@ -21,6 +21,14 @@ namespace pandape::ui
         int run(int showCommand);
 
     private:
+        enum class Page
+        {
+            UsbMaker,
+            IsoMaker,
+            LocalMode,
+            Settings
+        };
+
         static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
         LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -35,6 +43,8 @@ namespace pandape::ui
         void refreshDrives();
         void chooseImage();
         void updateStartButton();
+        void setActivePage(Page page);
+        void updatePageVisibility() const;
         void showStatus(std::wstring title, std::wstring message, COLORREF accent);
 
         [[nodiscard]] int scale(int value) const;
@@ -46,7 +56,9 @@ namespace pandape::ui
         HWND m_browseButton{};
         HWND m_driveSelector{};
         HWND m_refreshButton{};
+        HWND m_partitionSelector{};
         HWND m_confirmation{};
+        HWND m_certificateSupport{};
         HWND m_progress{};
         HWND m_startButton{};
 
@@ -59,9 +71,10 @@ namespace pandape::ui
 
         int m_dpi{96};
         bool m_hasModernBackdrop{false};
-        std::wstring m_statusTitle{L"准备就绪"};
-        std::wstring m_statusMessage{L"请选择启动镜像和目标 U 盘。"};
-        COLORREF m_statusAccent{RGB(0, 103, 192)};
+        Page m_activePage{Page::UsbMaker};
+        std::wstring m_statusTitle{L"\u51c6\u5907\u5c31\u7eea"};
+        std::wstring m_statusMessage{L"\u8bf7\u9009\u62e9 ISO \u6587\u4ef6\u548c\u76ee\u6807 U \u76d8\u3002"};
+        COLORREF m_statusAccent{RGB(59, 124, 246)};
 
         pandape::core::UsbDriveService m_driveService;
         std::vector<pandape::core::DriveInfo> m_drives;
