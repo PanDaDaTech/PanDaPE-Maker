@@ -1,7 +1,6 @@
 #include "MainViewModel.hpp"
 
 #include <Windows.h>
-#include <ShlObj.h>
 
 #include <array>
 #include <stdexcept>
@@ -65,18 +64,7 @@ namespace
 
     [[nodiscard]] std::wstring settingsFilePath()
     {
-        std::array<wchar_t, MAX_PATH> appData{};
-        if (FAILED(::SHGetFolderPathW(nullptr, CSIDL_APPDATA | CSIDL_FLAG_CREATE, nullptr, SHGFP_TYPE_CURRENT, appData.data())))
-        {
-            throw std::runtime_error("Could not determine the application-data directory.");
-        }
-
-        const std::wstring directory = joinPath(appData.data(), L"PanDaPE Maker");
-        if (!::CreateDirectoryW(directory.c_str(), nullptr) && ::GetLastError() != ERROR_ALREADY_EXISTS)
-        {
-            throw std::runtime_error("Could not create the application-data directory.");
-        }
-        return joinPath(directory, L"settings.ini");
+        return joinPath(executableDirectory(), L"PanDaPEMaker.ini");
     }
 
     [[nodiscard]] std::wstring readStringSetting(
