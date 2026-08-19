@@ -34,12 +34,12 @@ namespace
         }
     }
 
-    void ensureSuccess(const pandape::core::CliToolResult& result, std::wstring_view toolName)
+    void ensureSuccess(const pandape::core::CliToolResult& result, std::string_view toolName)
     {
         if (!result.succeeded())
         {
             throw std::runtime_error(
-                "Partition command failed: " + std::string(toolName.begin(), toolName.end()) +
+                "Partition command failed: " + std::string{toolName} +
                 " (exit=" + std::to_string(result.exitCode) + ")");
         }
     }
@@ -139,7 +139,7 @@ namespace
         const pandape::core::PartitionToolPaths& tools,
         std::wstring_view script)
     {
-        ensureSuccess(runner.run(tools.diskpartExecutable, {}, script), L"diskpart");
+        ensureSuccess(runner.run(tools.diskpartExecutable, {}, script), "diskpart");
     }
 
     [[nodiscard]] std::wstring booticeDevice(int diskIndex, int partitionIndex)
@@ -162,24 +162,24 @@ namespace
         const std::wstring disk = std::to_wstring(diskIndex);
         ensureSuccess(
             runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/mbr", L"/install", L"/type=nt60", L"/nodriveletter", L"/quiet"}),
-            L"bootice MBR");
+            "bootice MBR");
         ensureSuccess(
             runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, layout.dataBooticeIndex), L"/partitions", L"/activate", L"/quiet"}),
-            L"bootice activate DATA");
+            "bootice activate DATA");
         ensureSuccess(
             runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, layout.dataBooticeIndex), L"/pbr", L"/install", L"/type=bootmgr", L"/nodriveletter", L"/quiet"}),
-            L"bootice DATA PBR");
+            "bootice DATA PBR");
         if (layout.efiBooticeIndex >= 0)
         {
             ensureSuccess(
                 runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, layout.efiBooticeIndex), L"/partitions", L"/hide", L"/quiet"}),
-                L"bootice hide EFI");
+                "bootice hide EFI");
         }
         if (layout.efiExBooticeIndex >= 0)
         {
             ensureSuccess(
                 runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, layout.efiExBooticeIndex), L"/partitions", L"/hide", L"/quiet"}),
-                L"bootice hide EFI_EX");
+                "bootice hide EFI_EX");
         }
         if (reorderVisiblePartitions)
         {
@@ -187,7 +187,7 @@ namespace
             // all per-partition commands above must use the original layout.
             ensureSuccess(
                 runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/partitions", L"/firstpart=" + std::to_wstring(layout.dataBooticeIndex), L"/quiet"}),
-                L"bootice partition order");
+                "bootice partition order");
         }
     }
 }
@@ -245,10 +245,10 @@ namespace pandape::core
         const std::wstring fbinstDisk = L"(hd" + std::to_wstring(diskIndex) + L")";
         ensureSuccess(
             m_runner.run(m_tools.fbinstExecutable, {fbinstDisk, L"format", L"--align"}),
-            L"fbinst format UD");
+            "fbinst format UD");
         ensureSuccess(
             m_runner.run(m_tools.fbinstExecutable, {fbinstDisk, L"load", m_tools.udImage}),
-            L"fbinst load UD image");
+            "fbinst load UD image");
 
         // fbinst owns the hidden UD area. Do not call diskpart clean after it,
         // otherwise the freshly-created UD partition would be destroyed.

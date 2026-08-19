@@ -94,7 +94,7 @@ namespace
         return path.size() > 2 ? path.substr(2) : L"\\";
     }
 
-    [[nodiscard]] std::wstring toAnsi(const std::wstring& value)
+    [[nodiscard]] std::string toAnsi(const std::wstring& value)
     {
         if (value.empty())
         {
@@ -293,7 +293,8 @@ namespace pandape::core
             throw std::invalid_argument("sourceNt5Loader is required for NT5 local mode.");
         }
         copyRequiredFile(m_settings.sourceNt5Loader, m_settings.nt5LoaderTarget);
-        const std::string entry = toAnsi(m_settings.nt5LoaderTarget) + "=\"" + toAnsi(m_settings.entryDescription) + "\"";
+        const std::string entry = toAnsi(m_settings.nt5LoaderTarget) + std::string{"=\""} +
+            toAnsi(m_settings.entryDescription) + "\"";
         updateBootIni(L"C:\\boot.ini", entry, true);
     }
 
