@@ -1,0 +1,61 @@
+#code=65001
+//外置设置加载脚本 — PE启动时调用，读取PETOOL\外置设置.ini并应用
+//用法：在PECMD.INI或启动脚本中 CALL 加载外置设置
+ENVI^ EnviMode=1
+ENVI^ ForceLocal=1
+
+_SUB 加载外置设置
+	//搜索所有盘符，定位PETOOL\外置设置.ini
+	SET &ini路径=
+	FDRV &所有盘符=*:
+	FORX* %&所有盘符%,&&盘符,
+	{
+		IFEX "%&盘符%\PETOOL\外置设置.ini",SET &ini路径=%&盘符%\PETOOL\外置设置.ini|EXIT -
+	}
+	IFEX |%&ini路径%=,EXIT
+
+	//读取配置
+	READ "%&ini路径%",*,&配置内容
+	FORX*NL &配置内容,&&行,
+	{
+		SED &&键=0, ,,%&行%
+		SED &&键=1,\=.*,,%&键%
+		SED &&值=0,.*?\=,,%&行%
+		IFEX |%&键%=显示回收站,SET &回收站=%&值%
+		IFEX |%&键%=默认深色主题,SET &深色主题=%&值%
+		IFEX |%&键%=显示硬件信息,SET &硬件信息=%&值%
+		IFEX |%&键%=开始菜单图标不居中,SET &图标不居中=%&值%
+		IFEX |%&键%=默认输入法微软拼音,SET &微软拼音=%&值%
+	}
+
+	//应用设置（注册表路径按需修改）
+	//显示回收站：1=显示 0=隐藏
+	IFEX |%&回收站%=0,REGI $HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel\{645FF040-5081-101B-9F08-00AA002F954E}=1
+	IFEX |%&回收站%=1,REGI $HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel\{645FF040-5081-101B-9F08-00AA002F954E}=0
+
+	//默认深色主题：1=深色 0=浅色
+	IFEX |%&深色主题%=1,
+	{
+		REGI #HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme=0
+		REGI #HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme=0
+	}
+
+	//显示硬件信息：1=显示 0=隐藏（根据PE桌面工具自行调整）
+	//IFEX |%&硬件信息%=1,EXEC =!%SystemRoot%\System32\硬件信息.exe
+
+	//开始菜单图标不居中：1=不居中(左对齐) 0=居中
+	IFEX |%&图标不居中%=1,REGI #HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl=0
+	IFEX |%&图标不居中%=0,REGI #HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl=1
+
+	//默认输入法为微软拼音：1=是 0=否
+	IFEX |%&微软拼音%=1,
+	{
+		REGI $HKCU\Keyboard Layout\Preload\1=00000804
+		REGI $HKCU\Keyboard Layout\Preload\2=00000409
+	}
+
+	//刷新桌面使设置生效
+	ENVI @@DeskTopFresh=1
+_END
+
+CALL 加载外置设置

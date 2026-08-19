@@ -76,6 +76,15 @@ namespace pandape::ui
         HWND m_driveSelector{};
         HWND m_refreshButton{};
         HWND m_partitionSelector{};
+        HWND m_fileSystemSelector{};
+        HWND m_bootModeSelector{};
+        HWND m_efiSignatureSelector{};
+        HWND m_volumeLabel{};
+        HWND m_openToolsButton{};
+        HWND m_externalSettingsButton{};
+        HWND m_moduleStartButton{};
+        HWND m_restoreButton{};
+        HWND m_upgradeButton{};
         HWND m_confirmation{};
         HWND m_certificateSupport{};
         HWND m_progress{};

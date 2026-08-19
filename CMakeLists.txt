@@ -104,3 +104,11 @@ set_target_properties(PanDaPEMaker PROPERTIES
 )
 
 install(TARGETS PanDaPEMaker RUNTIME DESTINATION .)
+
+# The portable distribution is not usable without the boot files and helper
+# executables supplied by the project. Preserve the complete directory tree.
+install(
+    DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/"
+    DESTINATION "Bin"
+    USE_SOURCE_PERMISSIONS
+)

@@ -53,10 +53,12 @@ jobs:
 
       - name: Create portable archive
         shell: pwsh
-        run: >-
-          Compress-Archive
-          -Path "out/build/${{ matrix.build_dir }}/Release/PanDaPE-Maker.exe"
-          -DestinationPath "PanDaPE-Maker-windows-${{ matrix.name }}.zip"
+        run: |
+          $packageRoot = "out/package/${{ matrix.name }}"
+          New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
+          Copy-Item "out/build/${{ matrix.build_dir }}/Release/PanDaPE-Maker.exe" $packageRoot
+          Copy-Item -Recurse -Force "bin" (Join-Path $packageRoot "Bin")
+          Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath "PanDaPE-Maker-windows-${{ matrix.name }}.zip"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

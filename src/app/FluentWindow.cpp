@@ -29,6 +29,15 @@ namespace
     constexpr int startButtonId = 1007;
     constexpr int partitionSelectorId = 1008;
     constexpr int certificateSupportId = 1009;
+    constexpr int fileSystemSelectorId = 1010;
+    constexpr int bootModeSelectorId = 1011;
+    constexpr int efiSignatureSelectorId = 1012;
+    constexpr int volumeLabelId = 1013;
+    constexpr int openToolsButtonId = 1014;
+    constexpr int externalSettingsButtonId = 1015;
+    constexpr int moduleStartButtonId = 1016;
+    constexpr int restoreButtonId = 1017;
+    constexpr int upgradeButtonId = 1018;
 
     COLORREF backgroundColor = RGB(255, 255, 255);
     COLORREF sidebarColor = RGB(246, 249, 253);
@@ -384,8 +393,18 @@ namespace pandape::ui
                 return 0;
             case driveSelectorId:
             case partitionSelectorId:
-            case confirmationId:
+            case fileSystemSelectorId:
+            case bootModeSelectorId:
+            case efiSignatureSelectorId:
                 updateStartButton();
+                return 0;
+            case openToolsButtonId:
+            case externalSettingsButtonId:
+            case moduleStartButtonId:
+            case restoreButtonId:
+            case upgradeButtonId:
+                // These controls intentionally remain visual-only until the
+                // external-tool workflow is connected to the UI.
                 return 0;
             case startButtonId:
                 if (HIWORD(wParam) == BN_CLICKED)
@@ -634,7 +653,57 @@ namespace pandape::ui
         ::SendMessageW(m_partitionSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u5355\u5206\u533a"));
         ::SendMessageW(m_partitionSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u53cc\u5206\u533a"));
         ::SendMessageW(m_partitionSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u4e09\u5206\u533a"));
-        ::SendMessageW(m_partitionSelector, CB_SETCURSEL, 0, 0);
+        ::SendMessageW(m_partitionSelector, CB_SETCURSEL, 1, 0);
+
+        m_fileSystemSelector = ::CreateWindowExW(
+            0, L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+            0, 0, 0, 0, m_window, controlId(fileSystemSelectorId), m_instance, nullptr);
+        ::SendMessageW(m_fileSystemSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"NTFS"));
+        ::SendMessageW(m_fileSystemSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"FAT32"));
+        ::SendMessageW(m_fileSystemSelector, CB_SETCURSEL, 0, 0);
+
+        m_bootModeSelector = ::CreateWindowExW(
+            0, L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+            0, 0, 0, 0, m_window, controlId(bootModeSelectorId), m_instance, nullptr);
+        ::SendMessageW(m_bootModeSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"USB-HDD"));
+        ::SendMessageW(m_bootModeSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"USB-ZIP"));
+        ::SendMessageW(m_bootModeSelector, CB_SETCURSEL, 0, 0);
+
+        m_efiSignatureSelector = ::CreateWindowExW(
+            0, L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+            0, 0, 0, 0, m_window, controlId(efiSignatureSelectorId), m_instance, nullptr);
+        ::SendMessageW(m_efiSignatureSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u53cc\u8bc1\u4e66"));
+        ::SendMessageW(m_efiSignatureSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u5355\u8bc1\u4e66"));
+        ::SendMessageW(m_efiSignatureSelector, CB_SETCURSEL, 0, 0);
+
+        m_volumeLabel = ::CreateWindowExW(
+            WS_EX_CLIENTEDGE, L"EDIT", L"PanDaPE_USB",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            0, 0, 0, 0, m_window, controlId(volumeLabelId), m_instance, nullptr);
+
+        m_openToolsButton = ::CreateWindowExW(
+            0, L"BUTTON", L"\u6253\u5f00\u6587\u4ef6\u5939",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 0, 0, m_window, controlId(openToolsButtonId), m_instance, nullptr);
+        m_externalSettingsButton = ::CreateWindowExW(
+            0, L"BUTTON", L"\u5916\u7f6e\u8bbe\u7f6e",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 0, 0, m_window, controlId(externalSettingsButtonId), m_instance, nullptr);
+        m_moduleStartButton = ::CreateWindowExW(
+            0, L"BUTTON", L"\u6a21\u5757\u542f\u52a8",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 0, 0, m_window, controlId(moduleStartButtonId), m_instance, nullptr);
+        m_restoreButton = ::CreateWindowExW(
+            0, L"BUTTON", L"\u8fd8\u539f\u78c1\u76d8",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 0, 0, m_window, controlId(restoreButtonId), m_instance, nullptr);
+        m_upgradeButton = ::CreateWindowExW(
+            0, L"BUTTON", L"\u514d\u683c\u5347\u7ea7",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 0, 0, m_window, controlId(upgradeButtonId), m_instance, nullptr);
 
         m_confirmation = ::CreateWindowExW(
             0, L"BUTTON", L"\u6211\u5df2\u77e5\u6653\u76ee\u6807 U \u76d8\u4e0a\u7684\u5168\u90e8\u6570\u636e\u5c06\u88ab\u6e05\u9664",
@@ -653,7 +722,7 @@ namespace pandape::ui
         ::SendMessageW(m_progress, PBM_SETRANGE32, 0, 100);
 
         m_startButton = ::CreateWindowExW(
-            0, L"BUTTON", L"\u5f00\u59cb\u5236\u4f5c",
+            0, L"BUTTON", L"\u5168\u65b0\u5236\u4f5c",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             0, 0, 0, 0, m_window, controlId(startButtonId), m_instance, nullptr);
 
@@ -705,9 +774,11 @@ namespace pandape::ui
 
     void FluentWindow::applyFonts() const
     {
-        const std::array<HWND, 9> controls{
+        const std::array<HWND, 18> controls{
             m_imagePath, m_browseButton, m_driveSelector, m_refreshButton, m_partitionSelector,
-            m_confirmation, m_certificateSupport, m_progress, m_startButton};
+            m_fileSystemSelector, m_bootModeSelector, m_efiSignatureSelector, m_volumeLabel,
+            m_openToolsButton, m_externalSettingsButton, m_moduleStartButton, m_restoreButton,
+            m_upgradeButton, m_confirmation, m_certificateSupport, m_progress, m_startButton};
         for (HWND control : controls)
         {
             if (control != nullptr)
@@ -730,21 +801,45 @@ namespace pandape::ui
         const int mainLeft = sidebarWidth + scale(40);
         const int mainRight = scale(40);
         const int contentWidth = client.right - mainLeft - mainRight;
-        const int buttonWidth = scale(100);
-        const int fieldHeight = scale(38);
-        const int fieldWidth = contentWidth - buttonWidth - scale(40);
-        const int startY = std::max(scale(590), static_cast<int>(client.bottom) - scale(70));
-        const int statusY = std::max(scale(538), startY - scale(52));
+        const int fieldHeight = scale(34);
+        const int labelWidth = scale(90);
+        const int rowGap = scale(14);
+        const int formTop = scale(154);
+        const int firstColumnWidth = (contentWidth - scale(24)) / 2;
+        const int secondColumnLeft = mainLeft + firstColumnWidth + scale(24);
+        const int compactFieldWidth = firstColumnWidth - labelWidth;
+        const int refreshWidth = scale(88);
+        const int driveWidth = contentWidth - labelWidth - refreshWidth - scale(12);
+        const int toolLabelWidth = scale(76);
+        const int volumeCaptionWidth = scale(78);
+        const int volumeFieldWidth = scale(108);
+        const int toolButtonWidth = (contentWidth - toolLabelWidth - volumeCaptionWidth - volumeFieldWidth - scale(36)) / 2;
+        const int actionGap = scale(12);
+        const int actionWidth = (contentWidth - actionGap * 3) / 4;
+        const int actionTop = formTop + (fieldHeight + rowGap) * 4 + scale(4);
+        const int statusY = actionTop + scale(66);
 
-        ::MoveWindow(m_imagePath, mainLeft + scale(20), scale(226), fieldWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_browseButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(226), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_driveSelector, mainLeft + scale(20), scale(334), fieldWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_refreshButton, mainLeft + scale(20) + fieldWidth + scale(12), scale(334), buttonWidth, fieldHeight, TRUE);
-        ::MoveWindow(m_partitionSelector, mainLeft + scale(20), scale(410), contentWidth - scale(40), fieldHeight, TRUE);
-        ::MoveWindow(m_confirmation, mainLeft + scale(20), scale(458), contentWidth - scale(40), scale(23), TRUE);
-        ::MoveWindow(m_certificateSupport, mainLeft + scale(20), scale(485), contentWidth - scale(40), scale(23), TRUE);
-        ::MoveWindow(m_progress, mainLeft + scale(20), statusY + scale(42), contentWidth - scale(40), scale(5), TRUE);
-        ::MoveWindow(m_startButton, mainLeft, startY, contentWidth, scale(56), TRUE);
+        // The ISO selector belongs to the future ISO workflow. Keep the HWNDs
+        // alive for that page, but do not show them in the compact USB layout.
+        ::MoveWindow(m_imagePath, 0, 0, 0, 0, FALSE);
+        ::MoveWindow(m_browseButton, 0, 0, 0, 0, FALSE);
+        ::MoveWindow(m_driveSelector, mainLeft + labelWidth, formTop, driveWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_refreshButton, mainLeft + labelWidth + driveWidth + scale(12), formTop, refreshWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_fileSystemSelector, mainLeft + labelWidth, formTop + fieldHeight + rowGap, compactFieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_partitionSelector, secondColumnLeft + labelWidth, formTop + fieldHeight + rowGap, compactFieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_bootModeSelector, mainLeft + labelWidth, formTop + (fieldHeight + rowGap) * 2, compactFieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_efiSignatureSelector, secondColumnLeft + labelWidth, formTop + (fieldHeight + rowGap) * 2, compactFieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_openToolsButton, mainLeft + toolLabelWidth, formTop + (fieldHeight + rowGap) * 3, toolButtonWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_externalSettingsButton, mainLeft + toolLabelWidth + toolButtonWidth + scale(12), formTop + (fieldHeight + rowGap) * 3, toolButtonWidth, fieldHeight, TRUE);
+        const int volumeLabelLeft = mainLeft + toolLabelWidth + toolButtonWidth * 2 + scale(28);
+        ::MoveWindow(m_volumeLabel, volumeLabelLeft + volumeCaptionWidth, formTop + (fieldHeight + rowGap) * 3, volumeFieldWidth, fieldHeight, TRUE);
+        ::MoveWindow(m_moduleStartButton, mainLeft, actionTop, actionWidth, scale(50), TRUE);
+        ::MoveWindow(m_restoreButton, mainLeft + actionWidth + actionGap, actionTop, actionWidth, scale(50), TRUE);
+        ::MoveWindow(m_upgradeButton, mainLeft + (actionWidth + actionGap) * 2, actionTop, actionWidth, scale(50), TRUE);
+        ::MoveWindow(m_startButton, mainLeft + (actionWidth + actionGap) * 3, actionTop, actionWidth, scale(50), TRUE);
+        ::MoveWindow(m_confirmation, 0, 0, 0, 0, FALSE);
+        ::MoveWindow(m_certificateSupport, 0, 0, 0, 0, FALSE);
+        ::MoveWindow(m_progress, mainLeft + scale(20), statusY + scale(34), contentWidth - scale(40), scale(5), TRUE);
     }
 
     void FluentWindow::paintWindow() const
@@ -767,9 +862,6 @@ namespace pandape::ui
         const int mainLeft = sidebarWidth + scale(40);
         const int mainRight = scale(40);
         const int contentWidth = client.right - mainLeft - mainRight;
-        const int startY = std::max(scale(590), static_cast<int>(client.bottom) - scale(70));
-        const int statusY = std::max(scale(538), startY - scale(52));
-
         Gdiplus::SolidBrush toolbarBrush{makeGdiPlusColor(toolbarColor)};
         Gdiplus::SolidBrush sidebarBrush{makeGdiPlusColor(sidebarColor)};
         graphics.FillRectangle(&toolbarBrush, 0, 0, client.right, toolbarHeight);
@@ -966,40 +1058,43 @@ namespace pandape::ui
         {
             RECT pageTitle{mainLeft, scale(70), client.right - mainRight, scale(114)};
             drawText(memoryDc, L"U \u76d8\u5236\u4f5c", pageTitle, m_titleFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT pageDescription{mainLeft, scale(117), client.right - mainRight, scale(143)};
-            drawText(memoryDc, L"\u9009\u62e9 ISO \u955c\u50cf\u3001\u7269\u7406\u78c1\u76d8\u548c\u5206\u533a\u6a21\u5f0f\uff0c\u7136\u540e\u5f00\u59cb\u5236\u4f5c\u3002", pageDescription, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT activeTab{mainLeft, scale(154), mainLeft + scale(66), scale(184)};
-            drawText(memoryDc, L"\u5e38\u89c4", activeTab, m_bodyFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            fillRoundedRectangle(graphics, RECT{mainLeft + scale(2), scale(181), mainLeft + scale(30), scale(185)}, scale(2), accentColor);
-            RECT advancedTab{mainLeft + scale(100), scale(154), mainLeft + scale(220), scale(184)};
-            drawText(memoryDc, L"\u9ad8\u7ea7\u9009\u9879", advancedTab, m_bodyFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            const int fieldHeight = scale(34);
+            const int labelWidth = scale(90);
+            const int rowGap = scale(14);
+            const int formTop = scale(154);
+            const int firstColumnWidth = (contentWidth - scale(24)) / 2;
+            const int secondColumnLeft = mainLeft + firstColumnWidth + scale(24);
+            const int toolLabelWidth = scale(76);
+            const int volumeCaptionWidth = scale(78);
+            const int toolButtonWidth = (contentWidth - toolLabelWidth - volumeCaptionWidth - scale(108) - scale(36)) / 2;
+            const int volumeLabelLeft = mainLeft + toolLabelWidth + toolButtonWidth * 2 + scale(28);
+            const int actionTop = formTop + (fieldHeight + rowGap) * 4 + scale(4);
+            const int statusTop = actionTop + scale(66);
 
-            RECT imageCard{mainLeft, scale(194), mainLeft + contentWidth, scale(278)};
-            RECT settingsCard{mainLeft, scale(292), mainLeft + contentWidth, scale(519)};
-            RECT statusCard{mainLeft, statusY, mainLeft + contentWidth, startY - scale(14)};
-            fillRoundedRectangle(graphics, imageCard, scale(9), cardColor);
-            fillRoundedRectangle(graphics, settingsCard, scale(9), cardColor);
-            fillRoundedRectangle(graphics, statusCard, scale(9), cardColor);
-            strokeRoundedRectangle(graphics, imageCard, scale(9), borderColor);
-            strokeRoundedRectangle(graphics, settingsCard, scale(9), borderColor);
-            strokeRoundedRectangle(graphics, statusCard, scale(9), borderColor);
-
-            RECT imageLabel{mainLeft + scale(20), scale(196), mainLeft + contentWidth - scale(20), scale(222)};
-            drawText(memoryDc, L"ISO \u6587\u4ef6", imageLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT imageHint{mainLeft + scale(120), scale(196), mainLeft + contentWidth - scale(20), scale(222)};
-            drawText(memoryDc, L"ISO \u6216 IMG \u683c\u5f0f", imageHint, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT driveLabel{mainLeft + scale(20), scale(297), mainLeft + contentWidth - scale(20), scale(324)};
-            drawText(memoryDc, L"\u7269\u7406\u78c1\u76d8", driveLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT driveHint{mainLeft + scale(120), scale(297), mainLeft + contentWidth - scale(20), scale(324)};
-            drawText(memoryDc, L"\u4ec5\u663e\u793a\u53ef\u79fb\u52a8\u8bbe\u5907", driveHint, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            RECT partitionLabel{mainLeft + scale(20), scale(374), mainLeft + contentWidth - scale(20), scale(401)};
-            drawText(memoryDc, L"\u5206\u533a\u6a21\u5f0f", partitionLabel, m_labelFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            const auto drawFormLabel = [&](const wchar_t* label, int left, int top, int right)
+            {
+                drawText(
+                    memoryDc,
+                    label,
+                    RECT{left, top, right, top + fieldHeight},
+                    m_bodyFont,
+                    textColor,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            };
+            drawFormLabel(L"\u9009\u62e9\u78c1\u76d8\uff1a", mainLeft, formTop, mainLeft + labelWidth);
+            drawFormLabel(L"\u5206\u533a\u683c\u5f0f\uff1a", mainLeft, formTop + fieldHeight + rowGap, mainLeft + labelWidth);
+            drawFormLabel(L"\u5206\u533a\u65b9\u6848\uff1a", secondColumnLeft, formTop + fieldHeight + rowGap, secondColumnLeft + labelWidth);
+            drawFormLabel(L"\u5236\u4f5c\u6a21\u5f0f\uff1a", mainLeft, formTop + (fieldHeight + rowGap) * 2, mainLeft + labelWidth);
+            drawFormLabel(L"EFI \u7b7e\u540d\uff1a", secondColumnLeft, formTop + (fieldHeight + rowGap) * 2, secondColumnLeft + labelWidth);
+            drawFormLabel(L"\u5916\u7f6e\u5de5\u5177\uff1a", mainLeft, formTop + (fieldHeight + rowGap) * 3, mainLeft + toolLabelWidth);
+            drawFormLabel(L"U\u76d8\u5377\u6807\uff1a", volumeLabelLeft, formTop + (fieldHeight + rowGap) * 3, volumeLabelLeft + volumeCaptionWidth);
+            drawLine(memoryDc, mainLeft, formTop - scale(14), mainLeft + contentWidth, formTop - scale(14), borderColor);
 
             Gdiplus::SolidBrush statusBrush{Gdiplus::Color{255, GetRValue(m_statusAccent), GetGValue(m_statusAccent), GetBValue(m_statusAccent)}};
-            graphics.FillRectangle(&statusBrush, mainLeft, statusY, scale(4), startY - scale(14) - statusY);
-            RECT statusTitle{mainLeft + scale(18), statusY, mainLeft + scale(165), statusY + scale(30)};
+            graphics.FillRectangle(&statusBrush, mainLeft, statusTop, scale(4), scale(30));
+            RECT statusTitle{mainLeft + scale(18), statusTop, mainLeft + scale(165), statusTop + scale(30)};
             drawText(memoryDc, m_statusTitle.c_str(), statusTitle, m_smallFont, textColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-            RECT statusMessage{mainLeft + scale(168), statusY, mainLeft + contentWidth - scale(18), statusY + scale(30)};
+            RECT statusMessage{mainLeft + scale(168), statusTop, mainLeft + contentWidth - scale(18), statusTop + scale(30)};
             drawText(memoryDc, m_statusMessage.c_str(), statusMessage, m_smallFont, mutedTextColor, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
 
@@ -1017,7 +1112,10 @@ namespace pandape::ui
             return;
         }
 
-        const bool primary = item.CtlID == startButtonId;
+        const bool primary = item.CtlID == startButtonId ||
+            item.CtlID == openToolsButtonId || item.CtlID == externalSettingsButtonId ||
+            item.CtlID == moduleStartButtonId || item.CtlID == restoreButtonId ||
+            item.CtlID == upgradeButtonId;
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         COLORREF fill = primary ? accentColor : cardColor;
@@ -1061,6 +1159,8 @@ namespace pandape::ui
 
             if (m_drives.empty())
             {
+                ::SendMessageW(m_driveSelector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u6ca1\u6709\u53d1\u73b0\u78c1\u76d8"));
+                ::SendMessageW(m_driveSelector, CB_SETCURSEL, 0, 0);
                 showStatus(
                     L"\u672a\u68c0\u6d4b\u5230 U \u76d8",
                     L"\u8bf7\u63d2\u5165\u53ef\u79fb\u52a8\u8bbe\u5907\u540e\u70b9\u51fb\u201c\u5237\u65b0\u201d\u3002",
@@ -1110,10 +1210,9 @@ namespace pandape::ui
 
     void FluentWindow::updateStartButton()
     {
-        const bool hasImage = !getWindowText(m_imagePath).empty();
-        const bool hasDrive = ::SendMessageW(m_driveSelector, CB_GETCURSEL, 0, 0) != CB_ERR;
-        const bool confirmed = ::SendMessageW(m_confirmation, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        ::EnableWindow(m_startButton, m_activePage == Page::UsbMaker && hasImage && hasDrive && confirmed);
+        const bool hasDrive = !m_drives.empty() &&
+            ::SendMessageW(m_driveSelector, CB_GETCURSEL, 0, 0) != CB_ERR;
+        ::EnableWindow(m_startButton, m_activePage == Page::UsbMaker && hasDrive);
         ::InvalidateRect(m_startButton, nullptr, TRUE);
     }
 
@@ -1132,8 +1231,10 @@ namespace pandape::ui
     void FluentWindow::updatePageVisibility() const
     {
         const int command = m_activePage == Page::UsbMaker ? SW_SHOW : SW_HIDE;
-        const std::array<HWND, 9> controls{
-            m_imagePath, m_browseButton, m_driveSelector, m_refreshButton, m_partitionSelector,
+        const std::array<HWND, 16> controls{
+            m_driveSelector, m_refreshButton, m_partitionSelector, m_fileSystemSelector,
+            m_bootModeSelector, m_efiSignatureSelector, m_volumeLabel, m_openToolsButton,
+            m_externalSettingsButton, m_moduleStartButton, m_restoreButton, m_upgradeButton,
             m_confirmation, m_certificateSupport, m_progress, m_startButton};
         for (HWND control : controls)
         {
@@ -1142,6 +1243,10 @@ namespace pandape::ui
                 ::ShowWindow(control, command);
             }
         }
+        ::ShowWindow(m_imagePath, SW_HIDE);
+        ::ShowWindow(m_browseButton, SW_HIDE);
+        ::ShowWindow(m_confirmation, SW_HIDE);
+        ::ShowWindow(m_certificateSupport, SW_HIDE);
     }
 
     void FluentWindow::showStatus(std::wstring title, std::wstring message, COLORREF accent)
@@ -1165,7 +1270,10 @@ namespace pandape::ui
 
         m_hasModernBackdrop = enableModernBackdrop(m_window, scale(36), scale(240), dark);
         for (HWND control : {m_imagePath, m_browseButton, m_driveSelector, m_refreshButton,
-                             m_partitionSelector, m_confirmation, m_certificateSupport,
+                             m_partitionSelector, m_fileSystemSelector, m_bootModeSelector,
+                             m_efiSignatureSelector, m_volumeLabel, m_openToolsButton,
+                             m_externalSettingsButton, m_moduleStartButton, m_restoreButton,
+                             m_upgradeButton, m_confirmation, m_certificateSupport,
                              m_progress, m_startButton})
         {
             if (control != nullptr)
