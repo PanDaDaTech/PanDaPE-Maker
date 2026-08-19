@@ -7,11 +7,19 @@
 
 namespace pandape::core
 {
+    enum class PartitionEngine
+    {
+        Diskpart,
+        Gdisk32
+    };
+
     struct PartitionToolPaths
     {
         std::wstring diskpartExecutable{L"diskpart.exe"};
+        std::wstring gdisk32Executable;
         std::wstring booticeExecutable;
         std::wstring fbinstExecutable;
+        std::wstring fatioExecutable;
         std::wstring udImage;
     };
 
@@ -20,7 +28,8 @@ namespace pandape::core
     struct PartitionSettings
     {
         bool enableDualCert{false};
-        std::uint32_t efiSizeMiB{300};
+        PartitionEngine engine{PartitionEngine::Diskpart};
+        std::uint32_t efiSizeMiB{600};
         std::uint32_t efiExSizeMiB{100};
         std::wstring dataVolumeLabel{L"PanDaPE"};
         std::wstring efiVolumeLabel{L"EFI"};

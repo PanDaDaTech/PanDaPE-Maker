@@ -88,6 +88,23 @@ namespace
         const DWORD attributes = ::GetFileAttributesW(path.c_str());
         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
     }
+
+    [[nodiscard]] DWORD windowsBuildNumber()
+    {
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+        const HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+        const auto rtlGetVersion = ntdll != nullptr
+            ? reinterpret_cast<RtlGetVersionFn>(::GetProcAddress(ntdll, "RtlGetVersion"))
+            : nullptr;
+        if (rtlGetVersion == nullptr)
+        {
+            return 0;
+        }
+
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+        return rtlGetVersion(&version) == 0 ? version.dwBuildNumber : 0;
+    }
 }
 
 namespace pandape::app
@@ -137,14 +154,43 @@ namespace pandape::app
 
     bool MainViewModel::hasPartitionTools() const noexcept
     {
+        return hasPartitionTools(partitionEngine(), 1);
+    }
+
+    bool MainViewModel::hasPartitionTools(
+        pandape::core::PartitionEngine engine,
+        int partitionMode) const noexcept
+    {
         const pandape::core::PartitionToolPaths tools = partitionTools();
-        return fileExists(tools.booticeExecutable) && fileExists(tools.fbinstExecutable) && fileExists(tools.udImage);
+        if (!fileExists(tools.booticeExecutable))
+        {
+            return false;
+        }
+        if (engine == pandape::core::PartitionEngine::Gdisk32 && !fileExists(tools.gdisk32Executable))
+        {
+            return false;
+        }
+        if (partitionMode == 0)
+        {
+            return fileExists(tools.fbinstExecutable) && fileExists(tools.fatioExecutable);
+        }
+        return fileExists(tools.fbinstExecutable) && fileExists(tools.udImage);
+    }
+
+    pandape::core::PartitionEngine MainViewModel::partitionEngine() const noexcept
+    {
+        // DiskPart's shrink/format behavior required by the newer scripts is
+        // available from Windows 10 1703 (build 15063). Older systems use the
+        // gdisk32 scripts, including XP/2003.
+        return windowsBuildNumber() >= 15063
+            ? pandape::core::PartitionEngine::Diskpart
+            : pandape::core::PartitionEngine::Gdisk32;
     }
 
     const std::wstring& MainViewModel::partitionToolsError() const noexcept
     {
         static const std::wstring message =
-            L"\u672a\u5728 Bin\\tools \u4e2d\u627e\u5230 bootice.exe\u3001fbinst.exe \u6216 ud.fba\u3002";
+            L"\u672a\u5728 Bin\\tools \u4e2d\u627e\u5230\u5f53\u524d\u7cfb\u7edf\u6240\u9700\u7684 bootice.exe\u3001gdisk32.exe\u3001fbinst.exe \u6216 fatio.exe\u3002";
         return message;
     }
 
@@ -153,8 +199,10 @@ namespace pandape::app
         const std::wstring tools = joinPath(m_binDirectory, L"tools");
         return pandape::core::PartitionToolPaths{
             .diskpartExecutable = L"diskpart.exe",
+            .gdisk32Executable = joinPath(tools, L"gdisk32.exe"),
             .booticeExecutable = joinPath(tools, L"bootice.exe"),
             .fbinstExecutable = joinPath(tools, L"fbinst.exe"),
+            .fatioExecutable = joinPath(tools, L"fatio.exe"),
             .udImage = joinPath(tools, L"ud.fba"),
         };
     }

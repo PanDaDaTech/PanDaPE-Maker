@@ -30,7 +30,11 @@ namespace pandape::app
 
         [[nodiscard]] const std::wstring& binDirectory() const noexcept;
         [[nodiscard]] bool hasPartitionTools() const noexcept;
+        [[nodiscard]] bool hasPartitionTools(
+            pandape::core::PartitionEngine engine,
+            int partitionMode) const noexcept;
         [[nodiscard]] const std::wstring& partitionToolsError() const noexcept;
+        [[nodiscard]] pandape::core::PartitionEngine partitionEngine() const noexcept;
         [[nodiscard]] pandape::core::PartitionToolPaths partitionTools() const;
         [[nodiscard]] pandape::core::IsoBuilderSettings isoBuilderSettings() const;
         [[nodiscard]] pandape::core::LocalModeSettings localModeSettings() const;

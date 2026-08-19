@@ -1298,7 +1298,9 @@ namespace pandape::ui
             showStatus(L"\u65e0\u6cd5\u6620\u5c04\u78c1\u76d8", L"\u65e0\u6cd5\u786e\u5b9a\u9009\u4e2d U \u76d8\u7684\u7269\u7406\u78c1\u76d8\u7f16\u53f7\u3002", RGB(201, 61, 49));
             return;
         }
-        if (!m_viewModel.hasPartitionTools())
+        const int partitionMode = static_cast<int>(::SendMessageW(m_partitionSelector, CB_GETCURSEL, 0, 0));
+        const pandape::core::PartitionEngine partitionEngine = m_viewModel.partitionEngine();
+        if (!m_viewModel.hasPartitionTools(partitionEngine, partitionMode))
         {
             showStatus(
                 L"\u7f3a\u5c11\u5916\u90e8\u5de5\u5177",
@@ -1316,8 +1318,8 @@ namespace pandape::ui
         }
 
         savePreferences();
-        const int partitionMode = static_cast<int>(::SendMessageW(m_partitionSelector, CB_GETCURSEL, 0, 0));
         pandape::core::PartitionSettings settings{};
+        settings.engine = partitionEngine;
         settings.enableDualCert = ::SendMessageW(m_efiSignatureSelector, CB_GETCURSEL, 0, 0) == 0;
         settings.dataVolumeLabel = getWindowText(m_volumeLabel);
         const pandape::core::PartitionToolPaths tools = m_viewModel.partitionTools();

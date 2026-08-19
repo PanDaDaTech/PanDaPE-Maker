@@ -1,6 +1,7 @@
 #include "pandape/core/PartitionStrategy.hpp"
 
 #include <stdexcept>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -65,15 +66,15 @@ namespace
 
         if (settings.enableDualCert)
         {
-            // Dual certificate firmware requires the physical order below. DATA
-            // is intentionally created last, unlike the normal shrink layout.
+            const std::uint32_t shrinkMiB = settings.efiSizeMiB + settings.efiExSizeMiB;
+            script += L"create partition primary\r\n";
+            script += L"format fs=NTFS label=\"" + settings.dataVolumeLabel + L"\" quick\r\nassign\r\n";
+            script += L"select partition 1\r\nshrink desired=" + std::to_wstring(shrinkMiB) + L"\r\n";
             script += L"create partition primary size=" + std::to_wstring(settings.efiSizeMiB) + L"\r\n";
             script += L"format fs=FAT32 label=\"" + settings.efiVolumeLabel + L"\" quick\r\n";
             script += L"create partition primary size=" + std::to_wstring(settings.efiExSizeMiB) + L"\r\n";
             script += L"format fs=FAT32 label=\"" + settings.efiExVolumeLabel + L"\" quick\r\n";
-            script += L"create partition primary\r\n";
-            script += L"format fs=NTFS label=\"" + settings.dataVolumeLabel + L"\" quick\r\nassign\r\n";
-            layout = VisiblePartitionLayout{2, 0, 1};
+            layout = VisiblePartitionLayout{0, 1, 2};
         }
         else
         {
@@ -89,23 +90,7 @@ namespace
         return script + L"exit\r\n";
     }
 
-    [[nodiscard]] std::wstring singlePartitionDiskpartScript(
-        int diskIndex,
-        const pandape::core::PartitionSettings& settings,
-        VisiblePartitionLayout& layout)
-    {
-        validateLabel(settings.dataVolumeLabel, L"dataVolumeLabel");
-        layout = VisiblePartitionLayout{0, -1, -1};
-        return L"select disk " + std::to_wstring(diskIndex) + L"\r\n"
-            L"clean\r\n"
-            L"convert mbr\r\n"
-            L"create partition primary\r\n"
-            L"format fs=NTFS label=\"" + settings.dataVolumeLabel + L"\" quick\r\n"
-            L"assign\r\n"
-            L"exit\r\n";
-    }
-
-    [[nodiscard]] std::wstring udVisiblePartitionDiskpartScript(
+    [[nodiscard]] std::wstring triplePartitionDiskpartScript(
         int diskIndex,
         const pandape::core::PartitionSettings& settings,
         VisiblePartitionLayout& layout)
@@ -117,21 +102,23 @@ namespace
             validateLabel(settings.efiExVolumeLabel, L"efiExVolumeLabel");
         }
 
-        // After fbinst reserves UD, preserve the requested visible order:
-        // EFI -> [EFI_EX] -> DATA. BOOTICE moves DATA to first visible later.
-        std::wstring script = L"select disk " + std::to_wstring(diskIndex) + L"\r\n";
-        script += L"create partition primary size=" + std::to_wstring(settings.efiSizeMiB) + L"\r\n";
-        script += L"format fs=FAT32 label=\"" + settings.efiVolumeLabel + L"\" quick\r\n";
+        std::wstring script = L"select disk " + std::to_wstring(diskIndex) + L"\r\n"
+            L"clean\r\nclean\r\n"
+            L"create partition primary offset=10240\r\n"
+            L"format fs=NTFS label=\"" + settings.dataVolumeLabel + L"\" quick\r\n"
+            L"assign\r\n"
+            L"select partition 1\r\n"
+            L"shrink desired=" + std::to_wstring(settings.efiSizeMiB) + L"\r\n"
+            L"create partition primary\r\n"
+            L"format fs=FAT32 label=\"" + settings.efiVolumeLabel + L"\" quick\r\n";
         if (settings.enableDualCert)
         {
-            script += L"create partition primary size=" + std::to_wstring(settings.efiExSizeMiB) + L"\r\n";
-            script += L"format fs=FAT32 label=\"" + settings.efiExVolumeLabel + L"\" quick\r\n";
+            script += L"create partition primary size=" + std::to_wstring(settings.efiExSizeMiB) + L"\r\n"
+                L"format fs=FAT32 label=\"" + settings.efiExVolumeLabel + L"\" quick\r\n";
         }
-        script += L"create partition primary\r\n";
-        script += L"format fs=NTFS label=\"" + settings.dataVolumeLabel + L"\" quick\r\nassign\r\nexit\r\n";
-        layout = settings.enableDualCert ? VisiblePartitionLayout{2, 0, 1}
-                                         : VisiblePartitionLayout{1, 0, -1};
-        return script;
+        layout = settings.enableDualCert ? VisiblePartitionLayout{0, 1, 2}
+                                         : VisiblePartitionLayout{0, 1, -1};
+        return script + L"exit\r\n";
     }
 
     void runDiskpart(
@@ -142,9 +129,193 @@ namespace
         ensureSuccess(runner.run(tools.diskpartExecutable, {}, script), "diskpart");
     }
 
+    void requireTool(const std::wstring& path, const char* name)
+    {
+        if (path.empty())
+        {
+            throw std::invalid_argument(std::string{name} + " is required.");
+        }
+    }
+
+    [[nodiscard]] std::wstring gdiskNumber(int diskIndex)
+    {
+        return std::to_wstring(diskIndex + 1);
+    }
+
     [[nodiscard]] std::wstring booticeDevice(int diskIndex, int partitionIndex)
     {
         return std::to_wstring(diskIndex) + L":" + std::to_wstring(partitionIndex);
+    }
+
+    void runGdisk(
+        pandape::core::CliToolRunner& runner,
+        const pandape::core::PartitionToolPaths& tools,
+        int diskIndex,
+        std::initializer_list<std::wstring> command,
+        const char* operation)
+    {
+        requireTool(tools.gdisk32Executable, "gdisk32Executable");
+        std::vector<std::wstring> arguments;
+        arguments.reserve(command.size() + 1U);
+        arguments.push_back(gdiskNumber(diskIndex));
+        arguments.insert(arguments.end(), command.begin(), command.end());
+        ensureSuccess(runner.run(tools.gdisk32Executable, arguments), operation);
+    }
+
+    void initializeGdisk(
+        pandape::core::CliToolRunner& runner,
+        const pandape::core::PartitionToolPaths& tools,
+        int diskIndex)
+    {
+        requireTool(tools.fbinstExecutable, "fbinstExecutable");
+        const std::wstring fbinstDisk = L"(hd" + std::to_wstring(diskIndex) + L")";
+        ensureSuccess(
+            runner.run(tools.fbinstExecutable, {fbinstDisk, L"format", L"--force", L"--raw", L"--fat32", L"--align"}),
+            "fbinst raw initialization");
+        runGdisk(runner, tools, diskIndex, {L"/del", L"/all"}, "gdisk32 clearing partitions");
+    }
+
+    void createGdiskEfi(
+        pandape::core::CliToolRunner& runner,
+        const pandape::core::PartitionToolPaths& tools,
+        int diskIndex,
+        const pandape::core::PartitionSettings& settings)
+    {
+        runGdisk(
+            runner,
+            tools,
+            diskIndex,
+            {L"/cre", L"/pri", L"/sz:" + std::to_wstring(settings.efiSizeMiB), L"/for", L"/q",
+             L"/v:" + settings.efiVolumeLabel, L"/END"},
+            "gdisk32 creating EFI");
+        if (settings.enableDualCert)
+        {
+            runGdisk(
+                runner,
+                tools,
+                diskIndex,
+                {L"/cre", L"/pri", L"/sz:" + std::to_wstring(settings.efiExSizeMiB), L"/for", L"/q",
+                 L"/v:" + settings.efiExVolumeLabel, L"/y"},
+                "gdisk32 creating EFI_EX");
+        }
+    }
+
+    void executeGdiskSingle(
+        pandape::core::CliToolRunner& runner,
+        const pandape::core::PartitionToolPaths& tools,
+        int diskIndex,
+        const pandape::core::PartitionSettings& settings)
+    {
+        requireTool(tools.fbinstExecutable, "fbinstExecutable");
+        requireTool(tools.fatioExecutable, "fatioExecutable");
+        requireTool(tools.booticeExecutable, "booticeExecutable");
+        const std::wstring fbinstDisk = L"(hd" + std::to_wstring(diskIndex) + L")";
+        ensureSuccess(
+            runner.run(tools.fbinstExecutable, {fbinstDisk, L"format", L"--force", L"--raw", L"--fat32", L"--align"}),
+            "fbinst single-partition format");
+        ensureSuccess(
+            runner.run(tools.fatioExecutable, {L"label", std::to_wstring(diskIndex), L"1", settings.dataVolumeLabel}),
+            "fatio setting volume label");
+        const std::wstring disk = std::to_wstring(diskIndex);
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/mbr", L"/install", L"/type=nt60", L"/nodriveletter", L"/quiet"}),
+            "bootice MBR");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 0), L"/partitions", L"/activate", L"/quiet"}),
+            "bootice activate DATA");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 0), L"/pbr", L"/install", L"/type=bootmgr", L"/nodriveletter", L"/quiet"}),
+            "bootice DATA PBR");
+    }
+
+    void executeGdiskDouble(
+        pandape::core::CliToolRunner& runner,
+        const pandape::core::PartitionToolPaths& tools,
+        int diskIndex,
+        const pandape::core::PartitionSettings& settings)
+    {
+        validateLabel(settings.dataVolumeLabel, L"dataVolumeLabel");
+        validateLabel(settings.efiVolumeLabel, L"efiVolumeLabel");
+        requireTool(tools.booticeExecutable, "booticeExecutable");
+        if (settings.enableDualCert) validateLabel(settings.efiExVolumeLabel, L"efiExVolumeLabel");
+        initializeGdisk(runner, tools, diskIndex);
+        createGdiskEfi(runner, tools, diskIndex, settings);
+        const std::wstring disk = std::to_wstring(diskIndex);
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 0), L"/partitions", L"/activate", L"/quiet"}),
+            "bootice activate EFI");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 0), L"/pbr", L"/install", L"/type=bootmgr", L"/nodriveletter", L"/quiet"}),
+            "bootice EFI PBR");
+        runGdisk(
+            runner,
+            tools,
+            diskIndex,
+            {L"/cre", L"/pri", L"/for", L"/NTFS", L"/q", L"/v:" + settings.dataVolumeLabel, L"/y"},
+            "gdisk32 creating DATA");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/partitions", L"/firstpart=1"}),
+            "bootice partition order");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/mbr", L"/install", L"/type=nt60", L"/nodriveletter", L"/quiet"}),
+            "bootice MBR");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 1), L"/partitions", L"/hide", L"/quiet"}),
+            "bootice hide EFI");
+        if (settings.enableDualCert)
+        {
+            ensureSuccess(
+                runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 2), L"/partitions", L"/hide", L"/quiet"}),
+                "bootice hide EFI_EX");
+        }
+    }
+
+    void executeGdiskTriple(
+        pandape::core::CliToolRunner& runner,
+        const pandape::core::PartitionToolPaths& tools,
+        int diskIndex,
+        const pandape::core::PartitionSettings& settings)
+    {
+        validateLabel(settings.dataVolumeLabel, L"dataVolumeLabel");
+        validateLabel(settings.efiVolumeLabel, L"efiVolumeLabel");
+        requireTool(tools.booticeExecutable, "booticeExecutable");
+        if (settings.enableDualCert) validateLabel(settings.efiExVolumeLabel, L"efiExVolumeLabel");
+        initializeGdisk(runner, tools, diskIndex);
+        createGdiskEfi(runner, tools, diskIndex, settings);
+        runGdisk(runner, tools, diskIndex, {L"/cre", L"/pri", L"/sz:10", L"/y"}, "gdisk32 reserving UD space");
+        runGdisk(
+            runner,
+            tools,
+            diskIndex,
+            {L"/cre", L"/pri", L"/for", L"/NTFS", L"/q", L"/v:" + settings.dataVolumeLabel, L"/y"},
+            "gdisk32 creating DATA");
+        runGdisk(runner, tools, diskIndex, {L"/del", L"/p:1"}, "gdisk32 removing UD reservation");
+        const std::wstring disk = std::to_wstring(diskIndex);
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/partitions", L"/firstpart=1"}),
+            "bootice first partition");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/partitions", L"/firstpart=2"}),
+            "bootice second partition");
+        const std::wstring fbinstDisk = L"(hd" + std::to_wstring(diskIndex) + L")";
+        ensureSuccess(
+            runner.run(tools.fbinstExecutable, {fbinstDisk, L"format", L"--align"}),
+            "fbinst format UD");
+        ensureSuccess(
+            runner.run(tools.fbinstExecutable, {fbinstDisk, L"load", tools.udImage}),
+            "fbinst load UD image");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 0), L"/partitions", L"/activate", L"/quiet"}),
+            "bootice activate DATA");
+        ensureSuccess(
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 1), L"/partitions", L"/hide", L"/quiet"}),
+            "bootice hide EFI");
+        if (settings.enableDualCert)
+        {
+            ensureSuccess(
+                runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, 2), L"/partitions", L"/hide", L"/quiet"}),
+                "bootice hide EFI_EX");
+        }
     }
 
     void runBooticePostProcess(
@@ -152,6 +323,7 @@ namespace
         const pandape::core::PartitionToolPaths& tools,
         int diskIndex,
         const VisiblePartitionLayout& layout,
+        bool bootEfi,
         bool reorderVisiblePartitions)
     {
         if (tools.booticeExecutable.empty())
@@ -160,15 +332,16 @@ namespace
         }
 
         const std::wstring disk = std::to_wstring(diskIndex);
+        const int bootPartition = bootEfi ? layout.efiBooticeIndex : layout.dataBooticeIndex;
         ensureSuccess(
             runner.run(tools.booticeExecutable, {L"/DEVICE=" + disk, L"/mbr", L"/install", L"/type=nt60", L"/nodriveletter", L"/quiet"}),
             "bootice MBR");
         ensureSuccess(
-            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, layout.dataBooticeIndex), L"/partitions", L"/activate", L"/quiet"}),
-            "bootice activate DATA");
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, bootPartition), L"/partitions", L"/activate", L"/quiet"}),
+            bootEfi ? "bootice activate EFI" : "bootice activate DATA");
         ensureSuccess(
-            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, layout.dataBooticeIndex), L"/pbr", L"/install", L"/type=bootmgr", L"/nodriveletter", L"/quiet"}),
-            "bootice DATA PBR");
+            runner.run(tools.booticeExecutable, {L"/DEVICE=" + booticeDevice(diskIndex, bootPartition), L"/pbr", L"/install", L"/type=bootmgr", L"/nodriveletter", L"/quiet"}),
+            bootEfi ? "bootice EFI PBR" : "bootice DATA PBR");
         if (layout.efiBooticeIndex >= 0)
         {
             ensureSuccess(
@@ -205,9 +378,7 @@ namespace pandape::core
     void SinglePartitionStrategy::Execute(int diskIndex)
     {
         validateDiskIndex(diskIndex);
-        VisiblePartitionLayout layout{};
-        runDiskpart(m_runner, m_tools, singlePartitionDiskpartScript(diskIndex, m_settings, layout));
-        runBooticePostProcess(m_runner, m_tools, diskIndex, layout, false);
+        executeGdiskSingle(m_runner, m_tools, diskIndex, m_settings);
     }
 
     DoublePartitionStrategy::DoublePartitionStrategy(
@@ -221,9 +392,14 @@ namespace pandape::core
     void DoublePartitionStrategy::Execute(int diskIndex)
     {
         validateDiskIndex(diskIndex);
+        if (m_settings.engine == PartitionEngine::Gdisk32)
+        {
+            executeGdiskDouble(m_runner, m_tools, diskIndex, m_settings);
+            return;
+        }
         VisiblePartitionLayout layout{};
         runDiskpart(m_runner, m_tools, diskpartScript(diskIndex, m_settings, true, layout));
-        runBooticePostProcess(m_runner, m_tools, diskIndex, layout, false);
+        runBooticePostProcess(m_runner, m_tools, diskIndex, layout, true, false);
     }
 
     TriplePartitionStrategy::TriplePartitionStrategy(
@@ -242,6 +418,14 @@ namespace pandape::core
             throw std::invalid_argument("fbinstExecutable and udImage are required for the UD strategy.");
         }
 
+        if (m_settings.engine == PartitionEngine::Gdisk32)
+        {
+            executeGdiskTriple(m_runner, m_tools, diskIndex, m_settings);
+            return;
+        }
+
+        VisiblePartitionLayout layout{};
+        runDiskpart(m_runner, m_tools, triplePartitionDiskpartScript(diskIndex, m_settings, layout));
         const std::wstring fbinstDisk = L"(hd" + std::to_wstring(diskIndex) + L")";
         ensureSuccess(
             m_runner.run(m_tools.fbinstExecutable, {fbinstDisk, L"format", L"--align"}),
@@ -250,10 +434,6 @@ namespace pandape::core
             m_runner.run(m_tools.fbinstExecutable, {fbinstDisk, L"load", m_tools.udImage}),
             "fbinst load UD image");
 
-        // fbinst owns the hidden UD area. Do not call diskpart clean after it,
-        // otherwise the freshly-created UD partition would be destroyed.
-        VisiblePartitionLayout layout{};
-        runDiskpart(m_runner, m_tools, udVisiblePartitionDiskpartScript(diskIndex, m_settings, layout));
-        runBooticePostProcess(m_runner, m_tools, diskIndex, layout, true);
+        runBooticePostProcess(m_runner, m_tools, diskIndex, layout, false, false);
     }
 }
