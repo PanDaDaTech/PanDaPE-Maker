@@ -1366,8 +1366,10 @@ namespace pandape::ui
 
     void FluentWindow::updateStartButton()
     {
-        const bool hasDrive = !m_drives.empty() &&
-            ::SendMessageW(m_driveSelector, CB_GETCURSEL, 0, 0) != CB_ERR;
+        const LRESULT selectedDrive = ::SendMessageW(m_driveSelector, CB_GETCURSEL, 0, 0);
+        const bool hasDrive = selectedDrive != CB_ERR && selectedDrive >= 0 &&
+            static_cast<std::size_t>(selectedDrive) < m_drives.size() &&
+            m_drives[static_cast<std::size_t>(selectedDrive)].physicalDiskIndex >= 0;
         ::EnableWindow(m_startButton, m_activePage == Page::UsbMaker && hasDrive && !m_partitionOperationActive);
         ::InvalidateRect(m_startButton, nullptr, TRUE);
     }
@@ -1381,6 +1383,7 @@ namespace pandape::ui
         m_activePage = page;
         updatePageVisibility();
         layoutControls();
+        updateStartButton();
         ::InvalidateRect(m_window, nullptr, TRUE);
     }
 
