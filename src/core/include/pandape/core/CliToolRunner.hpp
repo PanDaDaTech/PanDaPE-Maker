@@ -16,7 +16,7 @@ namespace pandape::core
 
         [[nodiscard]] bool succeeded() const noexcept
         {
-            return started && exitCode == 0;
+            return started && exitCode == 0 && win32Error == 0;
         }
     };
 
