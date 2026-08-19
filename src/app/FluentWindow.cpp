@@ -406,8 +406,15 @@ namespace pandape::ui
             case fileSystemSelectorId:
             case bootModeSelectorId:
             case efiSignatureSelectorId:
-                updateStartButton();
-                savePreferences();
+                // CBN_DROPDOWN/CBN_CLOSEUP are emitted while the popup list is
+                // being shown. Do not invalidate or enable/disable the primary
+                // action during that transient phase; it causes visible button
+                // flicker/jitter on classic Win32 combo boxes.
+                if (HIWORD(wParam) == CBN_SELCHANGE)
+                {
+                    updateStartButton();
+                    savePreferences();
+                }
                 return 0;
             case volumeLabelId:
                 if (HIWORD(wParam) == EN_KILLFOCUS)
