@@ -1,16 +1,56 @@
 #include "pandape/core/UsbDriveService.hpp"
 
 #include <Windows.h>
+#include <winioctl.h>
 
 #include <array>
 #include <cwchar>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <system_error>
 
 namespace
 {
     constexpr std::uint64_t bytesPerGib = 1024ULL * 1024ULL * 1024ULL;
+
+    [[nodiscard]] int physicalDiskIndexForVolume(const wchar_t* rootPath)
+    {
+        if (rootPath == nullptr || rootPath[0] == L'\0' || rootPath[1] != L':')
+        {
+            return -1;
+        }
+
+        const std::wstring volumePath = std::wstring{L"\\\\.\\"} + rootPath[0] + L":";
+        const HANDLE volume = ::CreateFileW(
+            volumePath.c_str(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr);
+        if (volume == INVALID_HANDLE_VALUE)
+        {
+            return -1;
+        }
+
+        STORAGE_DEVICE_NUMBER deviceNumber{};
+        DWORD bytesReturned{};
+        const BOOL succeeded = ::DeviceIoControl(
+            volume,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            nullptr,
+            0,
+            &deviceNumber,
+            sizeof(deviceNumber),
+            &bytesReturned,
+            nullptr);
+        ::CloseHandle(volume);
+        return succeeded && deviceNumber.DeviceNumber <= static_cast<DWORD>(std::numeric_limits<int>::max())
+            ? static_cast<int>(deviceNumber.DeviceNumber)
+            : -1;
+    }
 }
 
 namespace pandape::core
@@ -82,6 +122,7 @@ namespace pandape::core
                 .rootPath = root,
                 .volumeLabel = volumeLabel.data(),
                 .fileSystem = fileSystem.data(),
+                .physicalDiskIndex = physicalDiskIndexForVolume(root),
                 .totalBytes = total.QuadPart,
                 .freeBytes = free.QuadPart,
             });

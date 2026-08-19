@@ -12,7 +12,9 @@
 #include <array>
 #include <exception>
 #include <iterator>
+#include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -38,6 +40,13 @@ namespace
     constexpr int moduleStartButtonId = 1016;
     constexpr int restoreButtonId = 1017;
     constexpr int upgradeButtonId = 1018;
+    constexpr UINT partitionTaskCompletedMessage = WM_APP + 1U;
+
+    struct PartitionTaskResult
+    {
+        bool succeeded{};
+        std::wstring message;
+    };
 
     COLORREF backgroundColor = RGB(255, 255, 255);
     COLORREF sidebarColor = RGB(246, 249, 253);
@@ -330,6 +339,7 @@ namespace pandape::ui
             m_dpi = currentDpi();
             recreateFonts();
             createControls();
+            restorePreferences();
             layoutControls();
             refreshDrives();
             updatePageVisibility();
@@ -397,6 +407,13 @@ namespace pandape::ui
             case bootModeSelectorId:
             case efiSignatureSelectorId:
                 updateStartButton();
+                savePreferences();
+                return 0;
+            case volumeLabelId:
+                if (HIWORD(wParam) == EN_KILLFOCUS)
+                {
+                    savePreferences();
+                }
                 return 0;
             case openToolsButtonId:
             case externalSettingsButtonId:
@@ -409,11 +426,7 @@ namespace pandape::ui
             case startButtonId:
                 if (HIWORD(wParam) == BN_CLICKED)
                 {
-                    ::MessageBoxW(
-                        m_window,
-                        L"\u5236\u4f5c\u914d\u7f6e\u5df2\u5c31\u7eea\u3002\n\n\u5b9e\u9645\u5199\u5165\u5f15\u64ce\u5c06\u5728\u7269\u7406\u78c1\u76d8\u6620\u5c04\u3001\u7cfb\u7edf\u76d8\u6392\u9664\u4e0e\u5199\u540e\u6821\u9a8c\u5b8c\u6210\u540e\u542f\u7528\u3002",
-                        L"\u5c1a\u672a\u542f\u7528\u5199\u5165\u5f15\u64ce",
-                        MB_OK | MB_ICONINFORMATION);
+                    startPartitionCreation();
                 }
                 return 0;
             default:
@@ -537,6 +550,7 @@ namespace pandape::ui
                 {
                     m_theme = static_cast<Theme>((y - themeTop) / themeRowHeight);
                     applyTheme();
+                    savePreferences();
                 }
             }
             return 0;
@@ -614,7 +628,21 @@ namespace pandape::ui
             }
             break;
 
+        case partitionTaskCompletedMessage:
+        {
+            std::unique_ptr<PartitionTaskResult> result{reinterpret_cast<PartitionTaskResult*>(lParam)};
+            m_partitionOperationActive = false;
+            ::SendMessageW(m_progress, PBM_SETPOS, result->succeeded ? 100 : 0, 0);
+            showStatus(
+                result->succeeded ? L"U \u76d8\u5236\u4f5c\u5b8c\u6210" : L"U \u76d8\u5236\u4f5c\u5931\u8d25",
+                result->message,
+                result->succeeded ? RGB(25, 135, 84) : RGB(201, 61, 49));
+            updateStartButton();
+            return 0;
+        }
+
         case WM_DESTROY:
+            savePreferences();
             ::PostQuitMessage(0);
             return 0;
 
@@ -1208,11 +1236,132 @@ namespace pandape::ui
         }
     }
 
+    void FluentWindow::restorePreferences()
+    {
+        const pandape::app::UserPreferences& preferences = m_viewModel.preferences();
+        const int themeMode = std::clamp(preferences.themeMode, 0, 2);
+        m_theme = static_cast<Theme>(themeMode);
+        ::SendMessageW(m_partitionSelector, CB_SETCURSEL, std::clamp(preferences.partitionMode, 0, 2), 0);
+        ::SendMessageW(m_bootModeSelector, CB_SETCURSEL, std::clamp(preferences.bootMode, 0, 1), 0);
+        ::SendMessageW(m_efiSignatureSelector, CB_SETCURSEL, preferences.enableDualCert ? 0 : 1, 0);
+        ::SendMessageW(m_certificateSupport, BM_SETCHECK, preferences.enableDualCert ? BST_CHECKED : BST_UNCHECKED, 0);
+        ::SetWindowTextW(m_volumeLabel, preferences.volumeLabel.c_str());
+        applyTheme();
+    }
+
+    void FluentWindow::savePreferences()
+    {
+        if (m_window == nullptr)
+        {
+            return;
+        }
+
+        try
+        {
+            pandape::app::UserPreferences preferences{};
+            preferences.themeMode = static_cast<int>(m_theme);
+            preferences.partitionMode = static_cast<int>(::SendMessageW(m_partitionSelector, CB_GETCURSEL, 0, 0));
+            preferences.bootMode = static_cast<int>(::SendMessageW(m_bootModeSelector, CB_GETCURSEL, 0, 0));
+            preferences.enableDualCert = ::SendMessageW(m_efiSignatureSelector, CB_GETCURSEL, 0, 0) == 0;
+            preferences.volumeLabel = getWindowText(m_volumeLabel);
+            m_viewModel.savePreferences(preferences);
+        }
+        catch (const std::exception& error)
+        {
+            ::OutputDebugStringW((L"PanDaPE Maker: " + widenAnsi(error.what()) + L"\n").c_str());
+        }
+    }
+
+    void FluentWindow::startPartitionCreation()
+    {
+        if (m_partitionOperationActive)
+        {
+            return;
+        }
+
+        const LRESULT selectedDrive = ::SendMessageW(m_driveSelector, CB_GETCURSEL, 0, 0);
+        if (selectedDrive == CB_ERR || selectedDrive < 0 || static_cast<std::size_t>(selectedDrive) >= m_drives.size())
+        {
+            showStatus(L"\u672a\u9009\u62e9 U \u76d8", L"\u8bf7\u5148\u9009\u62e9\u8981\u5236\u4f5c\u7684\u53ef\u79fb\u52a8\u78c1\u76d8\u3002", RGB(201, 61, 49));
+            return;
+        }
+        const int diskIndex = m_drives[static_cast<std::size_t>(selectedDrive)].physicalDiskIndex;
+        if (diskIndex < 0)
+        {
+            showStatus(L"\u65e0\u6cd5\u6620\u5c04\u78c1\u76d8", L"\u65e0\u6cd5\u786e\u5b9a\u9009\u4e2d U \u76d8\u7684\u7269\u7406\u78c1\u76d8\u7f16\u53f7\u3002", RGB(201, 61, 49));
+            return;
+        }
+        if (!m_viewModel.hasPartitionTools())
+        {
+            showStatus(
+                L"\u7f3a\u5c11\u5916\u90e8\u5de5\u5177",
+                m_viewModel.partitionToolsError() + L" \u5f53\u524d Bin \u76ee\u5f55\uff1a" + m_viewModel.binDirectory(),
+                RGB(201, 61, 49));
+            return;
+        }
+        if (::MessageBoxW(
+                m_window,
+                L"\u5373\u5c06\u6e05\u7a7a\u6240\u9009 U \u76d8\u4e0a\u7684\u5168\u90e8\u6570\u636e\u3002\n\n\u662f\u5426\u7ee7\u7eed\uff1f",
+                L"\u786e\u8ba4\u5236\u4f5c U \u76d8",
+                MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
+        {
+            return;
+        }
+
+        savePreferences();
+        const int partitionMode = static_cast<int>(::SendMessageW(m_partitionSelector, CB_GETCURSEL, 0, 0));
+        pandape::core::PartitionSettings settings{};
+        settings.enableDualCert = ::SendMessageW(m_efiSignatureSelector, CB_GETCURSEL, 0, 0) == 0;
+        settings.dataVolumeLabel = getWindowText(m_volumeLabel);
+        const pandape::core::PartitionToolPaths tools = m_viewModel.partitionTools();
+
+        m_partitionOperationActive = true;
+        ::SendMessageW(m_progress, PBM_SETPOS, 15, 0);
+        showStatus(L"\u6b63\u5728\u5236\u4f5c U \u76d8", L"\u6b63\u5728\u540e\u53f0\u6267\u884c\u5206\u533a\u548c\u5f15\u5bfc\u4fee\u590d\u3002", accentColor);
+        updateStartButton();
+
+        const HWND targetWindow = m_window;
+        std::thread([targetWindow, diskIndex, partitionMode, tools, settings]()
+        {
+            auto result = std::make_unique<PartitionTaskResult>();
+            try
+            {
+                pandape::core::CliToolRunner runner;
+                std::unique_ptr<pandape::core::IPartitionStrategy> strategy;
+                switch (partitionMode)
+                {
+                case 0:
+                    strategy = std::make_unique<pandape::core::SinglePartitionStrategy>(runner, tools, settings);
+                    break;
+                case 2:
+                    strategy = std::make_unique<pandape::core::TriplePartitionStrategy>(runner, tools, settings);
+                    break;
+                default:
+                    strategy = std::make_unique<pandape::core::DoublePartitionStrategy>(runner, tools, settings);
+                    break;
+                }
+                strategy->Execute(diskIndex);
+                result->succeeded = true;
+                result->message = L"\u5df2\u5b8c\u6210\u7269\u7406\u78c1\u76d8 " + std::to_wstring(diskIndex) + L" \u7684\u5236\u4f5c\u3002";
+            }
+            catch (const std::exception& error)
+            {
+                result->message = widenAnsi(error.what());
+            }
+
+            if (!::PostMessageW(targetWindow, partitionTaskCompletedMessage, 0, reinterpret_cast<LPARAM>(result.get())))
+            {
+                return;
+            }
+            (void)result.release();
+        }).detach();
+    }
+
     void FluentWindow::updateStartButton()
     {
         const bool hasDrive = !m_drives.empty() &&
             ::SendMessageW(m_driveSelector, CB_GETCURSEL, 0, 0) != CB_ERR;
-        ::EnableWindow(m_startButton, m_activePage == Page::UsbMaker && hasDrive);
+        ::EnableWindow(m_startButton, m_activePage == Page::UsbMaker && hasDrive && !m_partitionOperationActive);
         ::InvalidateRect(m_startButton, nullptr, TRUE);
     }
 

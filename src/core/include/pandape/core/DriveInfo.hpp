@@ -10,6 +10,7 @@ namespace pandape::core
         std::wstring rootPath;
         std::wstring volumeLabel;
         std::wstring fileSystem;
+        int physicalDiskIndex{-1};
         std::uint64_t totalBytes{};
         std::uint64_t freeBytes{};
 

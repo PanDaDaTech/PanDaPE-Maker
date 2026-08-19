@@ -51,6 +51,8 @@ target_include_directories(pandape_core
 
 add_executable(PanDaPEMaker WIN32
     src/app/main.cpp
+    src/app/MainViewModel.hpp
+    src/app/MainViewModel.cpp
     src/app/FluentWindow.hpp
     src/app/FluentWindow.cpp
     src/app/ModernEffects.hpp
@@ -97,6 +99,7 @@ target_compile_definitions(PanDaPEMaker PRIVATE
 target_link_options(PanDaPEMaker PRIVATE
     "/MANIFEST:EMBED"
     "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/app/PanDaPEMaker.manifest"
+    "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
 )
 
 # Directory.Build.props injects YY-Thunks 1.2.2 and VC-LTL 5.3.1. The XP
@@ -104,9 +107,6 @@ target_link_options(PanDaPEMaker PRIVATE
 # final PE subsystem to 5.01 for x86 and 5.02 for x64.
 set_target_properties(PanDaPEMaker PROPERTIES
     OUTPUT_NAME "PanDaPE-Maker"
-    VS_GLOBAL_EnableUAC "true"
-    VS_GLOBAL_UACExecutionLevel "RequireAdministrator"
-    VS_GLOBAL_UACUIAccess "false"
     VS_GLOBAL_WindowsTargetPlatformMinVersion "5.1.2600.0"
 )
 

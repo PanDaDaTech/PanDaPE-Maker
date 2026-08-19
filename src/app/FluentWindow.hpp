@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MainViewModel.hpp"
 #include "pandape/core/UsbDriveService.hpp"
 
 #include <Windows.h>
@@ -59,6 +60,9 @@ namespace pandape::ui
         void refreshDrives();
         void chooseImage();
         void updateStartButton();
+        void restorePreferences();
+        void savePreferences();
+        void startPartitionCreation();
         void setActivePage(Page page);
         void updatePageVisibility() const;
         void showStatus(std::wstring title, std::wstring message, COLORREF accent);
@@ -109,7 +113,9 @@ namespace pandape::ui
         std::wstring m_statusTitle{L"\u51c6\u5907\u5c31\u7eea"};
         std::wstring m_statusMessage{L"\u8bf7\u9009\u62e9 ISO \u6587\u4ef6\u548c\u76ee\u6807 U \u76d8\u3002"};
         COLORREF m_statusAccent{RGB(59, 124, 246)};
+        bool m_partitionOperationActive{false};
 
+        pandape::app::MainViewModel m_viewModel;
         pandape::core::UsbDriveService m_driveService;
         std::vector<pandape::core::DriveInfo> m_drives;
     };
