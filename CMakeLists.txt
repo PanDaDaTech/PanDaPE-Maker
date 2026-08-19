@@ -29,8 +29,12 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 option(PANDAPE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 add_library(pandape_core STATIC
+    src/core/include/pandape/core/CliToolRunner.hpp
     src/core/include/pandape/core/DriveInfo.hpp
+    src/core/include/pandape/core/PartitionStrategy.hpp
     src/core/include/pandape/core/UsbDriveService.hpp
+    src/core/src/CliToolRunner.cpp
+    src/core/src/PartitionStrategy.cpp
     src/core/src/UsbDriveService.cpp
 )
 
