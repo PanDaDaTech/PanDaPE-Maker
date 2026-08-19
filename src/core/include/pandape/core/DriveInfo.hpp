@@ -8,6 +8,7 @@ namespace pandape::core
     struct DriveInfo
     {
         std::wstring rootPath;
+        std::wstring deviceModel;
         std::wstring volumeLabel;
         std::wstring fileSystem;
         int physicalDiskIndex{-1};
