@@ -452,7 +452,7 @@ pub fn format_message(code: u32) -> Option<String> {
 
 /// Wide form of an argument list, for the callers that need raw UTF-16.
 pub fn wide_arguments(values: &[OsString]) -> Vec<Vec<u16>> {
-    values.iter().map(|value| to_wide(value)).collect()
+    values.iter().map(to_wide).collect()
 }
 
 #[cfg(test)]

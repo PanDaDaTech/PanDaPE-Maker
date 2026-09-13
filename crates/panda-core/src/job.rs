@@ -1399,11 +1399,13 @@ mod tests {
 
     #[test]
     fn building_a_fresh_layout_reads_the_form_and_never_the_catalogue_defaults() {
-        let mut preferences = Preferences::default();
-        preferences.partition_mode = PartitionMode::Triple;
-        preferences.cert_plan = CertPlan::MultiCert;
-        preferences.boot_type = BootType::UsbZip;
-        preferences.usb_label = "我的盘".to_string();
+        let mut preferences = Preferences {
+            partition_mode: PartitionMode::Triple,
+            cert_plan: CertPlan::MultiCert,
+            boot_type: BootType::UsbZip,
+            usb_label: "我的盘".to_string(),
+            ..Preferences::default()
+        };
         preferences.set_fs_type(FsType::Ntfs);
         let state = AppState::default();
         let stick = device(2, 'F', r"F:\");
@@ -1435,12 +1437,16 @@ mod tests {
 
     #[test]
     fn building_an_upgrade_uses_the_layout_already_on_the_drive() {
-        let mut preferences = Preferences::default();
-        preferences.partition_mode = PartitionMode::Single;
-        let mut state = AppState::default();
-        state.prepared = true;
-        state.prepared_mode = Some(PartitionMode::Double);
-        state.prepared_target = "G:".to_string();
+        let preferences = Preferences {
+            partition_mode: PartitionMode::Single,
+            ..Preferences::default()
+        };
+        let state = AppState {
+            prepared: true,
+            prepared_mode: Some(PartitionMode::Double),
+            prepared_target: "G:".to_string(),
+            ..AppState::default()
+        };
 
         // No device in the list: the recorded letter has to carry it.
         let request = build(
@@ -1468,8 +1474,10 @@ mod tests {
 
     #[test]
     fn building_a_restore_keeps_the_volume_files_are_kept_on() {
-        let mut preferences = Preferences::default();
-        preferences.usb_label = "BACKUP".to_string();
+        let preferences = Preferences {
+            usb_label: "BACKUP".to_string(),
+            ..Preferences::default()
+        };
         let state = AppState::default();
         let stick = device(1, 'H', r"H:\");
 
@@ -1510,8 +1518,10 @@ mod tests {
 
     #[test]
     fn an_empty_output_path_is_refused_for_an_iso() {
-        let mut preferences = Preferences::default();
-        preferences.iso_output = "   ".to_string();
+        let mut preferences = Preferences {
+            iso_output: "   ".to_string(),
+            ..Preferences::default()
+        };
         let state = AppState::default();
         let error = build(
             JobKind::BuildIso,
@@ -1546,9 +1556,11 @@ mod tests {
 
     #[test]
     fn the_local_mode_request_carries_the_bundled_kernel() {
-        let mut preferences = Preferences::default();
-        preferences.local_menu_name = "维护系统".to_string();
-        preferences.local_wait_seconds = 9;
+        let preferences = Preferences {
+            local_menu_name: "维护系统".to_string(),
+            local_wait_seconds: 9,
+            ..Preferences::default()
+        };
         let state = AppState::default();
 
         for kind in [JobKind::LocalInstall, JobKind::LocalUninstall] {

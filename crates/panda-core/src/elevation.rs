@@ -10,7 +10,7 @@ use crate::error::{self, Failure};
 use crate::process::CommandSpec;
 use crate::wide::to_wide;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::Path;
 
 /// `SECURITY_NT_AUTHORITY` as a SID identifier authority.
 #[repr(C)]
@@ -168,7 +168,7 @@ pub fn ensure_elevated(extra_arguments: &[OsString]) -> Result<bool, Failure> {
 
 /// Starts an unrelated program elevated. Used for the external certificate
 /// replacement tool shipped on the data partition.
-pub fn run_elevated(program: &PathBuf) -> bool {
+pub fn run_elevated(program: &Path) -> bool {
     let operation = to_wide("runas");
     let file = to_wide(program.as_os_str());
     let directory_wide = to_wide(
@@ -236,10 +236,9 @@ mod tests {
 
     #[test]
     fn elevation_state_can_be_queried() {
-        // The answer depends on how the test runner was started, so only the
-        // fact that the call completes is asserted.
-        let elevated = is_elevated();
-        assert!(elevated || !elevated);
+        // The answer depends on how the test runner was started, so what is
+        // asserted is that the query is *stable*, never what it returns.
+        assert_eq!(is_elevated(), is_elevated());
     }
 
     #[test]

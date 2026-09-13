@@ -181,7 +181,7 @@ pub fn export_log(
     let name = format!("PanDaPE_日志_{}.zip", os::timestamp_compact());
     let entries = vec![Entry::text("PanDaPE_日志.txt", log_report(store, preferences, state))];
 
-    let mut last_error = io::Error::new(io::ErrorKind::Other, "没有可写入的位置");
+    let mut last_error = io::Error::other("没有可写入的位置");
     for directory in [paths::executable_dir(), store.directory().to_path_buf()] {
         if paths::ensure_dir(&directory).is_err() {
             continue;

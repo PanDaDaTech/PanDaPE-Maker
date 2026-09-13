@@ -717,17 +717,17 @@ impl Session {
                 is_warning: true,
             });
         }
-        if self.prefs.partition_mode == PartitionMode::Ventoy || self.section == Section::Iso {
-            // An ISO can be simulated just like a drive once it exists.
-            if self.section == Section::Iso {
-                if !PathBuf::from(&self.prefs.iso_output).exists() {
-                    return Err(Notice {
-                        title: "尚未生成镜像".to_string(),
-                        message: "请先点击“生成 ISO”，生成后再进行模拟启动。".to_string(),
-                        is_warning: true,
-                    });
-                }
-            }
+        // An ISO can be simulated just like a drive once it exists. A Ventoy
+        // drive has no ISO of its own at this point, so there is nothing to
+        // check for it.
+        if self.section == Section::Iso
+            && !PathBuf::from(&self.prefs.iso_output).exists()
+        {
+            return Err(Notice {
+                title: "尚未生成镜像".to_string(),
+                message: "请先点击“生成 ISO”，生成后再进行模拟启动。".to_string(),
+                is_warning: true,
+            });
         }
         Ok(Dialog::Options(Options {
             title: "模拟启动".to_string(),
@@ -1434,11 +1434,13 @@ mod tests {
     // --- the update tab -----------------------------------------------------
 
     fn state_for(mode: PartitionMode, kernel_stale: bool, ventoy_stale: bool) -> AppState {
-        let mut state = AppState::default();
-        state.prepared = true;
-        state.prepared_mode = Some(mode);
-        state.prepared_kernel = if kernel_stale { "0.2.0" } else { "0.3.0" }.to_string();
-        state.bundled_kernel = "0.3.0".to_string();
+        let mut state = AppState {
+            prepared: true,
+            prepared_mode: Some(mode),
+            prepared_kernel: if kernel_stale { "0.2.0" } else { "0.3.0" }.to_string(),
+            bundled_kernel: "0.3.0".to_string(),
+            ..AppState::default()
+        };
         if ventoy_stale {
             state.ventoy_installed = "1.0.99".to_string();
             state.ventoy_bundled = "1.1.05".to_string();

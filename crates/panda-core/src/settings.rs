@@ -724,16 +724,18 @@ mod tests {
 
     #[test]
     fn preferences_round_trip_through_json() {
-        let mut prefs = Preferences::default();
-        prefs.theme = ThemeMode::Dark;
-        prefs.hue = 180.0;
-        prefs.partition_mode = PartitionMode::Triple;
-        prefs.cert_plan = CertPlan::MultiCert;
-        prefs.fs_type = FsType::Ntfs;
-        prefs.usb_label = "我的启动盘".to_string();
-        prefs.iso_cert_2023 = true;
-        prefs.local_wait_seconds = 12;
-        prefs.show_all_devices = true;
+        let prefs = Preferences {
+            theme: ThemeMode::Dark,
+            hue: 180.0,
+            partition_mode: PartitionMode::Triple,
+            cert_plan: CertPlan::MultiCert,
+            fs_type: FsType::Ntfs,
+            usb_label: "我的启动盘".to_string(),
+            iso_cert_2023: true,
+            local_wait_seconds: 12,
+            show_all_devices: true,
+            ..Preferences::default()
+        };
 
         let restored = Preferences::from_json(&prefs.to_json());
         assert_eq!(restored, prefs);
@@ -741,16 +743,18 @@ mod tests {
 
     #[test]
     fn state_round_trips_through_json() {
-        let mut state = AppState::default();
-        state.prepared = true;
-        state.prepared_target = "E:".to_string();
-        state.prepared_mode = Some(PartitionMode::Ventoy);
-        state.prepared_kernel = "0.2.0".to_string();
-        state.bundled_kernel = "0.3.0".to_string();
-        state.ventoy_installed = "1.0.99".to_string();
-        state.ventoy_bundled = "1.1.05".to_string();
-        state.last_job = Some(JobKind::Create);
-        state.last_job_ok = true;
+        let state = AppState {
+            prepared: true,
+            prepared_target: "E:".to_string(),
+            prepared_mode: Some(PartitionMode::Ventoy),
+            prepared_kernel: "0.2.0".to_string(),
+            bundled_kernel: "0.3.0".to_string(),
+            ventoy_installed: "1.0.99".to_string(),
+            ventoy_bundled: "1.1.05".to_string(),
+            last_job: Some(JobKind::Create),
+            last_job_ok: true,
+            ..AppState::default()
+        };
 
         let restored = AppState::from_json(&state.to_json());
         assert_eq!(restored, state);
@@ -849,9 +853,11 @@ mod tests {
 
     #[test]
     fn only_a_ventoy_drive_reports_ventoy_freshness() {
-        let mut state = AppState::default();
-        state.ventoy_installed = "1.0.99".to_string();
-        state.ventoy_bundled = "1.1.05".to_string();
+        let mut state = AppState {
+            ventoy_installed: "1.0.99".to_string(),
+            ventoy_bundled: "1.1.05".to_string(),
+            ..AppState::default()
+        };
         assert!(state.ventoy_outdated());
         assert!(!state.is_ventoy_drive());
 
@@ -865,8 +871,10 @@ mod tests {
         let dir = temp_dir("store");
         let store = Store::new(&dir);
 
-        let mut prefs = Preferences::default();
-        prefs.hue = 200.0;
+        let mut prefs = Preferences {
+            hue: 200.0,
+            ..Preferences::default()
+        };
         store.save_preferences(&prefs).unwrap();
         assert!(store.config_path().exists());
         assert!(!dir.join("config.json.tmp").exists(), "temp file must not linger");
@@ -894,9 +902,11 @@ mod tests {
 
         assert_eq!(store.load_state(), AppState::default());
 
-        let mut state = AppState::default();
-        state.prepared = true;
-        state.prepared_target = "F:".to_string();
+        let state = AppState {
+            prepared: true,
+            prepared_target: "F:".to_string(),
+            ..AppState::default()
+        };
         store.save_state(&state).unwrap();
         assert_eq!(store.load_state(), state);
 

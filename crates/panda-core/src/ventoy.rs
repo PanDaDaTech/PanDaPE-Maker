@@ -119,7 +119,10 @@ impl Target {
 }
 
 /// The optional parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// All of them default to "off", which is Ventoy's own default: MBR, Secure
+/// Boot support enabled, USB check on.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Options {
     /// `/GPT`. Install only.
     pub gpt: bool,
@@ -133,20 +136,6 @@ pub struct Options {
     pub file_system: Option<FsType>,
     /// `/NonDest`. Install only.
     pub non_destructive: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        // Ventoy's own defaults: MBR, Secure Boot support enabled, USB check on.
-        Self {
-            gpt: false,
-            no_secure_boot: false,
-            no_usb_check: false,
-            reserve_mb: None,
-            file_system: None,
-            non_destructive: false,
-        }
-    }
 }
 
 impl Options {
