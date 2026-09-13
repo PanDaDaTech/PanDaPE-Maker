@@ -702,7 +702,9 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     }
 
     if let Some(signature) = &session.signature {
-        status_rows.push(widgets::meta_line(&[signature.clone()], skin));
+        // `from_ref` rather than a one-element slice literal: the string is
+        // already borrowed, so no clone is needed to hand it over.
+        status_rows.push(widgets::meta_line(std::slice::from_ref(signature), skin));
     }
 
     status_rows.push(

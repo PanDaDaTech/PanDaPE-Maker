@@ -40,16 +40,7 @@ fn deep(color: Color, amount: f32) -> Color {
     }
 }
 
-/// Blends towards white, for the hovered state of a light surface.
-fn light(color: Color, amount: f32) -> Color {
-    Color {
-        r: color.r + (1.0 - color.r) * amount,
-        g: color.g + (1.0 - color.g) * amount,
-        b: color.b + (1.0 - color.b) * amount,
-        a: color.a,
-    }
-}
-
+/// Blends two colours, for the disabled state of a filled button.
 fn blend(from: Color, to: Color, amount: f32) -> Color {
     Color {
         r: from.r + (to.r - from.r) * amount,
@@ -367,12 +358,23 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The accent wash of the update tab: 12% of the hue over a card.
-pub fn tinted(skin: Skin) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(Background::Color(skin.on_card(0.12))),
-        border: border(skin.radius(12.0)),
-        ..container::Style::default()
+/// The accent wash of the update tab, 12% of the hue over a card. It deepens
+/// under the pointer, which is the only affordance the tab has: it carries no
+/// border and no icon of its own.
+pub fn tinted(skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
+    move |_theme, status| {
+        let background = match status {
+            button_widget::Status::Hovered => skin.on_card(0.18),
+            button_widget::Status::Pressed => skin.on_card(0.24),
+            _ => skin.on_card(0.12),
+        };
+
+        button_widget::Style {
+            background: Some(Background::Color(background)),
+            text_color: skin.primary(),
+            border: border(skin.radius(12.0)),
+            shadow: Shadow::default(),
+        }
     }
 }
 

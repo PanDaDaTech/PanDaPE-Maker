@@ -67,11 +67,14 @@ pub fn run() -> iced::Result {
             position: window::Position::Centered,
             ..window::Settings::default()
         })
-        .run_with(Boot::boot)
+        .run_with(Boot::start)
 }
 
 impl Boot {
-    fn boot() -> (Self, Task<App>) {
+    /// Builds the initial state and asks for the window handle. Named `start`
+    /// rather than `new` because it also returns the first task to run, and
+    /// `new` returning a tuple reads like a mistake.
+    fn start() -> (Self, Task<App>) {
         (
             Boot {
                 session: Session::new(),
@@ -601,10 +604,13 @@ impl Boot {
             .into()
         };
 
-        container(body)
+        // A button rather than a plain container: the tab is the only way into
+        // the upgrade offer, so it has to be pressable.
+        button(body)
             .width(Length::Fill)
             .padding(Padding::from([8.0, 10.0]))
             .style(style::tinted(skin))
+            .on_press(App::OpenUpdate)
             .into()
     }
 

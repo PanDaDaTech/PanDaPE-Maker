@@ -21,7 +21,13 @@ use iced::widget::canvas::{
 use iced::{Color, Element, Length, Point, Radians, Rectangle, Renderer, Theme, Vector};
 
 /// What an icon stands for.
+///
+/// The set is drawn as a vocabulary, so a few entries — `ChevronDown`,
+/// `Search`, `Retry` and `Clock` — are ready before the screens that will use
+/// them. Each is hand-plotted on the 24-unit grid, which is the reason they are
+/// kept rather than deleted and re-derived when a page finally needs one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum Glyph {
     /// The brand mark.
     Panda,
