@@ -1136,7 +1136,10 @@ fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'
                 .font(skin.ui_font())
                 .color(skin.title()),
             Space::new(Length::Fill, Length::Fill),
-            stat.into()
+            // Passed bare: the `row!` macro already converts each element, and
+            // an explicit `.into()` there leaves the conversion target open —
+            // a container could become either itself or an element.
+            stat
         ]
         .spacing(12.0)
         .align_y(Alignment::Center)
