@@ -21,6 +21,7 @@ use panda_core::session::{
 };
 use panda_core::tokens::metrics;
 
+use crate::dialog;
 use crate::icons::{self, Glyph};
 use crate::pages;
 use crate::runner;
@@ -39,6 +40,10 @@ pub enum App {
     /// The update tab was clicked. It bypasses `Message` because deciding what
     /// to offer needs to read the current state, not just react to a click.
     OpenUpdate,
+    /// The ISO page asked for the native save dialog. The result comes back as
+    /// `IsoOutput`, because a picker is the one interaction that produces a
+    /// value rather than an effect.
+    BrowseIso,
     /// The destination picker came back.
     IsoOutput(Option<PathBuf>),
 }
@@ -52,7 +57,7 @@ pub fn run() -> iced::Result {
     iced::application(brand::PRODUCT_NAME, Boot::update, Boot::view)
         .theme(Boot::theme)
         .settings(iced::Settings {
-            default_font: Some(Font::with_name(crate::theme::UI_FONT)),
+            default_font: Font::with_name(crate::theme::UI_FONT),
             default_text_size: 15.0.into(),
             ..iced::Settings::default()
         })
@@ -106,6 +111,16 @@ impl Boot {
             App::OpenUpdate => {
                 let effects = self.session.open_update();
                 self.apply(effects)
+            }
+
+            App::BrowseIso => {
+                // The save dialog is modal and runs on this thread. Nothing else
+                // can be drawn while it is up, so there is nothing to overlap
+                // with and no reason to move it off the update path.
+                let suggested = self.session.prefs.iso_output.clone();
+                let picked =
+                    dialog::save_file("选择输出位置", "ISO 映像", "*.iso", &suggested);
+                self.update(App::IsoOutput(picked))
             }
 
             App::IsoOutput(path) => match path {
@@ -238,7 +253,14 @@ impl Boot {
                 }
             }
             Err(problem) => {
-                self.toast(format!("{problem}"), true);
+                // Core already knows what this failure means and what the user
+                // should do about it, so the toast quotes that rather than the
+                // variant name.
+                let failure = problem.failure();
+                self.toast(
+                    format!("{}（{}）", failure.def.title, failure.code()),
+                    true,
+                );
             }
         }
     }
@@ -406,7 +428,9 @@ impl Boot {
 
         let label = if folded { "展开侧栏" } else { "收起侧栏" };
 
-        let content = if folded {
+        // The two branches build different widget trees, so the binding has to
+        // name the erased type the button actually takes.
+        let content: Element<'_, App> = if folded {
             Column::with_children(vec![
                 icons::icon(glyph, 15.0, skin.t60()),
                 text(label)
@@ -477,7 +501,7 @@ impl Boot {
                 skin,
             );
 
-            let content = Column::with_children(vec![
+            let content: Element<'_, App> = Column::with_children(vec![
                 tile,
                 text(section.label())
                     .size(12)
@@ -667,7 +691,14 @@ fn toast_bar<'a>(toast: &'a Toast, skin: Skin) -> Element<'a, App> {
         .height(Length::Fill)
         .align_y(Alignment::End)
         .center_x(Length::Fill)
-        .padding(Padding::from([0.0, 0.0, 24.0, 0.0]))
+        // Lifted off the bottom edge so the bar reads as a floating chip rather
+        // than a status strip welded to the window.
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 24.0,
+            left: 0.0,
+        })
         .into()
 }
 
@@ -681,11 +712,4 @@ pub fn glyph_for(section: Section) -> Glyph {
         Section::Settings => Glyph::Gear,
         Section::About => Glyph::Info,
     }
-}
-
-/// Unused import guard: `dialog` is the native message box module, kept here so
-/// `cargo` does not warn about it being declared in `main`.
-#[allow(dead_code)]
-fn _native_dialogs_are_used() {
-    dialog::message("", "", false);
 }

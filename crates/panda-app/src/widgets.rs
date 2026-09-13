@@ -11,33 +11,11 @@ use crate::icons::{self, Glyph};
 use crate::style::{self, Kind};
 use crate::theme::Skin;
 
-/// The page background: one flat surface behind everything else.
-pub fn page<'a, M: 'a>(content: Element<'a, M>, skin: Skin) -> Element<'a, M> {
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(style::page(skin))
-        .into()
-}
-
 /// A card at the standard radius.
 pub fn card<'a, M: 'a>(
     content: Element<'a, M>,
     skin: Skin,
     padding: f32,
-) -> Element<'a, M> {
-    container(content)
-        .width(Length::Fill)
-        .padding(padding)
-        .style(style::card(skin))
-        .into()
-}
-
-/// A card that pads unevenly, which the form rows need.
-pub fn card_padded<'a, M: 'a>(
-    content: Element<'a, M>,
-    skin: Skin,
-    padding: Padding,
 ) -> Element<'a, M> {
     container(content)
         .width(Length::Fill)
@@ -97,20 +75,6 @@ pub fn hint<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> {
     )
     .width(Length::Fill)
     .into()
-}
-
-/// A hint that switches with the current choice, indented past the label column
-/// so it lines up with the control it explains.
-pub fn hint_indented<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> {
-    container(hint::<M>(body, skin))
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 162.0,
-        })
-        .width(Length::Fill)
-        .into()
 }
 
 /// The page header: the navigation icon enlarged, then the title.
@@ -308,36 +272,6 @@ pub fn notice<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> 
         .into()
 }
 
-/// The sticky footer of a form page.
-///
-/// `fit` right-aligns the bar and lets it shrink to its content, which is what
-/// the form pages want; the running and result screens pass `false` so the bar
-/// spans the card.
-pub fn action_bar<'a, M: 'a>(
-    buttons: Vec<Element<'a, M>>,
-    fit: bool,
-    skin: Skin,
-) -> Element<'a, M> {
-    let mut row = Row::with_children(buttons).spacing(10.0);
-    row = row.align_y(Alignment::Center);
-
-    let inner: Element<'a, M> = if fit {
-        row.into()
-    } else {
-        row.width(Length::Fill).into()
-    };
-
-    let line = container(Space::new(Length::Fill, Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fixed(1.0))
-        .style(style::line(skin));
-
-    iced::widget::Column::with_children(vec![line, inner])
-        .spacing(14.0)
-        .width(Length::Fill)
-        .into()
-}
-
 /// A one-pixel divider.
 pub fn divider<'a, M: 'a>(skin: Skin) -> Element<'a, M> {
     container(Space::new(Length::Fill, Length::Fill))
@@ -405,11 +339,6 @@ pub fn progress<'a, M: 'a>(percent: f32, skin: Skin) -> Element<'a, M> {
     .style(style::progress_track(skin));
 
     track.into()
-}
-
-/// A vertical gap.
-pub fn gap<'a, M: 'a>(height: f32) -> Element<'a, M> {
-    Space::new(Length::Fill, Length::Fixed(height)).into()
 }
 
 /// A clickable card row, for list entries and the completed-PE card.

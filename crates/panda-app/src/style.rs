@@ -5,7 +5,10 @@
 //! rebuilt from the new token table on the next frame, so no style is cached
 //! against a stale palette.
 
-use iced::widget::{button, container, text_input};
+// The iced module is aliased because this file also exports a function called
+// `button`: the name in scope has to be the widget's status and style types,
+// not the constructor of a widget this layer never builds.
+use iced::widget::{button as button_widget, container, text_input};
 use iced::{Background, Border, Color, Shadow, Theme};
 
 use crate::theme::Skin;
@@ -65,15 +68,15 @@ fn border(radius: f32) -> Border {
 
 // --- buttons ----------------------------------------------------------------
 
-pub fn button(kind: Kind, radius: f32, skin: Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn button(kind: Kind, radius: f32, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
     move |_theme, status| {
         let (background, text_color) = match kind {
             Kind::Primary => (
                 match status {
-                    button::Status::Active => skin.primary(),
-                    button::Status::Hovered => deep(skin.primary(), 0.07),
-                    button::Status::Pressed => deep(skin.primary(), 0.15),
-                    button::Status::Disabled => blend(
+                    button_widget::Status::Active => skin.primary(),
+                    button_widget::Status::Hovered => deep(skin.primary(), 0.07),
+                    button_widget::Status::Pressed => deep(skin.primary(), 0.15),
+                    button_widget::Status::Disabled => blend(
                         skin.primary(),
                         skin.card(),
                         0.5,
@@ -84,37 +87,37 @@ pub fn button(kind: Kind, radius: f32, skin: Skin) -> impl Fn(&Theme, button::St
 
             Kind::Regular => (
                 match status {
-                    button::Status::Active => skin.regular(),
-                    button::Status::Hovered => skin.regular_hover(),
-                    button::Status::Pressed => skin.regular_active(),
-                    button::Status::Disabled => skin.regular(),
+                    button_widget::Status::Active => skin.regular(),
+                    button_widget::Status::Hovered => skin.regular_hover(),
+                    button_widget::Status::Pressed => skin.regular_active(),
+                    button_widget::Status::Disabled => skin.regular(),
                 },
                 skin.content(),
             ),
 
             Kind::Plain => match status {
-                button::Status::Active => (Color::TRANSPARENT, skin.content()),
-                button::Status::Hovered => (skin.plain_hover(), skin.primary()),
-                button::Status::Pressed => (skin.plain_active(), skin.primary()),
-                button::Status::Disabled => (Color::TRANSPARENT, skin.t40()),
+                button_widget::Status::Active => (Color::TRANSPARENT, skin.content()),
+                button_widget::Status::Hovered => (skin.plain_hover(), skin.primary()),
+                button_widget::Status::Pressed => (skin.plain_active(), skin.primary()),
+                button_widget::Status::Disabled => (Color::TRANSPARENT, skin.t40()),
             },
 
             Kind::Danger => (
                 match status {
-                    button::Status::Active => skin.caution(),
-                    button::Status::Hovered => deep(skin.caution(), 0.07),
-                    button::Status::Pressed => deep(skin.caution(), 0.15),
-                    button::Status::Disabled => blend(skin.caution(), skin.card(), 0.5),
+                    button_widget::Status::Active => skin.caution(),
+                    button_widget::Status::Hovered => deep(skin.caution(), 0.07),
+                    button_widget::Status::Pressed => deep(skin.caution(), 0.15),
+                    button_widget::Status::Disabled => blend(skin.caution(), skin.card(), 0.5),
                 },
                 Color::WHITE,
             ),
 
             Kind::DangerSoft => match status {
-                button::Status::Hovered => (
+                button_widget::Status::Hovered => (
                     blend(skin.caution(), skin.card(), 0.82),
                     deep(skin.caution(), 0.1),
                 ),
-                button::Status::Pressed => (
+                button_widget::Status::Pressed => (
                     blend(skin.caution(), skin.card(), 0.74),
                     deep(skin.caution(), 0.18),
                 ),
@@ -122,7 +125,7 @@ pub fn button(kind: Kind, radius: f32, skin: Skin) -> impl Fn(&Theme, button::St
             },
         };
 
-        button::Style {
+        button_widget::Style {
             background: Some(Background::Color(background)),
             text_color,
             border: border(radius),
@@ -152,16 +155,16 @@ pub fn card(skin: Skin) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// A card that reacts to the pointer, for rows that are clickable.
-pub fn card_button(active: bool, skin: Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn card_button(active: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
     move |_theme, status| {
         let background = match (active, status) {
-            (_, button::Status::Pressed) => skin.card_active(),
-            (_, button::Status::Hovered) => skin.card_hover(),
+            (_, button_widget::Status::Pressed) => skin.card_active(),
+            (_, button_widget::Status::Hovered) => skin.card_hover(),
             (true, _) => skin.card(),
             (false, _) => skin.card(),
         };
 
-        button::Style {
+        button_widget::Style {
             background: Some(Background::Color(background)),
             text_color: skin.text(),
             border: border(skin.radius(16.0)),
@@ -180,32 +183,23 @@ pub fn rail(skin: Skin) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The selected navigation row: an accent wash, no outline.
-pub fn selected(skin: Skin) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(Background::Color(skin.on_card(0.10))),
-        border: border(skin.radius(12.0)),
-        ..container::Style::default()
-    }
-}
-
 /// A navigation row.
 ///
 /// The chosen row keeps its wash at every status — a selection that dims when
 /// the pointer leaves is the kind of detail that makes a rail feel unfinished.
-pub fn nav(chosen: bool, skin: Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn nav(chosen: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
     move |_theme, status| {
         let background = if chosen {
             Some(Background::Color(skin.on_card(0.10)))
         } else {
             match status {
-                button::Status::Hovered => Some(Background::Color(skin.plain_hover())),
-                button::Status::Pressed => Some(Background::Color(skin.plain_active())),
+                button_widget::Status::Hovered => Some(Background::Color(skin.plain_hover())),
+                button_widget::Status::Pressed => Some(Background::Color(skin.plain_active())),
                 _ => None,
             }
         };
 
-        button::Style {
+        button_widget::Style {
             background,
             text_color: if chosen { skin.primary() } else { skin.t75() },
             border: border(skin.radius(12.0)),
@@ -308,19 +302,19 @@ pub fn segment_track(skin: Skin) -> impl Fn(&Theme) -> container::Style {
 
 // --- segmented options ------------------------------------------------------
 
-pub fn segment(chosen: bool, skin: Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn segment(chosen: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
     move |_theme, status| {
         let background = if chosen {
             Some(Background::Color(skin.card()))
         } else {
             match status {
-                button::Status::Hovered => Some(Background::Color(skin.plain_hover())),
-                button::Status::Pressed => Some(Background::Color(skin.plain_active())),
+                button_widget::Status::Hovered => Some(Background::Color(skin.plain_hover())),
+                button_widget::Status::Pressed => Some(Background::Color(skin.plain_active())),
                 _ => None,
             }
         };
 
-        button::Style {
+        button_widget::Style {
             background,
             text_color: if chosen { skin.title() } else { skin.t60() },
             border: border(skin.radius(8.0)),
@@ -377,6 +371,63 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
 pub fn tinted(skin: Skin) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         background: Some(Background::Color(skin.on_card(0.12))),
+        border: border(skin.radius(12.0)),
+        ..container::Style::default()
+    }
+}
+
+// --- the result screens -----------------------------------------------------
+
+/// The tinted "已完成" card on the home page.
+///
+/// It sits straight on the page, so the wash is mixed over the page colour
+/// rather than over a card, and it is the same 10% the web theme uses for a
+/// filled accent surface.
+pub fn accent_card(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.on_page(0.10))),
+        border: border(skin.radius(16.0)),
+        ..container::Style::default()
+    }
+}
+
+/// The remaining-time box in the running header. The caller gives it a fixed
+/// width so a shrinking estimate never nudges the progress bar.
+pub fn stat(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.on_card(0.06))),
+        border: border(skin.radius(12.0)),
+        ..container::Style::default()
+    }
+}
+
+/// A solid disc with the given radius: the green circle behind the tick.
+pub fn ring(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: border(radius),
+        ..container::Style::default()
+    }
+}
+
+/// The same shape at 16% opacity, for three different jobs: the outward halo of
+/// the done circle, the whole surface of the failure ring, and the round tile
+/// behind a dialog's icon. Only one wash strength is needed for all three, so
+/// the radius is the only thing the caller varies.
+pub fn halo(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(Color { a: 0.16, ..color })),
+        border: border(radius),
+        ..container::Style::default()
+    }
+}
+
+/// The panel that carries the error reasons and the suggested fixes. It is a
+/// tinted neutral rather than an accent wash: a failure screen should not
+/// borrow the colour that means "this is the thing to press".
+pub fn detail(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.regular())),
         border: border(skin.radius(12.0)),
         ..container::Style::default()
     }

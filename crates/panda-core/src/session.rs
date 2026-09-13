@@ -282,7 +282,13 @@ pub enum Message {
     // ISO form
     SetIsoLabel(String),
     SetIsoOutput(String),
-    BrowseIsoOutput,
+    /// Open the folder that holds the image, from the ISO action bar.
+    ///
+    /// Choosing a *new* destination is deliberately not a message: that is a
+    /// native file dialog, it returns a path, and core does not carry values
+    /// that only a user interface can produce. The front end feeds the result
+    /// back through `SetIsoOutput`.
+    OpenOutputFolder,
     SetIsoCert2023(bool),
     SetIsoWriteChecksum(bool),
     SetChecksum(ChecksumAlgorithm),
@@ -305,6 +311,7 @@ pub enum Message {
     SetLogLimit(LogLimitMb),
     OpenOfficialSite,
     OpenIssues,
+    OpenLicense,
 
     // jobs
     /// Ask for a job; this opens its confirmation, it does not start it.
@@ -832,7 +839,7 @@ impl Session {
                 self.prefs.iso_output = path;
                 Vec::new()
             }
-            Message::BrowseIsoOutput => vec![Effect::Reveal(
+            Message::OpenOutputFolder => vec![Effect::Reveal(
                 PathBuf::from(&self.prefs.iso_output)
                     .parent()
                     .map(PathBuf::from)
@@ -910,6 +917,7 @@ impl Session {
             }
             Message::OpenOfficialSite => vec![Effect::OpenUrl(crate::brand::WEBSITE_URL)],
             Message::OpenIssues => vec![Effect::OpenUrl(crate::brand::ISSUES_URL)],
+            Message::OpenLicense => vec![Effect::OpenUrl(crate::brand::LICENSE_URL)],
 
             // --- jobs -----------------------------------------------------
             Message::Begin(job) => self.begin(job),
@@ -1697,6 +1705,32 @@ mod tests {
         let toast = session.toast.expect("a toast is shown");
         assert!(toast.text.starts_with("已导出 PanDaPE_日志_"));
         assert!(!toast.is_error);
+    }
+
+    #[test]
+    fn every_link_action_opens_the_place_it_names() {
+        let mut session = session("links");
+        session.prefs.iso_output = r"D:\输出\PanDaPE_ISO_2026.iso".to_string();
+
+        assert_eq!(
+            session.update(Message::OpenOfficialSite),
+            vec![Effect::OpenUrl(crate::brand::WEBSITE_URL)]
+        );
+        assert_eq!(
+            session.update(Message::OpenIssues),
+            vec![Effect::OpenUrl(crate::brand::ISSUES_URL)]
+        );
+        assert_eq!(
+            session.update(Message::OpenLicense),
+            vec![Effect::OpenUrl(crate::brand::LICENSE_URL)]
+        );
+
+        // The *folder*, not the image: the user is being shown where the file
+        // landed, and an ISO has no shell association to open.
+        assert_eq!(
+            session.update(Message::OpenOutputFolder),
+            vec![Effect::Reveal(PathBuf::from(r"D:\输出"))]
+        );
     }
 
     #[test]

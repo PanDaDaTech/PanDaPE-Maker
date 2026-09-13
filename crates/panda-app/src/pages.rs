@@ -4,21 +4,19 @@
 //! completion copy are all defined next to the logic that produces them, so the
 //! interface never keeps a second copy of the wording.
 
-use iced::widget::{button, container, row, slider, text, text_input, Column, Space};
-use iced::{Alignment, Color, Element, Length, Padding, Theme};
+use iced::widget::{container, row, slider, text, text_input, Column, Space};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 use panda_core::brand;
 use panda_core::device::DriveInfo;
 use panda_core::model::{
-    BootType, CertPlan, ChecksumAlgorithm, FsType, JobKind, PartitionMode, Phase, Section,
+    BootType, CertPlan, ChecksumAlgorithm, FsType, JobKind, PartitionMode, Section,
     SidebarStyle, ThemeMode,
 };
-use panda_core::session::{
-    Dialog, Message as Core, Notice, Options, Screen, Session, UpdateTip,
-};
+use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::tokens::metrics;
 
-use crate::app::{glyph_for, App};
+use crate::app::App;
 use crate::icons::{self, Glyph};
 use crate::style::{self, Kind};
 use crate::theme::Skin;
@@ -548,7 +546,9 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                         Kind::Regular,
                         Length::Fixed(110.0),
                         skin,
-                        Some(msg(Core::BrowseIsoOutput)),
+                        // The picker is a native dialog owned by the front end,
+                        // so it is not wrapped in a core message.
+                        Some(App::BrowseIso),
                     ),
                 ]
                 .spacing(10.0)
@@ -632,7 +632,7 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                 Kind::Regular,
                 Length::Fixed(170.0),
                 skin,
-                Some(msg(Core::OpenExternalConfig)),
+                Some(msg(Core::OpenOutputFolder)),
             ),
             widgets::action(
                 "生成 ISO",
@@ -661,10 +661,18 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         skin,
     );
 
-    let installed = session.state.local_installed;
+    // There is no "installed" flag to read: an installation is present exactly
+    // when its state file is. Asking the disk keeps the page honest after the
+    // user deletes the folder by hand.
+    let installed = panda_core::local::state_file(
+        &panda_core::local::default_install_directory(),
+    )
+    .is_file();
 
     let status = if installed {
-        session.local_install_display()
+        // The same non-breaking-space separator the metadata lines use, so the
+        // dot can never be left stranded if the name is long.
+        format!("已安装\u{a0}· {}", prefs.local_menu_name)
     } else {
         "未安装".to_string()
     };
@@ -685,6 +693,13 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         .align_y(Alignment::Center)
         .into(),
     ];
+
+    if installed {
+        status_rows.push(widgets::meta_line(
+            &[session.local_install_display()],
+            skin,
+        ));
+    }
 
     if let Some(signature) = &session.signature {
         status_rows.push(widgets::meta_line(&[signature.clone()], skin));
@@ -1043,7 +1058,8 @@ fn about<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                   引导组件已集成在程序内部，无需另行准备安装源。")
                 .size(13)
                 .font(skin.ui_font())
-                .color(skin.t75()),
+                .color(skin.t75())
+                .into(),
         ])
         .spacing(16.0)
         .into(),
@@ -1101,11 +1117,15 @@ fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'
             text(state.remaining.clone())
                 .size(15)
                 .font(skin.mono_font())
-                .color(skin.primary()),
+                .color(skin.primary())
+                .into(),
         ])
         .spacing(2.0)
         .align_x(Alignment::End),
     )
+    // A fixed width, from the same metric the design uses: the estimate shrinks
+    // as the job runs, and the box must not shrink with it.
+    .width(Length::Fixed(metrics::STAT_MIN_W))
     .padding(Padding::from([8.0, 14.0]))
     .style(style::stat(skin));
 
@@ -1186,19 +1206,21 @@ fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'
 }
 
 fn done<'a>(state: &'a panda_core::session::Finished, skin: Skin) -> Element<'a, App> {
+    // The disc, then the same colour at 16% in a wrapper eight points larger on
+    // every side, which is the halo the design asks for.
     let halo = container(
         container(icons::icon(Glyph::Check, 40.0, Color::WHITE))
             .width(Length::Fixed(metrics::DONE_RING))
             .height(Length::Fixed(metrics::DONE_RING))
             .center_x(Length::Fixed(metrics::DONE_RING))
             .center_y(Length::Fixed(metrics::DONE_RING))
-            .style(style::ring(skin.success())),
+            .style(style::ring(skin.success(), metrics::DONE_RING / 2.0)),
     )
     .width(Length::Fixed(metrics::DONE_RING + 16.0))
     .height(Length::Fixed(metrics::DONE_RING + 16.0))
     .center_x(Length::Fixed(metrics::DONE_RING + 16.0))
     .center_y(Length::Fixed(metrics::DONE_RING + 16.0))
-    .style(style::halo(skin.success()));
+    .style(style::halo(skin.success(), (metrics::DONE_RING + 16.0) / 2.0));
 
     let mut inside: Vec<Element<'a, App>> = vec![
         halo.into(),
@@ -1443,7 +1465,7 @@ fn dialog_icon<'a>(glyph: Glyph, warning: bool, skin: Skin) -> Element<'a, App> 
         .height(Length::Fixed(metrics::DIALOG_ICON))
         .center_x(Length::Fixed(metrics::DIALOG_ICON))
         .center_y(Length::Fixed(metrics::DIALOG_ICON))
-        .style(style::halo(colour))
+        .style(style::halo(colour, metrics::DIALOG_ICON / 2.0))
         .into()
 }
 
@@ -1696,7 +1718,7 @@ fn action_bar<'a>(buttons: Vec<Element<'a, App>>, skin: Skin) -> Element<'a, App
 
     Column::with_children(vec![
         widgets::divider(skin),
-        row(items).spacing(10.0).align_y(Alignment::Center),
+        row(items).spacing(10.0).align_y(Alignment::Center).into(),
     ])
     .spacing(14.0)
     .width(Length::Fill)

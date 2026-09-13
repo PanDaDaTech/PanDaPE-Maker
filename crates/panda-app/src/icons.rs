@@ -92,15 +92,6 @@ pub fn icon_two_tone<'a, Message: 'a>(
     build(glyph, size, color, accent, 1.9)
 }
 
-/// A lighter stroke, for glyphs that read heavier than their neighbours.
-pub fn icon_light<'a, Message: 'a>(
-    glyph: Glyph,
-    size: f32,
-    color: Color,
-) -> Element<'a, Message> {
-    build(glyph, size, color, color, 1.7)
-}
-
 fn build<'a, Message: 'a>(
     glyph: Glyph,
     size: f32,

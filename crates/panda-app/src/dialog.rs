@@ -5,7 +5,7 @@
 //! since before Windows 7, so there is nothing to feature-detect.
 
 use std::ffi::{c_void, OsString};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 /// NUL-terminated UTF-16, the only string shape Win32 accepts.
