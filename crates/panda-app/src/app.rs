@@ -6,9 +6,12 @@
 
 use std::path::PathBuf;
 
+use iced::time::Instant;
 use iced::widget::{button, container, mouse_area, row, text, Column, Space, Stack};
 use iced::window;
-use iced::{Alignment, Element, Font, Length, Padding, Size, Task, Theme};
+use iced::{
+    Alignment, Element, Font, Length, Padding, Size, Subscription, Task, Theme,
+};
 
 use panda_core::brand;
 use panda_core::model::{FoldText, Section};
@@ -46,16 +49,73 @@ pub enum App {
     BrowseIso,
     /// The destination picker came back.
     IsoOutput(Option<PathBuf>),
+    /// One frame has been presented. The only message the animation needs.
+    Tick(Instant),
+}
+
+// --- the one animated value -------------------------------------------------
+
+/// A quantity easing towards a target.
+///
+/// iced has no transitions: a `Length::Fixed` is simply whatever it is on the
+/// current frame. So the rail's 210⇄92px move is interpolated by hand, against
+/// the frame clock, which is what the design's `transition: width .18s` does in
+/// the browser.
+///
+/// The approach is exponential rather than a fixed curve: each frame closes a
+/// fixed *fraction of the remaining distance* that depends on how long the frame
+/// took, so the motion reads the same at 30 and at 144 Hz, and a dropped frame
+/// does not stretch the animation.
+#[derive(Debug, Clone, Copy)]
+struct Ease {
+    current: f32,
+    target: f32,
+}
+
+/// Seconds for the gap to close by roughly 95%. Three of these is the design's
+/// 0.18s, which is where the 0.055 comes from.
+const EASE_TAU: f32 = 0.055;
+
+/// Below this many pixels the difference is invisible; snapping avoids an
+/// animation that ticks forever asymptotically.
+const EASE_SETTLED: f32 = 0.4;
+
+impl Ease {
+    fn settled(at: f32) -> Self {
+        Self {
+            current: at,
+            target: at,
+        }
+    }
+
+    fn running(&self) -> bool {
+        (self.target - self.current).abs() > EASE_SETTLED
+    }
+
+    fn step(&mut self, elapsed: f32) {
+        if !self.running() {
+            self.current = self.target;
+            return;
+        }
+
+        let fraction = 1.0 - (-elapsed.max(0.0) / EASE_TAU).exp();
+        self.current += (self.target - self.current) * fraction;
+    }
 }
 
 pub struct Boot {
     session: Session,
     id: Option<window::Id>,
+    /// The sidebar width, in flight.
+    rail: Ease,
+    /// The previous frame's timestamp, for the step above.
+    frame: Option<Instant>,
 }
 
 pub fn run() -> iced::Result {
     iced::application(brand::PRODUCT_NAME, Boot::update, Boot::view)
         .theme(Boot::theme)
+        .subscription(Boot::subscription)
         .settings(iced::Settings {
             default_font: Font::with_name(crate::theme::UI_FONT),
             default_text_size: 15.0.into(),
@@ -65,6 +125,11 @@ pub fn run() -> iced::Result {
             size: Size::new(metrics::WINDOW_W, metrics::WINDOW_H),
             min_size: Some(Size::new(metrics::WINDOW_MIN_W, metrics::WINDOW_MIN_H)),
             position: window::Position::Centered,
+            // The window is drawn by this program from its own 52px bar, and
+            // that bar is the only place the product name and the two buttons
+            // appear. Leaving the platform decoration on would put a second,
+            // differently-proportioned title bar directly above it.
+            decorations: false,
             ..window::Settings::default()
         })
         .run_with(Boot::start)
@@ -75,10 +140,19 @@ impl Boot {
     /// rather than `new` because it also returns the first task to run, and
     /// `new` returning a tuple reads like a mistake.
     fn start() -> (Self, Task<App>) {
+        let session = Session::new();
+        let folded = session.prefs.sidebar_folded;
+        let icon_only = folded && session.prefs.fold_text == FoldText::Hide;
+
         (
             Boot {
-                session: Session::new(),
+                session,
                 id: None,
+                // The rail starts settled at whatever the saved preference asks
+                // for, so a restart does not animate a fold that already
+                // happened last session.
+                rail: Ease::settled(rail_width(folded, icon_only)),
+                frame: None,
             },
             window::get_oldest().map(App::Window),
         )
@@ -96,10 +170,47 @@ impl Boot {
         self.skin().iced_theme()
     }
 
+    /// Frames are only requested while something is actually moving, so an idle
+    /// window costs nothing and a still picture is not repainted 60 times a
+    /// second.
+    pub fn subscription(&self) -> Subscription<App> {
+        if self.rail.running() {
+            window::frames().map(App::Tick)
+        } else {
+            Subscription::none()
+        }
+    }
+
     pub fn update(&mut self, message: App) -> Task<App> {
+        let task = self.dispatch(message);
+
+        // A message can change the rail's shape — the fold toggle, the settings
+        // pane, the window's own size — so the target is re-read once, here,
+        // rather than remembered at each of those call sites.
+        self.rail.target = rail_width(
+            self.session.prefs.sidebar_folded,
+            self.icon_only(),
+        );
+
+        if !self.session.prefs.animate {
+            self.rail.current = self.rail.target;
+            self.frame = None;
+        }
+
+        task
+    }
+
+    fn dispatch(&mut self, message: App) -> Task<App> {
         match message {
             App::Window(id) => {
                 self.id = id;
+                Task::none()
+            }
+
+            App::Tick(at) => {
+                let elapsed = self.frame.map_or(1.0 / 60.0, |last| last.elapsed().as_secs_f32());
+                self.frame = Some(at);
+                self.rail.step(elapsed);
                 Task::none()
             }
 
@@ -142,6 +253,12 @@ impl Boot {
                 self.apply(effects)
             }
         }
+    }
+
+    /// Whether the rail drops its labels as well as its width.
+    fn icon_only(&self) -> bool {
+        self.session.prefs.sidebar_folded
+            && self.session.prefs.fold_text == FoldText::Hide
     }
 
     /// Carries out everything the session asked for that is not a state change.
@@ -305,76 +422,79 @@ impl Boot {
 
     /// The 52px title bar. Only minimise and close: the window is decorative
     /// elsewhere, and a maximise button on a fixed-size layout invites trouble.
+    ///
+    /// The brand mark is two-tone and its cut-outs are painted in the tile's own
+    /// colour, so the tile underneath has to be the accent and the panda has to
+    /// be drawn in the accent's foreground.
     fn title_bar(&self, skin: Skin) -> Element<'_, App> {
         let mark = container(icons::brand(
             metrics::LOGO_GLYPH,
+            skin.on_primary(),
             skin.primary(),
-            skin.card(),
         ))
         .width(Length::Fixed(metrics::LOGO_TILE))
         .height(Length::Fixed(metrics::LOGO_TILE))
         .center_x(Length::Fixed(metrics::LOGO_TILE))
         .center_y(Length::Fixed(metrics::LOGO_TILE))
-        .style(style::icon_tile(true, skin));
+        .style(style::brand_tile(skin));
 
         let drag = mouse_area(
             row![
                 mark,
                 text(brand::PRODUCT_NAME)
-                    .size(14)
+                    .size(15)
                     .font(skin.ui_font())
-                    .color(skin.title())
+                    .color(skin.t90())
             ]
             .spacing(10.0)
             .align_y(Alignment::Center)
-            .padding(Padding::from([0.0, 16.0]))
+            .padding(Padding::from([0.0, 12.0]))
             .width(Length::Fill),
         )
         .on_press(App::Drag);
 
         row![
             drag,
-            chrome_button(Glyph::Minimize, App::Session(Core::Minimize), skin),
-            chrome_button(Glyph::Close, App::Session(Core::Close), skin),
+            chrome_button(Glyph::Minimize, App::Session(Core::Minimize), false, skin),
+            chrome_button(Glyph::Close, App::Session(Core::Close), true, skin),
         ]
         .width(Length::Fill)
         .height(Length::Fixed(metrics::TITLEBAR_HEIGHT))
         .align_y(Alignment::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 20.0,
+        })
         .into()
     }
 
     fn workspace(&self, skin: Skin) -> Element<'_, App> {
-        row![
-            self.rail(skin),
-            pages::workspace(&self.session, skin)
-        ]
-        .spacing(metrics::BODY_GAP)
-        .padding(Padding {
-            top: 0.0,
-            right: metrics::BODY_PADDING,
-            bottom: metrics::BODY_PADDING,
-            left: metrics::BODY_PADDING,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        row![self.rail(skin), pages::workspace(&self.session, skin)]
+            .spacing(metrics::BODY_GAP)
+            .padding(Padding {
+                top: 0.0,
+                right: metrics::BODY_PADDING,
+                bottom: metrics::BODY_PADDING,
+                left: metrics::BODY_PADDING,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     // --- sidebar ------------------------------------------------------------
 
     fn rail(&self, skin: Skin) -> Element<'_, App> {
         let folded = self.session.prefs.sidebar_folded;
-        let icon_only = folded && self.session.prefs.fold_text == FoldText::Hide;
+        let icon_only = self.icon_only();
 
-        let width = if !folded {
-            metrics::SIDEBAR_WIDTH
-        } else if icon_only {
-            metrics::SIDEBAR_FOLDED_ICON_ONLY
-        } else {
-            metrics::SIDEBAR_FOLDED
-        };
+        // The animated value, not the target: this is the whole point of the
+        // frame subscription.
+        let width = self.rail.current;
 
-        let mut items: Vec<Element<'_, App>> = vec![self.fold_toggle(skin, folded, icon_only)];
+        let mut items: Vec<Element<'_, App>> = vec![self.rail_head(skin, folded, icon_only)];
 
         for section in Section::PRODUCTION {
             items.push(self.nav_item(section, skin, folded, icon_only));
@@ -387,17 +507,21 @@ impl Boot {
             items.push(self.update_tab(tip, skin, folded, icon_only));
         }
 
+        // The hairline that separates the pinned group, and the page name that
+        // takes over when the labels are hidden.
+        items.push(widgets_divider(skin));
+
         if icon_only {
             items.push(
                 container(
                     text(self.session.section.label())
-                        .size(12)
+                        .size(11)
                         .font(skin.ui_font())
-                        .color(skin.primary()),
+                        .color(skin.t50()),
                 )
                 .width(Length::Fill)
                 .center_x(Length::Fill)
-                .padding(Padding::from([6.0, 0.0]))
+                .padding(Padding::from([10.0, 0.0]))
                 .into(),
             );
         }
@@ -406,60 +530,58 @@ impl Boot {
             items.push(self.nav_item(section, skin, folded, icon_only));
         }
 
-        container(Column::with_children(items).spacing(4.0))
+        container(Column::with_children(items).spacing(2.0))
             .width(Length::Fixed(width))
             .height(Length::Fill)
-            .padding(Padding::from([10.0, 8.0]))
+            .padding(Padding {
+                top: 14.0,
+                right: if folded { 10.0 } else { 12.0 },
+                bottom: 14.0,
+                left: if folded { 10.0 } else { 12.0 },
+            })
             .style(style::rail(skin))
             .into()
     }
 
-    /// The fold switch at the top of the rail. It always shows where the rail
-    /// is going, not where it is.
-    fn fold_toggle(&self, skin: Skin, folded: bool, icon_only: bool) -> Element<'_, App> {
-        let glyph = if folded { Glyph::Forward } else { Glyph::Back };
-
-        if icon_only {
-            return button(icons::icon(glyph, 15.0, skin.t60()))
-                .width(Length::Fill)
-                .height(Length::Fixed(30.0))
-                .padding(Padding::from([0.0, 0.0]))
-                .style(style::button(Kind::Plain, skin.radius(8.0), skin))
-                .on_press(App::Session(Core::ToggleSidebarFold))
-                .into();
-        }
-
-        let label = if folded { "展开侧栏" } else { "收起侧栏" };
-
-        // The two branches build different widget trees, so the binding has to
-        // name the erased type the button actually takes.
-        let content: Element<'_, App> = if folded {
-            Column::with_children(vec![
-                icons::icon(glyph, 15.0, skin.t60()),
-                text(label)
-                    .size(11)
-                    .font(skin.ui_font())
-                    .color(skin.t60())
-                    .into(),
-            ])
-            .spacing(3.0)
-            .align_x(Alignment::Center)
-            .into()
+    /// The head of the rail: the group label and the fold switch. When folded
+    /// the label goes and the switch centres, because there is no room for both.
+    fn rail_head(&self, skin: Skin, folded: bool, icon_only: bool) -> Element<'_, App> {
+        // The switch always shows where the rail is going, not where it is.
+        let glyph = if folded {
+            Glyph::FoldForward
         } else {
-            row![
-                icons::icon(glyph, 15.0, skin.t60()),
-                text(label).size(12).font(skin.ui_font()).color(skin.t60())
-            ]
-            .spacing(8.0)
-            .align_y(Alignment::Center)
-            .into()
+            Glyph::FoldBack
         };
 
-        button(content)
+        let switch = button(icons::icon(glyph, 14.0, skin.t50()))
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(Padding::from([0.0, 0.0]))
+            .style(style::button(Kind::Plain, skin.radius(7.0), skin))
+            .on_press(App::Session(Core::ToggleSidebarFold));
+
+        let label = text(Section::PRODUCTION_LABEL)
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t40());
+
+        let content: Element<'_, App> = if folded || icon_only {
+            container(switch).width(Length::Fill).center_x(Length::Fill).into()
+        } else {
+            row![label, Space::new(Length::Fill, Length::Fill), switch]
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .into()
+        };
+
+        container(content)
             .width(Length::Fill)
-            .padding(Padding::from([6.0, 8.0]))
-            .style(style::button(Kind::Plain, skin.radius(8.0), skin))
-            .on_press(App::Session(Core::ToggleSidebarFold))
+            .padding(Padding {
+                top: 0.0,
+                right: 2.0,
+                bottom: 0.0,
+                left: if folded || icon_only { 0.0 } else { 10.0 },
+            })
             .into()
     }
 
@@ -472,84 +594,79 @@ impl Boot {
     ) -> Element<'_, App> {
         let chosen = self.session.section == section;
         let glyph = glyph_for(section);
-        let colour = if chosen { skin.primary() } else { skin.t75() };
 
-        if icon_only {
-            let tile = icon_tile(
-                glyph,
-                metrics::NAV_ICON_TILE_FOLDED,
-                metrics::NAV_GLYPH_FOLDED,
-                colour,
-                chosen,
-                skin,
-            );
+        let tile_size = if folded {
+            metrics::NAV_ICON_TILE_FOLDED
+        } else {
+            metrics::NAV_ICON_TILE
+        };
+        let glyph_size = if folded { 22.0 } else { 18.0 };
 
-            return button(tile)
+        // A chosen row fills its tile with the accent and turns the glyph to the
+        // accent's foreground — the same treatment the design gives a selected
+        // navigation tile, and the reason the glyphs are drawn to a single
+        // colour rather than carrying their own.
+        let (tile_ink, label_colour) = if chosen {
+            (skin.on_primary(), skin.primary())
+        } else {
+            (skin.content(), skin.t75())
+        };
+
+        let tile = container(icons::icon(glyph, glyph_size, tile_ink))
+            .width(Length::Fixed(tile_size))
+            .height(Length::Fixed(tile_size))
+            .center_x(Length::Fixed(tile_size))
+            .center_y(Length::Fixed(tile_size))
+            .style(style::nav_tile(chosen, skin));
+
+        let content: Element<'_, App> = if icon_only {
+            button(tile)
                 .width(Length::Fill)
-                .padding(Padding::from([8.0, 4.0]))
+                .padding(Padding::from([0.0, 0.0]))
                 .style(style::nav(chosen, skin))
                 .on_press(App::Session(Core::Navigate(section)))
-                .into();
-        }
-
-        if folded {
+                .into()
+        } else if folded {
             // Icon on top, name underneath, the pair centred — the rail reads as
             // a column of labelled tiles rather than a strip of anonymous ones.
-            let tile = icon_tile(
-                glyph,
-                metrics::NAV_ICON_TILE_FOLDED,
-                metrics::NAV_GLYPH_FOLDED,
-                colour,
-                chosen,
-                skin,
-            );
-
-            let content: Element<'_, App> = Column::with_children(vec![
-                tile,
+            let body = Column::with_children(vec![
+                tile.into(),
                 text(section.label())
                     .size(12)
                     .font(skin.ui_font())
-                    .color(colour)
+                    .color(label_colour)
                     .into(),
             ])
             .spacing(5.0)
-            .align_x(Alignment::Center)
-            .into();
+            .align_x(Alignment::Center);
 
-            return button(content)
+            button(body)
                 .width(Length::Fill)
                 .padding(Padding::from([9.0, 4.0]))
                 .style(style::nav(chosen, skin))
                 .on_press(App::Session(Core::Navigate(section)))
-                .into();
-        }
-
-        let tile = icon_tile(
-            glyph,
-            metrics::NAV_ICON_TILE,
-            18.0,
-            colour,
-            chosen,
-            skin,
-        );
-
-        let content = row![
-            tile,
-            text(section.label())
-                .size(14)
-                .font(skin.ui_font())
-                .color(colour)
-        ]
-        .spacing(10.0)
-        .align_y(Alignment::Center);
-
-        button(content)
+                .into()
+        } else {
+            button(
+                row![
+                    tile,
+                    text(section.label())
+                        .size(14)
+                        .font(skin.ui_font())
+                        .color(label_colour)
+                ]
+                .spacing(10.0)
+                .align_y(Alignment::Center),
+            )
             .width(Length::Fill)
             .height(Length::Fixed(metrics::NAV_ROW_HEIGHT))
-            .padding(Padding::from([0.0, 10.0]))
+            .padding(Padding::from([0.0, 8.0]))
             .style(style::nav(chosen, skin))
             .on_press(App::Session(Core::Navigate(section)))
             .into()
+        };
+
+        content
     }
 
     /// The small tab above the pinned group.
@@ -566,52 +683,71 @@ impl Boot {
         let badge = container(Space::new(Length::Fill, Length::Fill))
             .width(Length::Fixed(7.0))
             .height(Length::Fixed(7.0))
-            .style(style::section_bar(skin));
+            .style(style::dot(skin.primary()));
 
-        let body: Element<'_, App> = if icon_only || folded {
-            Column::with_children(vec![
-                icons::icon(Glyph::ArrowUp, 18.0, skin.primary()),
-                text(headline)
-                    .size(11)
-                    .font(skin.ui_font())
-                    .color(skin.primary())
-                    .into(),
-            ])
-            .spacing(4.0)
-            .align_x(Alignment::Center)
-            .into()
-        } else {
-            row![
-                icons::icon(Glyph::ArrowUp, 18.0, skin.primary()),
-                Column::with_children(vec![
-                    text(headline)
-                        .size(13)
-                        .font(skin.ui_font())
-                        .color(skin.primary())
-                        .into(),
-                    text(detail)
-                        .size(11)
-                        .font(skin.ui_font())
-                        .color(skin.t60())
-                        .into(),
-                ])
-                .spacing(1.0)
-                .width(Length::Fill),
-                badge
-            ]
-            .spacing(8.0)
-            .align_y(Alignment::Center)
-            .into()
-        };
+        let icon = || icons::icon(Glyph::Update, 19.0, skin.primary());
 
-        // A button rather than a plain container: the tab is the only way into
-        // the upgrade offer, so it has to be pressable.
-        button(body)
+        let body: Element<'_, App> = if icon_only {
+            button(
+                Column::with_children(vec![icon()])
+                    .align_x(Alignment::Center),
+            )
             .width(Length::Fill)
-            .padding(Padding::from([8.0, 10.0]))
+            .padding(Padding::from([9.0, 0.0]))
             .style(style::tinted(skin))
             .on_press(App::OpenUpdate)
             .into()
+        } else if folded {
+            button(
+                Column::with_children(vec![
+                    icon(),
+                    text(headline)
+                        .size(11)
+                        .font(skin.ui_font())
+                        .color(skin.primary())
+                        .into(),
+                ])
+                .spacing(5.0)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([9.0, 4.0]))
+            .style(style::tinted(skin))
+            .on_press(App::OpenUpdate)
+            .into()
+        } else {
+            // A button rather than a plain container: the tab is the only way
+            // into the upgrade offer, so it has to be pressable.
+            button(
+                row![
+                    icon(),
+                    Column::with_children(vec![
+                        text(headline)
+                            .size(13)
+                            .font(skin.ui_font())
+                            .color(skin.primary())
+                            .into(),
+                        text(detail)
+                            .size(11)
+                            .font(skin.ui_font())
+                            .color(skin.primary_alpha(0.72))
+                            .into(),
+                    ])
+                    .spacing(2.0)
+                    .width(Length::Fill),
+                    badge
+                ]
+                .spacing(9.0)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([8.0, 9.0]))
+            .style(style::tinted(skin))
+            .on_press(App::OpenUpdate)
+            .into()
+        };
+
+        body
     }
 
     // --- the dialog layer ---------------------------------------------------
@@ -633,30 +769,41 @@ impl Boot {
     }
 }
 
-/// The icon tile used by navigation rows and page headers.
-fn icon_tile<'a>(
-    glyph: Glyph,
-    size: f32,
-    glyph_size: f32,
-    colour: iced::Color,
-    filled: bool,
-    skin: Skin,
-) -> Element<'a, App> {
-    container(icons::icon(glyph, glyph_size, colour))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .center_x(Length::Fixed(size))
-        .center_y(Length::Fixed(size))
-        .style(style::icon_tile(filled, skin))
+/// How wide the rail wants to be. The animation moves `Ease::current` towards
+/// this; nothing else decides the width.
+fn rail_width(folded: bool, icon_only: bool) -> f32 {
+    if !folded {
+        metrics::SIDEBAR_WIDTH
+    } else if icon_only {
+        metrics::SIDEBAR_FOLDED_ICON_ONLY
+    } else {
+        metrics::SIDEBAR_FOLDED
+    }
+}
+
+/// The hairline between the production group and the pinned one.
+fn widgets_divider<'a>(skin: Skin) -> Element<'a, App> {
+    container(Space::new(Length::Fill, Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(style::line(skin))
         .into()
 }
 
-fn chrome_button<'a>(glyph: Glyph, message: App, skin: Skin) -> Element<'a, App> {
-    button(icons::icon(glyph, 13.0, skin.t60()))
+/// One of the two window buttons. `close` is the only place in the interface
+/// where hovering turns a control red, because it is the only control that ends
+/// the program.
+fn chrome_button<'a>(
+    glyph: Glyph,
+    message: App,
+    close: bool,
+    skin: Skin,
+) -> Element<'a, App> {
+    button(icons::icon(glyph, 12.0, skin.t60()))
         .width(Length::Fixed(metrics::WINDOW_BUTTON_W))
         .height(Length::Fixed(metrics::WINDOW_BUTTON_H))
         .padding(Padding::from([0.0, 0.0]))
-        .style(style::button(Kind::Plain, skin.radius(8.0), skin))
+        .style(style::chrome(close, skin))
         .on_press(message)
         .into()
 }

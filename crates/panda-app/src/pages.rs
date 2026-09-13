@@ -4,7 +4,7 @@
 //! completion copy are all defined next to the logic that produces them, so the
 //! interface never keeps a second copy of the wording.
 
-use iced::widget::{container, row, slider, text, text_input, Column, Space};
+use iced::widget::{container, row, scrollable, slider, text, text_input, Column, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use panda_core::brand;
@@ -50,26 +50,30 @@ fn page<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     }
 }
 
-/// The common shape of a page: header, blocks, then the action bar at the
-/// bottom of the column.
+/// The common shape of a page: a fixed header, a scrolling body, then the
+/// action bar pinned to the bottom of the column.
+///
+/// Only the body scrolls. The page header has to stay put, and the action bar
+/// has to keep its place at the bottom — if the whole column scrolled, a long
+/// page would carry the bar out of the window with it, which is the first thing
+/// an 832px-tall window would hit.
 fn shell<'a>(
     header: Element<'a, App>,
     blocks: Vec<Element<'a, App>>,
     bar: Element<'a, App>,
 ) -> Element<'a, App> {
-    let mut children = vec![header];
-    children.extend(blocks);
-    children.push(Space::new(Length::Fill, Length::Fill).into());
-    children.push(bar);
+    let body = scrollable(blocks_column(blocks))
+        .width(Length::Fill)
+        .height(Length::Fill);
 
-    Column::with_children(children)
+    Column::with_children(vec![header, body.into(), bar])
         .spacing(14.0)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
-fn blocks<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
+fn blocks_column<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
     Column::with_children(items)
         .spacing(12.0)
         .width(Length::Fill)
@@ -79,167 +83,326 @@ fn blocks<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
 // --- home -------------------------------------------------------------------
 
 fn home<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
-    let header = widgets::page_header(
-        Glyph::Panda,
-        &session.greeting(),
-        None,
-        skin,
-    );
+    let header = widgets::page_header(greeting_glyph(), &session.greeting(), None, skin);
 
     let mut items: Vec<Element<'a, App>> = Vec::new();
 
-    if session.shows_home_banner() {
-        items.push(hero(skin));
-    }
-
+    // The finished-drive card and the first-run invitation share one slot and
+    // never appear together: making a drive is exactly what retires the
+    // invitation.
     if session.shows_completed_card() {
         items.push(completed(session, skin));
     }
 
-    shell(
-        header,
-        vec![blocks(items)],
-        container(Space::new(Length::Fill, Length::Fill))
-            .height(Length::Fixed(1.0))
-            .into(),
-    )
+    if session.shows_home_banner() {
+        items.push(banner(skin));
+    }
+
+    items.push(current_device(session, skin));
+    items.push(quick_start(skin));
+
+    if let Some(recent) = recent(session, skin) {
+        items.push(recent);
+    }
+
+    shell(header, vec![blocks_column(items)], no_bar())
+}
+
+/// The greeting icon, keyed off the same hours the greeting itself is built
+/// from, so the words and the picture can never disagree.
+fn greeting_glyph() -> Glyph {
+    match panda_core::os::hour_now() {
+        5..=10 => Glyph::Sunrise,
+        11..=17 => Glyph::Sun,
+        18..=22 => Glyph::Sunset,
+        _ => Glyph::Moon,
+    }
+}
+
+/// The home page has no action bar, but `shell` still needs a last child.
+fn no_bar<'a>() -> Element<'a, App> {
+    Space::new(Length::Fill, Length::Fixed(0.0)).into()
+}
+
+/// The name a stored drive letter refers to.
+///
+/// The state only remembers `E:`, but the design writes the card as
+/// `已完成 <金士顿 DTX 32G>`, so the live device list is consulted for the
+/// model. When the drive is unplugged there is nothing to look up and the
+/// letter is the honest answer.
+fn target_name(session: &Session) -> String {
+    let stored = &session.state.prepared_target;
+
+    session
+        .devices
+        .iter()
+        .find(|drive| drive.letter_text() == *stored)
+        .map(DriveInfo::display_name)
+        .unwrap_or_else(|| stored.clone())
 }
 
 /// The first-run invitation.
-fn hero<'a>(skin: Skin) -> Element<'a, App> {
-    let body = Column::with_children(vec![
-        row![
-            icons::icon(Glyph::Usb, 20.0, skin.primary()),
-            text("还没有制作过启动盘")
-                .size(18)
-                .font(skin.ui_font())
-                .color(skin.title())
-        ]
-        .spacing(10.0)
-        .align_y(Alignment::Center)
-        .into(),
-        text("把 U 盘制作成 PanDa PE 维护盘，或在本地生成一个可写入光盘的 ISO 映像。")
+fn banner<'a>(skin: Skin) -> Element<'a, App> {
+    let copy = Column::with_children(vec![
+        text("制作专属于你的 PanDa PE 启动盘")
+            .size(20)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text("支持单分区 / 双分区 / 三分区与 Ventoy 模式，EFI 证书可选 2011 或 2023。无需准备安装镜像。")
             .size(13)
             .font(skin.ui_font())
             .color(skin.t60())
+            .width(Length::Fixed(440.0))
             .into(),
-        row![
-            widgets::action(
-                "制作 U 盘",
-                Some(Glyph::Usb),
-                Kind::Primary,
-                Length::Fixed(160.0),
-                skin,
-                Some(msg(Core::Navigate(Section::Usb))),
-            ),
-            widgets::action(
-                "生成 ISO",
-                Some(Glyph::Disc),
-                Kind::Regular,
-                Length::Fixed(160.0),
-                skin,
-                Some(msg(Core::Navigate(Section::Iso))),
-            ),
-        ]
-        .spacing(10.0)
-        .into(),
     ])
-    .spacing(14.0)
+    .spacing(6.0)
     .width(Length::Fill);
 
-    widgets::card(body.into(), skin, 20.0)
+    let acts = row![
+        widgets::action(
+            "ISO 制作",
+            None,
+            Kind::Regular,
+            Length::Shrink,
+            skin,
+            Some(msg(Core::Navigate(Section::Iso))),
+        ),
+        widgets::action(
+            "开始制作",
+            None,
+            Kind::Primary,
+            Length::Shrink,
+            skin,
+            Some(msg(Core::Navigate(Section::Usb))),
+        ),
+    ]
+    .spacing(10.0);
+
+    container(
+        row![
+            copy,
+            Space::new(Length::Fill, Length::Fixed(0.0)),
+            acts
+        ]
+        .spacing(20.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([24.0, 26.0]))
+    .style(style::banner(skin))
+    .into()
+}
+
+/// "当前设备": the drive the tool would use, with the one verb that changes it.
+fn current_device<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+    let mut rows: Vec<Element<'a, App>> = vec![widgets::section("当前设备", skin)];
+
+    match session.selected_device().or_else(|| session.devices.first()) {
+        Some(device) => rows.push(widgets::list_row(
+            Glyph::Usb,
+            device.display_name(),
+            device.meta_text(),
+            vec![
+                widgets::chip("已就绪", style::Chip::Ready, skin),
+                widgets::action(
+                    "刷新",
+                    None,
+                    Kind::Regular,
+                    Length::Shrink,
+                    skin,
+                    Some(msg(Core::RefreshDevices)),
+                ),
+            ],
+            skin,
+            None,
+        )),
+        None => rows.push(widgets::notice(
+            "未检测到可移动设备，请插入 U 盘后刷新列表",
+            skin,
+        )),
+    }
+
+    Column::with_children(rows)
+        .spacing(10.0)
+        .width(Length::Fill)
+        .into()
+}
+
+/// "快捷开始": the three destinations, as a row of cards rather than a list.
+fn quick_start<'a>(skin: Skin) -> Element<'a, App> {
+    let cards = row![
+        widgets::quick_card(
+            Glyph::Usb,
+            Section::Usb.label(),
+            "写入可引导 PE 维护盘",
+            skin,
+            Some(msg(Core::Navigate(Section::Usb))),
+        ),
+        widgets::quick_card(
+            Glyph::Disc,
+            Section::Iso.label(),
+            "不写设备，生成可引导镜像",
+            skin,
+            Some(msg(Core::Navigate(Section::Iso))),
+        ),
+        widgets::quick_card(
+            Glyph::Drive,
+            Section::Local.label(),
+            "装到本机硬盘，走系统引导",
+            skin,
+            Some(msg(Core::Navigate(Section::Local))),
+        ),
+    ]
+    .spacing(10.0)
+    .width(Length::Fill);
+
+    Column::with_children(vec![widgets::section("快捷开始", skin), cards.into()])
+        .spacing(10.0)
+        .width(Length::Fill)
+        .into()
+}
+
+/// "最近制作": what the state still remembers. The whole section is dropped
+/// when the tool has nothing to report — an empty heading reads as a bug.
+fn recent<'a>(session: &'a Session, skin: Skin) -> Option<Element<'a, App>> {
+    let state = &session.state;
+    let mut rows: Vec<Element<'a, App>> = Vec::new();
+
+    if state.prepared && !state.prepared_target.is_empty() {
+        let mut detail: Vec<String> = vec![target_name(session)];
+
+        if let Some(fs) = state.prepared_fs {
+            detail.push(fs.label().to_string());
+        }
+
+        if !state.ventoy_installed.is_empty() {
+            detail.push(format!("Ventoy {}", state.ventoy_installed));
+        }
+
+        rows.push(widgets::list_row(
+            Glyph::Usb,
+            target_name(session),
+            detail.join(widgets::META_SEPARATOR),
+            vec![widgets::chip("已制作", style::Chip::Ready, skin)],
+            skin,
+            None,
+        ));
+    }
+
+    if !state.last_iso.is_empty() {
+        let name = state
+            .last_iso
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(&state.last_iso);
+
+        rows.push(widgets::list_row(
+            Glyph::Disc,
+            name.to_string(),
+            state.last_iso.clone(),
+            vec![widgets::chip("已完成", style::Chip::Accent, skin)],
+            skin,
+            None,
+        ));
+    }
+
+    if rows.is_empty() {
+        return None;
+    }
+
+    let mut items: Vec<Element<'a, App>> = vec![widgets::section("最近制作", skin)];
+    items.extend(rows);
+
+    Some(
+        Column::with_children(items)
+            .spacing(10.0)
+            .width(Length::Fill)
+            .into(),
+    )
 }
 
 /// The card that appears once a PE exists on a drive.
 fn completed<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     let state = &session.state;
 
-    let target = if state.prepared_target.is_empty() {
-        "已制作的 U 盘".to_string()
+    let target = target_name(session);
+
+    let headline = if target.is_empty() {
+        "已完成".to_string()
     } else {
-        state.prepared_target.clone()
+        format!("已完成 <{target}>")
     };
 
-    let mode = state
-        .prepared_mode
-        .map(|mode| mode.label().to_string())
-        .unwrap_or_else(|| "单分区".to_string());
+    let mut meta: Vec<String> = vec![format!(
+        "版本: {} {}",
+        brand::PRODUCT_NAME,
+        brand::version_tag()
+    )];
 
-    let mut details: Vec<Element<'a, App>> = vec![
-        text("已完成")
-            .size(18)
+    if let Some(mode) = state.prepared_mode {
+        meta.push(mode.label().to_string());
+    }
+
+    if let Some(cert) = state.prepared_cert {
+        meta.push(cert.badge().to_string());
+    }
+
+    if let Some(fs) = state.prepared_fs {
+        meta.push(fs.label().to_string());
+    }
+
+    let details: Vec<Element<'a, App>> = vec![
+        text(headline)
+            .size(20)
             .font(skin.ui_font())
-            .color(skin.primary())
+            .color(skin.t90())
             .into(),
-        text(target)
-            .size(14)
-            .font(skin.ui_font())
-            .color(skin.title())
-            .into(),
+        widgets::meta_line(&meta, skin),
     ];
 
-    let mut meta: Vec<String> = vec![mode];
+    let actions = row![widgets::action(
+        "自定义外部配置",
+        Some(Glyph::FolderUp),
+        Kind::Regular,
+        Length::Shrink,
+        skin,
+        Some(msg(Core::OpenExternalConfig)),
+    )]
+    .spacing(10.0);
 
-    if !state.prepared_kernel.is_empty() {
-        meta.push(format!("内核 {}", state.prepared_kernel));
-    }
-
-    if !state.ventoy_installed.is_empty() {
-        meta.push(format!("Ventoy {}", state.ventoy_installed));
-    }
-
-    details.push(widgets::meta_line(&meta, skin));
-
-    let actions = row![
-        widgets::action(
-            "免格升级",
-            Some(Glyph::ArrowUp),
-            Kind::Regular,
-            Length::Fixed(140.0),
-            skin,
-            Some(msg(Core::Begin(JobKind::Upgrade))),
-        ),
-        widgets::action(
-            "自定义外部配置",
-            Some(Glyph::Gear),
-            Kind::Plain,
-            Length::Fill,
-            skin,
-            Some(msg(Core::OpenExternalConfig)),
-        ),
-    ]
-    .spacing(10.0)
+    let details = Column::with_children({
+        let mut items = details;
+        items.push(actions.into());
+        items
+    })
+    .spacing(16.0)
     .width(Length::Fill);
 
-    details.push(actions.into());
+    let content: Element<'a, App> = details.into();
 
-    let content = Column::with_children(details).spacing(10.0).width(Length::Fill);
-
-    // A 168px tick bleeding out of the bottom-right corner.
-    let watermark = container(
-        container(icons::icon(Glyph::Check, 96.0, skin.primary_alpha(0.14)))
-            .width(Length::Fixed(168.0))
-            .height(Length::Fixed(168.0))
-            .align_y(Alignment::End)
-            .align_x(Alignment::End),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_y(Alignment::End)
-    .align_x(Alignment::End);
+    // The tick in the corner. The web theme lets it bleed past the card and
+    // clips it; a container here does not clip its children, so the mark is
+    // placed *inside* the corner at full size and stops there. Same picture,
+    // minus the spill.
+    let watermark = container(icons::icon(Glyph::Check, 168.0, skin.primary_alpha(0.34)))
+        .width(Length::Fixed(168.0))
+        .height(Length::Fixed(168.0))
+        .align_x(Alignment::End)
+        .align_y(Alignment::End);
 
     let stacked: Element<'a, App> = iced::widget::Stack::new()
         .push(container(content).width(Length::Fill).height(Length::Fill))
-        .push(watermark)
+        .push(watermark.into())
         .into();
 
-    let surface = container(stacked)
+    container(stacked)
         .width(Length::Fill)
         .height(Length::Fixed(184.0))
-        .padding(20.0)
-        .style(style::accent_card(skin));
-
-    surface.into()
+        .padding(Padding::from([22.0, 26.0]))
+        .style(style::accent_card(skin))
+        .into()
 }
 
 // --- usb --------------------------------------------------------------------
@@ -322,7 +485,9 @@ fn usb<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     shell(
         header,
         vec![
+            widgets::section("目标设备", skin),
             widgets::card(device_picker(session, skin), skin, 16.0),
+            widgets::section("制作参数", skin),
             widgets::card(
                 Column::with_children(rows).spacing(14.0).into(),
                 skin,
@@ -334,22 +499,7 @@ fn usb<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 }
 
 fn device_picker<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
-    let mut rows: Vec<Element<'a, App>> = vec![row![
-        widgets::section("目标设备", skin),
-        Space::new(Length::Fill, Length::Fill),
-        widgets::action(
-            "更换设备",
-            Some(Glyph::Swap),
-            Kind::Plain,
-            Length::Shrink,
-            skin,
-            Some(msg(Core::ChangeDevice)),
-        ),
-    ]
-    .spacing(8.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill)
-    .into()];
+    let mut rows: Vec<Element<'a, App>> = Vec::new();
 
     if session.devices.is_empty() {
         rows.push(
@@ -374,6 +524,10 @@ fn device_picker<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         rows.push(device_row(
             device,
             session.selected == Some(index),
+            // "更换设备" belongs to the row it would change. With nothing
+            // chosen yet it goes on the first row, so the button is always
+            // reachable.
+            session.selected.is_none() && index == 0,
             index,
             skin,
         ));
@@ -385,46 +539,43 @@ fn device_picker<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 fn device_row<'a>(
     device: &DriveInfo,
     chosen: bool,
+    show_change: bool,
     index: usize,
     skin: Skin,
 ) -> Element<'a, App> {
-    let colour = if chosen { skin.primary() } else { skin.t60() };
+    // The row carries its own verdict, and the one verb that changes it. A
+    // button inside a button is fine here: iced hands the press to the inner
+    // widget first and stops, so clicking 更换设备 cannot also re-select the
+    // row it sits in.
+    let mut trailing: Vec<Element<'a, App>> = vec![widgets::chip(
+        if chosen { "已就绪" } else { "可制作" },
+        if chosen {
+            style::Chip::Ready
+        } else {
+            style::Chip::Accent
+        },
+        skin,
+    )];
 
-    let tile = container(icons::icon(Glyph::Usb, 20.0, colour))
-        .width(Length::Fixed(40.0))
-        .height(Length::Fixed(40.0))
-        .center_x(Length::Fixed(40.0))
-        .center_y(Length::Fixed(40.0))
-        .style(style::icon_tile(chosen, skin));
+    if show_change {
+        // No icon on this one: the design keeps the three inline buttons
+        // (更换设备 / 刷新 / 浏览) bare so they stay quiet next to the
+        // navigation rows above them.
+        trailing.push(widgets::action(
+            "更换设备",
+            None,
+            Kind::Regular,
+            Length::Shrink,
+            skin,
+            Some(msg(Core::ChangeDevice)),
+        ));
+    }
 
-    let content = row![
-        tile,
-        Column::with_children(vec![
-            text(device.display_name())
-                .size(14)
-                .font(skin.ui_font())
-                .color(skin.title())
-                .into(),
-            widgets::meta_line(
-                &[
-                    device.letter_text(),
-                    device.capacity_text(),
-                    device.free_text(),
-                ],
-                skin,
-            ),
-        ])
-        .spacing(3.0)
-        .width(Length::Fill),
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center)
-    .into();
-
-    widgets::card_row(
-        content,
-        chosen,
-        Padding::from([10.0, 12.0]),
+    widgets::list_row(
+        Glyph::Usb,
+        device.display_name(),
+        device.meta_text(),
+        trailing,
         skin,
         Some(msg(Core::SelectDevice(index))),
     )
@@ -529,7 +680,6 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
     let output = widgets::card(
         Column::with_children(vec![
-            widgets::section("输出", skin),
             widgets::field(
                 "输出位置",
                 row![
@@ -542,9 +692,9 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                         .width(Length::Fill),
                     widgets::action(
                         "浏览",
-                        Some(Glyph::Folder),
+                        None,
                         Kind::Regular,
-                        Length::Fixed(110.0),
+                        Length::Shrink,
                         skin,
                         // The picker is a native dialog owned by the front end,
                         // so it is not wrapped in a core message.
@@ -571,7 +721,6 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
     let params = widgets::card(
         Column::with_children(vec![
-            widgets::section("制作参数", skin),
             widgets::field(
                 "ISO 卷标",
                 text_input("PanDaPE-ISO", &prefs.iso_label)
@@ -646,7 +795,16 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         skin,
     );
 
-    shell(header, vec![output, params], bar)
+    shell(
+        header,
+        vec![
+            widgets::section("输出", skin),
+            output,
+            widgets::section("制作参数", skin),
+            params,
+        ],
+        bar,
+    )
 }
 
 // --- local mode -------------------------------------------------------------
@@ -669,62 +827,52 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     )
     .is_file();
 
-    let status = if installed {
-        // The same non-breaking-space separator the metadata lines use, so the
-        // dot can never be left stranded if the name is long.
-        format!("已安装\u{a0}· {}", prefs.local_menu_name)
-    } else {
-        "未安装".to_string()
-    };
-
-    let mut status_rows: Vec<Element<'a, App>> = vec![
-        row![
-            icons::icon(Glyph::Info, 15.0, if installed {
-                skin.success()
-            } else {
-                skin.t50()
-            }),
-            text(status)
-                .size(13)
-                .font(skin.ui_font())
-                .color(skin.t75())
-        ]
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .into(),
-    ];
+    // The same non-breaking-space separator the metadata lines use, so the dot
+    // can never be left stranded if the name is long.
+    let mut detail: Vec<String> = vec!["启动方式: UEFI (系统引导)".to_string()];
 
     if installed {
-        status_rows.push(widgets::meta_line(
-            &[session.local_install_display()],
-            skin,
-        ));
+        detail.push(format!("安装位置: {}", session.local_install_display()));
     }
 
     if let Some(signature) = &session.signature {
-        // `from_ref` rather than a one-element slice literal: the string is
-        // already borrowed, so no clone is needed to hand it over.
-        status_rows.push(widgets::meta_line(std::slice::from_ref(signature), skin));
+        detail.push(signature.clone());
     }
 
-    status_rows.push(
-        row![
-            widgets::action(
-                "查询签名状态",
-                Some(Glyph::Shield),
-                Kind::Plain,
-                Length::Shrink,
-                skin,
-                Some(msg(Core::QuerySignature)),
-            )
-        ]
-        .width(Length::Fill)
-        .into(),
+    let mut trailing: Vec<Element<'a, App>> = vec![widgets::chip(
+        if installed { "运行正常" } else { "未安装" },
+        if installed {
+            style::Chip::Ready
+        } else {
+            style::Chip::Accent
+        },
+        skin,
+    )];
+
+    trailing.push(widgets::action(
+        "查询签名状态",
+        None,
+        Kind::Regular,
+        Length::Shrink,
+        skin,
+        Some(msg(Core::QuerySignature)),
+    ));
+
+    let status = widgets::list_row(
+        Glyph::Drive,
+        if installed {
+            format!("已安装\u{a0}· {}", prefs.local_menu_name)
+        } else {
+            "未安装".to_string()
+        },
+        detail.join(widgets::META_SEPARATOR),
+        trailing,
+        skin,
+        None,
     );
 
-    let card = widgets::card(
+    let config = widgets::card(
         Column::with_children(vec![
-            widgets::section("本地模式", skin),
             widgets::field(
                 "菜单名称",
                 text_input("PanDa PE", &prefs.local_menu_name)
@@ -755,11 +903,6 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                 .spacing(12.0)
                 .align_y(Alignment::Center)
                 .into(),
-                skin,
-            ),
-            widgets::field(
-                "当前状态",
-                Column::with_children(status_rows).spacing(10.0).into(),
                 skin,
             ),
         ])
@@ -799,7 +942,16 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         skin,
     );
 
-    shell(header, vec![card], bar)
+    shell(
+        header,
+        vec![
+            widgets::section("PE 安装配置", skin),
+            config,
+            widgets::section("当前状态", skin),
+            status,
+        ],
+        bar,
+    )
 }
 
 // --- settings ---------------------------------------------------------------
@@ -1005,101 +1157,92 @@ fn settings<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
 // --- about ------------------------------------------------------------------
 
-fn about<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+fn about<'a>(_session: &'a Session, skin: Skin) -> Element<'a, App> {
     let header = widgets::page_header(Glyph::Info, Section::About.label(), None, skin);
 
+    // The one place besides the title bar where the mark stands on its own
+    // accent tile. That is also the only background the two-tone panda is drawn
+    // for: its face is the accent's foreground and its cut-outs are the accent.
     let mark = container(icons::brand(
         metrics::ABOUT_GLYPH,
+        skin.on_primary(),
         skin.primary(),
-        skin.card(),
     ))
     .width(Length::Fixed(metrics::ABOUT_TILE))
     .height(Length::Fixed(metrics::ABOUT_TILE))
     .center_x(Length::Fixed(metrics::ABOUT_TILE))
     .center_y(Length::Fixed(metrics::ABOUT_TILE))
-    .style(style::icon_tile(true, skin));
+    .style(style::brand_tile(skin));
 
-    let mut facts: Vec<String> = vec![format!("版本 {}", brand::VERSION)];
-
-    if !session.state.prepared_kernel.is_empty() {
-        facts.push(format!("PE 内核 {}", session.state.prepared_kernel));
-    }
-
-    if !session.state.ventoy_installed.is_empty() {
-        facts.push(format!("Ventoy {}", session.state.ventoy_installed));
-    }
-
-    facts.push(panda_core::os::environment_summary());
-
-    let card = widgets::card(
-        Column::with_children(vec![
-            row![
-                mark,
-                Column::with_children(vec![
-                    text(brand::PRODUCT_NAME)
-                        .size(22)
-                        .font(skin.ui_font())
-                        .color(skin.title())
-                        .into(),
-                    text(brand::PRODUCT_TAGLINE)
-                        .size(13)
-                        .font(skin.ui_font())
-                        .color(skin.t60())
-                        .into(),
-                    widgets::meta_line(&facts, skin),
-                ])
-                .spacing(6.0)
-                .width(Length::Fill),
-            ]
-            .spacing(16.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .into(),
-            widgets::divider(skin),
-            text("PanDa PE 制作工具用于把 U 盘、本地硬盘或 ISO 映像制作成可启动的维护环境。\
-                  引导组件已集成在程序内部，无需另行准备安装源。")
-                .size(13)
-                .font(skin.ui_font())
-                .color(skin.t75())
-                .into(),
-        ])
-        .spacing(16.0)
+    let identity = widgets::card(
+        row![
+            mark,
+            Column::with_children(vec![
+                text(brand::PRODUCT_NAME)
+                    .size(20)
+                    .font(skin.ui_font())
+                    .color(skin.t90())
+                    .into(),
+                widgets::meta_line(
+                    &[brand::PRODUCT_TAGLINE.to_string(), brand::version_tag()],
+                    skin,
+                ),
+            ])
+            .spacing(2.0)
+            .width(Length::Fill),
+        ]
+        .spacing(18.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
         .into(),
         skin,
         20.0,
     );
 
-    let bar = action_bar(
-        vec![
-            widgets::action(
-                "许可证",
-                Some(Glyph::External),
-                Kind::Regular,
-                Length::Fixed(140.0),
-                skin,
-                Some(msg(Core::OpenLicense)),
-            ),
-            widgets::action(
-                "反馈问题",
-                Some(Glyph::External),
-                Kind::Regular,
-                Length::Fixed(140.0),
-                skin,
-                Some(msg(Core::OpenIssues)),
-            ),
-            widgets::action(
-                "访问官网",
-                Some(Glyph::External),
-                Kind::Primary,
-                Length::Fixed(140.0),
-                skin,
-                Some(msg(Core::OpenOfficialSite)),
-            ),
-        ],
+    let links = widgets::card(
+        Column::with_children(vec![
+            link_row("官网", brand::WEBSITE_URL, Core::OpenOfficialSite, skin),
+            link_row("问题反馈", brand::ISSUES_URL, Core::OpenIssues, skin),
+            link_row("开源许可", "GPL-3.0", Core::OpenLicense, skin),
+        ])
+        .spacing(14.0)
+        .into(),
         skin,
+        16.0,
     );
 
-    shell(header, vec![card], bar)
+    shell(
+        header,
+        vec![identity, widgets::section("相关链接", skin), links],
+        no_bar(),
+    )
+}
+
+/// One line of the "相关链接" card: what it is, where it goes, and the button.
+fn link_row<'a>(label: &str, value: &str, message: Core, skin: Skin) -> Element<'a, App> {
+    widgets::field(
+        label,
+        row![
+            text(value.to_string())
+                .size(13)
+                .font(skin.ui_font())
+                .color(skin.primary()),
+            Space::new(Length::Fill, Length::Fixed(0.0)),
+            widgets::action(
+                "打开",
+                None,
+                Kind::Regular,
+                Length::Shrink,
+                skin,
+                Some(msg(message)),
+            ),
+        ]
+        .spacing(10.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into(),
+        skin,
+    )
 }
 
 // --- running / done / failed ------------------------------------------------
@@ -1173,8 +1316,7 @@ fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'
         }
     }
 
-    let bar = Column::with_children(vec![
-        widgets::divider(skin),
+    let bar = container(
         row![
             icons::icon(Glyph::Warn, 15.0, skin.caution()),
             text("制作过程中请不要拔出设备或关闭电源")
@@ -1193,11 +1335,11 @@ fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'
         ]
         .spacing(8.0)
         .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .into(),
-    ])
-    .spacing(14.0)
-    .width(Length::Fill);
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([10.0, 12.0]))
+    .style(style::actbar(skin));
 
     shell(
         header,
@@ -1716,16 +1858,19 @@ fn row_right<'a>(label: &str, control: Element<'a, App>, skin: Skin) -> Element<
     .into()
 }
 
-/// The form action bar: a rule, then the buttons pushed to the right.
+/// The form action bar: a floating card, pushed to the right and only as wide
+/// as the buttons it holds.
+///
+/// Right-aligned rather than full width because the design lists the buttons
+/// from least to most consequential and lets the primary one land in the corner
+/// the eye already goes to.
 fn action_bar<'a>(buttons: Vec<Element<'a, App>>, skin: Skin) -> Element<'a, App> {
-    let mut items: Vec<Element<'a, App>> = vec![Space::new(Length::Fill, Length::Fill).into()];
-    items.extend(buttons);
+    let bar = container(row(buttons).spacing(10.0).align_y(Alignment::Center))
+        .padding(Padding::from([10.0, 12.0]))
+        .style(style::actbar(skin));
 
-    Column::with_children(vec![
-        widgets::divider(skin),
-        row(items).spacing(10.0).align_y(Alignment::Center).into(),
-    ])
-    .spacing(14.0)
-    .width(Length::Fill)
-    .into()
+    container(bar)
+        .width(Length::Fill)
+        .align_x(Alignment::End)
+        .into()
 }

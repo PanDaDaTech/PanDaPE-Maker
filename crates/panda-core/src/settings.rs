@@ -353,6 +353,10 @@ pub struct AppState {
     pub prepared_target: String,
     /// Which layout was written.
     pub prepared_mode: Option<PartitionMode>,
+    /// Which certificate combination was written.
+    pub prepared_cert: Option<CertPlan>,
+    /// Which file system the data partition was formatted with.
+    pub prepared_fs: Option<FsType>,
     /// Kernel version currently on the device.
     pub prepared_kernel: String,
     /// Version of the bundled kernel.
@@ -374,6 +378,8 @@ impl Default for AppState {
             prepared: false,
             prepared_target: String::new(),
             prepared_mode: None,
+            prepared_cert: None,
+            prepared_fs: None,
             prepared_kernel: String::new(),
             bundled_kernel: crate::brand::VERSION.to_string(),
             ventoy_installed: String::new(),
@@ -420,6 +426,14 @@ impl AppState {
             ),
         );
         object.insert("preparedKernel".into(), Value::String(self.prepared_kernel.clone()));
+        object.insert(
+            "preparedCert".into(),
+            Value::String(self.prepared_cert.map(cert_name).unwrap_or_default().to_string()),
+        );
+        object.insert(
+            "preparedFs".into(),
+            Value::String(self.prepared_fs.map(fs_name).unwrap_or_default().to_string()),
+        );
         object.insert("bundledKernel".into(), Value::String(self.bundled_kernel.clone()));
         object.insert("ventoyInstalled".into(), Value::String(self.ventoy_installed.clone()));
         object.insert("ventoyBundled".into(), Value::String(self.ventoy_bundled.clone()));
@@ -446,6 +460,13 @@ impl AppState {
             _ => None,
         };
         state.prepared_kernel = text("preparedKernel").to_string();
+        state.prepared_cert = match text("preparedCert") {
+            "pca2011" => Some(CertPlan::DefaultPca2011),
+            "ca2023" => Some(CertPlan::NewCa2023),
+            "multi" => Some(CertPlan::MultiCert),
+            _ => None,
+        };
+        state.prepared_fs = parse_fs(text("preparedFs"));
         state.bundled_kernel = {
             let value = text("bundledKernel");
             if value.is_empty() {

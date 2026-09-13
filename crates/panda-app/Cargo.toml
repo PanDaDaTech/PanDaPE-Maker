@@ -24,14 +24,18 @@ panda-core = { path = "../panda-core" }
 # renderer, which pairs with iced's `softbuffer` window backend and works on a
 # machine with no usable GPU at all.
 #
-# `canvas` carries the icon system: every glyph in this interface is drawn as a
-# vector path at run time, so it can follow the accent hue. Inline SVG cannot —
-# the tiny-skia backend only knows how to flatten a whole image to one colour,
-# which `Svg` does not expose.
+# `svg` carries the icon system: every glyph is an SVG document built at paint
+# time, which is what lets it follow the accent hue while still being the same
+# artwork the design was reviewed as. Under `tiny-skia` the rasteriser is
+# `resvg`, which draws the real colours — unlike the `Color` filter on the
+# widget, which flattens a whole image to one tone.
+#
+# `canvas` is deliberately absent. It was the earlier home of the icon system,
+# and under the software renderer it did not draw reliably.
 [dependencies.iced]
 version = "0.13"
 default-features = false
-features = ["tiny-skia", "canvas"]
+features = ["tiny-skia", "svg"]
 
 # iced does not re-export its executor features, and its own defaults stop at
 # `wgpu`/`tiny-skia`/`fira-sans`/`auto-detect-theme`. With none of

@@ -319,11 +319,17 @@ impl Section {
     /// Pinned group at the bottom of the sidebar.
     pub const PINNED: [Section; 2] = [Section::Settings, Section::About];
 
+    /// The heading over the production group. Only drawn when the rail is wide
+    /// enough to show labels.
+    pub const PRODUCTION_LABEL: &'static str = "制作";
+
+    /// A space goes between a Chinese glyph and a Latin one, which is why these
+    /// read "U 盘制作" rather than "U盘制作".
     pub fn label(self) -> &'static str {
         match self {
             Section::Home => "主页",
-            Section::Usb => "U盘制作",
-            Section::Iso => "ISO制作",
+            Section::Usb => "U 盘制作",
+            Section::Iso => "ISO 制作",
             Section::Local => "本地模式",
             Section::Settings => "设置",
             Section::About => "关于",
@@ -338,9 +344,9 @@ impl Section {
     pub fn subtitle(self) -> &'static str {
         match self {
             Section::Home => "",
-            Section::Usb => "把 U 盘制作成可启动的维护盘",
-            Section::Iso => "生成可写入光盘或虚拟机的镜像",
-            Section::Local => "在本机硬盘上注册一个启动项",
+            Section::Usb => "选择目标设备与制作参数即可",
+            Section::Iso => "不写物理设备，直接生成可引导 ISO",
+            Section::Local => "把 PE 装到本机硬盘，走系统引导方式，不涉及 EFI 证书",
             Section::Settings => "",
             Section::About => "",
         }

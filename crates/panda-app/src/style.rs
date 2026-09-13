@@ -145,22 +145,61 @@ pub fn card(skin: Skin) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A card that reacts to the pointer, for rows that are clickable.
-pub fn card_button(active: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
+/// A list row: a card with the one outlined border the design uses for entries
+/// that are things rather than sections.
+pub fn list_row(skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
     move |_theme, status| {
-        let background = match (active, status) {
-            (_, button_widget::Status::Pressed) => skin.card_active(),
-            (_, button_widget::Status::Hovered) => skin.card_hover(),
-            (true, _) => skin.card(),
-            (false, _) => skin.card(),
+        let background = match status {
+            button_widget::Status::Hovered => skin.card_hover(),
+            button_widget::Status::Pressed => skin.card_active(),
+            _ => skin.card(),
         };
 
         button_widget::Style {
             background: Some(Background::Color(background)),
             text_color: skin.text(),
-            border: border(skin.radius(16.0)),
+            border: Border {
+                color: skin.primary_alpha(0.15),
+                width: 1.0,
+                radius: skin.radius(16.0).into(),
+            },
             shadow: Shadow::default(),
         }
+    }
+}
+
+/// What a status chip is saying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chip {
+    /// The accent wash: a fact, not a verdict — "已完成".
+    Accent,
+    /// The success wash: a check passed.
+    Ready,
+    /// The warning wash: something needs attention.
+    Caution,
+}
+
+/// A status chip. The washes are the ones the design uses on list rows: 12% of
+/// the tone over the page, with the tone itself for the text.
+pub fn chip(tone: Chip, skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(match tone {
+            Chip::Accent => skin.on_page(0.12),
+            Chip::Ready => skin.success_tint(0.14),
+            Chip::Caution => skin.caution_tint(0.12, skin.tokens().page_bg),
+        })),
+        border: border(skin.radius(8.0)),
+        ..container::Style::default()
+    }
+}
+
+/// The banner on the home page, and the "已完成" card: the accent washed over
+/// the card colour rather than the page, so it stands out against both.
+pub fn banner(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.on_card(0.08))),
+        border: border(skin.radius(16.0)),
+        ..container::Style::default()
     }
 }
 
@@ -253,6 +292,89 @@ pub fn icon_tile(filled: bool, skin: Skin) -> impl Fn(&Theme) -> container::Styl
             None
         },
         border: border(skin.radius(10.0)),
+        ..container::Style::default()
+    }
+}
+
+/// The tile behind the brand mark in the title bar.
+///
+/// It has to be the accent rather than a neutral, because the panda is drawn
+/// two-tone: its face is cut *out* of the accent, so it only reads against the
+/// accent itself.
+pub fn brand_tile(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.primary())),
+        border: border(skin.radius(8.0)),
+        ..container::Style::default()
+    }
+}
+
+/// The square a navigation glyph sits in.
+///
+/// A chosen row fills it with the accent; an unchosen one uses the neutral
+/// `btn-regular` wash every secondary tile in the theme shares. The radius is
+/// the design's 10px — the folded rail is wider but does not change the corner.
+pub fn nav_tile(chosen: bool, skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(if chosen {
+            skin.primary()
+        } else {
+            skin.regular()
+        })),
+        border: border(skin.radius(10.0)),
+        ..container::Style::default()
+    }
+}
+
+/// A window button in the title bar.
+///
+/// `close` is the only control in the whole interface whose hover turns red,
+/// because it is the only one that ends the program. The rest hover like any
+/// other secondary surface.
+pub fn chrome(close: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
+    move |_theme, status| {
+        let (background, text_color) = if close {
+            match status {
+                button_widget::Status::Hovered => (Color::from_rgb8(0xe5, 0x48, 0x4d), Color::WHITE),
+                button_widget::Status::Pressed => (deep(Color::from_rgb8(0xe5, 0x48, 0x4d), 0.12), Color::WHITE),
+                _ => (Color::TRANSPARENT, skin.t60()),
+            }
+        } else {
+            match status {
+                button_widget::Status::Hovered => (skin.plain_hover(), skin.primary()),
+                button_widget::Status::Pressed => (skin.plain_active(), skin.primary()),
+                _ => (Color::TRANSPARENT, skin.t60()),
+            }
+        };
+
+        button_widget::Style {
+            background: Some(Background::Color(background)),
+            text_color,
+            border: border(skin.radius(8.0)),
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// The action bar at the bottom of a page.
+///
+/// A card with a shadow that reaches *upward*, rather than the hairline rule
+/// earlier revisions used, so it reads as floating above the content that
+/// scrolls underneath it.
+pub fn actbar(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.card())),
+        border: border(skin.radius(16.0)),
+        shadow: Shadow {
+            color: Color {
+                r: 20.0 / 255.0,
+                g: 24.0 / 255.0,
+                b: 35.0 / 255.0,
+                a: 0.09,
+            },
+            offset: iced::Vector::new(0.0, -2.0),
+            blur_radius: 18.0,
+        },
         ..container::Style::default()
     }
 }
@@ -382,12 +504,12 @@ pub fn tinted(skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_wi
 
 /// The tinted "已完成" card on the home page.
 ///
-/// It sits straight on the page, so the wash is mixed over the page colour
-/// rather than over a card, and it is the same 10% the web theme uses for a
-/// filled accent surface.
+/// The design mixes the accent 10% over `card-bg` rather than over the page,
+/// which is what keeps the wash readable when the card sits on a darker page.
+/// It is the same 10% the web theme uses for a filled accent surface.
 pub fn accent_card(skin: Skin) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
-        background: Some(Background::Color(skin.on_page(0.10))),
+        background: Some(Background::Color(skin.on_card(0.10))),
         border: border(skin.radius(16.0)),
         ..container::Style::default()
     }

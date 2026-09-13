@@ -55,11 +55,48 @@ pub fn field<'a, M: 'a>(
             .font(skin.ui_font())
             .color(skin.t90()),
     )
-    .width(Length::Fixed(150.0));
+    .width(Length::Fixed(110.0));
 
     row![label, control]
-        .spacing(12)
-        .align_y(Alignment::Center)
+        .spacing(18)
+        .align_y(Alignment::Start)
+        .width(Length::Fill)
+        .into()
+}
+
+/// A form row with a 30px icon tile in front of the label, for the settings
+/// panes. The tile reuses the sidebar's tile tokens, so a settings row and a
+/// navigation row read as the same family of control.
+pub fn field_with_icon<'a, M: 'a>(
+    glyph: Glyph,
+    label: &str,
+    control: Element<'a, M>,
+    skin: Skin,
+) -> Element<'a, M> {
+    let tile = container(icons::icon(glyph, 17.0, skin.content()))
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .center_x(Length::Fixed(30.0))
+        .center_y(Length::Fixed(30.0))
+        .style(style::icon_tile(true, skin));
+
+    let label = container(
+        text(label.to_owned())
+            .size(14)
+            .font(skin.ui_font())
+            .color(skin.t90()),
+    )
+    .width(Length::Fixed(110.0))
+    .padding(Padding {
+        top: 6.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    row![tile, label, control]
+        .spacing(14)
+        .align_y(Alignment::Start)
         .width(Length::Fill)
         .into()
 }
@@ -78,23 +115,27 @@ pub fn hint<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> {
 }
 
 /// The page header: the navigation icon enlarged, then the title.
+///
+/// The tile keeps the *unselected* navigation treatment — `btn-regular-bg`
+/// behind `btn-content` — rather than the accent. The page header is not a
+/// control and must not compete with the one primary button on the screen.
 pub fn page_header<'a, M: 'a>(
     glyph: Glyph,
     title: &str,
     subtitle: Option<&str>,
     skin: Skin,
 ) -> Element<'a, M> {
-    let tile = container(icons::icon(glyph, 22.0, skin.primary()))
+    let tile = container(icons::icon(glyph, 20.0, skin.content()))
         .width(Length::Fixed(38.0))
         .height(Length::Fixed(38.0))
         .center_x(Length::Fixed(38.0))
         .center_y(Length::Fixed(38.0))
-        .style(style::icon_tile(false, skin));
+        .style(style::icon_tile(true, skin));
 
     let mut titles: Vec<Element<'a, M>> = vec![text(title.to_owned())
         .size(26)
         .font(skin.ui_font())
-        .color(skin.title())
+        .color(skin.t90())
         .into()];
 
     if let Some(subtitle) = subtitle {
@@ -107,7 +148,7 @@ pub fn page_header<'a, M: 'a>(
         );
     }
 
-    row![tile, iced::widget::Column::with_children(titles).spacing(1.0)]
+    row![tile, iced::widget::Column::with_children(titles).spacing(2.0)]
         .spacing(12)
         .align_y(Alignment::Center)
         .into()
@@ -281,19 +322,26 @@ pub fn divider<'a, M: 'a>(skin: Skin) -> Element<'a, M> {
         .into()
 }
 
-/// The metadata line: small grey text joined by `·`.
+/// The separator between two facts on one line: a non-breaking space, the
+/// middle dot, then an ordinary space.
 ///
-/// The separator is spelled `\u{a0}· ` — a non-breaking space glues the dot to
-/// the item before it, so a wrap can never leave a dot stranded at the start of
-/// a line. A full-width space was tried and rejected: it is a whole em wide on
-/// each side, which makes the dot float in the middle of a gap.
+/// The NBSP glues the dot to the value in front of it, so a wrapped line can
+/// never begin with a lonely `·`. A full-width space was tried and rejected: at
+/// a whole em on each side the dot floats in the middle of a gap, which reads
+/// as a break in the line rather than a separator.
+pub const META_SEPARATOR: &str = "\u{a0}· ";
+
+/// A run of small facts, separated by [`META_SEPARATOR`].
+///
+/// The separator is a widget rather than characters in a string so it can carry
+/// its own, dimmer colour.
 pub fn meta_line<'a, M: 'a>(parts: &[String], skin: Skin) -> Element<'a, M> {
     let mut items: Vec<Element<'a, M>> = Vec::new();
 
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
             items.push(
-                text("\u{a0}· ")
+                text(META_SEPARATOR)
                     .size(12)
                     .font(skin.ui_font())
                     .color(skin.meta())
@@ -341,18 +389,100 @@ pub fn progress<'a, M: 'a>(percent: f32, skin: Skin) -> Element<'a, M> {
     track.into()
 }
 
-/// A clickable card row, for list entries and the completed-PE card.
-pub fn card_row<'a, M: Clone + 'a>(
-    content: Element<'a, M>,
-    active: bool,
-    padding: Padding,
+/// A 40px tile, the size the design gives a list row's leading icon.
+pub fn row_tile<'a, M: 'a>(glyph: Glyph, skin: Skin) -> Element<'a, M> {
+    container(icons::icon(glyph, 20.0, skin.content()))
+        .width(Length::Fixed(40.0))
+        .height(Length::Fixed(40.0))
+        .center_x(Length::Fixed(40.0))
+        .center_y(Length::Fixed(40.0))
+        .style(style::icon_tile(true, skin))
+        .into()
+}
+
+/// A list row: a tile, a two-line body, then whatever the caller puts on the
+/// right. Used by the device list, the quick-start cards and the history.
+pub fn list_row<'a, M: Clone + 'a>(
+    glyph: Glyph,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    trailing: Vec<Element<'a, M>>,
     skin: Skin,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    button(content)
+    let body = iced::widget::Column::with_children(vec![
+        text(title.into())
+            .size(14)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(detail.into())
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .into(),
+    ])
+    .spacing(2.0)
+    .width(Length::Fill);
+
+    let mut parts: Vec<Element<'a, M>> = vec![row_tile(glyph, skin), body.into()];
+    parts.extend(trailing);
+
+    button(Row::with_children(parts).spacing(14.0).align_y(Alignment::Center))
         .width(Length::Fill)
-        .padding(padding)
-        .style(style::card_button(active, skin))
+        .padding(Padding::from([14.0, 16.0]))
+        .style(style::list_row(skin))
         .on_press_maybe(on_press)
         .into()
+}
+
+/// The "快捷开始" card: the tile on top of the label rather than beside it, so
+/// three of them read as a row of destinations instead of a list of rows.
+pub fn quick_card<'a, M: Clone + 'a>(
+    glyph: Glyph,
+    title: &str,
+    detail: &str,
+    skin: Skin,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let body = iced::widget::Column::with_children(vec![
+        row_tile(glyph, skin),
+        text(title.to_owned())
+            .size(15)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(detail.to_owned())
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .width(Length::Fill)
+            .into(),
+    ])
+    .spacing(8.0)
+    .width(Length::Fill);
+
+    button(body)
+        .width(Length::Fill)
+        .padding(Padding::from([18.0, 18.0]))
+        .style(style::list_row(skin))
+        .on_press_maybe(on_press)
+        .into()
+}
+
+/// A status chip: "已就绪", "校验通过", "已完成".
+pub fn chip<'a, M: 'a>(label: impl Into<String>, tone: style::Chip, skin: Skin) -> Element<'a, M> {
+    container(
+        text(label.into())
+            .size(12)
+            .font(skin.ui_font())
+            .color(match tone {
+                style::Chip::Accent => skin.primary(),
+                style::Chip::Ready => skin.success(),
+                style::Chip::Caution => skin.caution(),
+            }),
+    )
+    .padding(Padding::from([4.0, 10.0]))
+    .style(style::chip(tone, skin))
+    .into()
 }

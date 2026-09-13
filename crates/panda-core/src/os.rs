@@ -337,6 +337,15 @@ pub fn greeting_now() -> String {
     format!("{}，{}~", greeting_for_hour(hour), user_display_name())
 }
 
+/// The hour of the local day, 0..=23.
+///
+/// The front end needs it to pick the greeting icon. It asks for the hour
+/// rather than the greeting so the five buckets stay defined in exactly one
+/// place; the icon table is keyed off the same hours this match uses.
+pub fn hour_now() -> u32 {
+    local_time().hour as u32
+}
+
 /// Opens a URL in the user's default browser.
 pub fn open_url(url: &str) -> bool {
     const SW_SHOWNORMAL: i32 = 1;

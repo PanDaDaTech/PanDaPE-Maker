@@ -1095,19 +1095,22 @@ impl Session {
         self.state.last_job_ok = true;
 
         let (title, description, badges) = match job {
-            JobKind::BuildIso => (
-                "生成完成".to_string(),
-                format!("镜像已生成到 {}", self.prefs.iso_output),
-                {
-                    let mut badges = vec![self.prefs.iso_label.clone()];
-                    badges.push(if self.prefs.iso_cert_2023 {
-                        "2011 + 2023".to_string()
-                    } else {
-                        "单证书（2011）".to_string()
-                    });
-                    badges
-                },
-            ),
+            JobKind::BuildIso => {
+                self.state.last_iso = self.prefs.iso_output.clone();
+                (
+                    "生成完成".to_string(),
+                    format!("镜像已生成到 {}", self.prefs.iso_output),
+                    {
+                        let mut badges = vec![self.prefs.iso_label.clone()];
+                        badges.push(if self.prefs.iso_cert_2023 {
+                            "2011 + 2023".to_string()
+                        } else {
+                            "单证书（2011）".to_string()
+                        });
+                        badges
+                    },
+                )
+            }
             JobKind::LocalInstall => (
                 "安装完成".to_string(),
                 format!(
@@ -1148,6 +1151,8 @@ impl Session {
                     .map(|drive| drive.letter_text())
                     .unwrap_or_default();
                 self.state.prepared_mode = Some(self.prefs.partition_mode);
+                self.state.prepared_cert = Some(self.prefs.cert_plan);
+                self.state.prepared_fs = Some(self.prefs.effective_fs());
                 self.state.prepared_kernel = badge.clone();
                 (
                     "制作完成".to_string(),

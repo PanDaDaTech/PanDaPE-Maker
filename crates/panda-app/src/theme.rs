@@ -199,6 +199,10 @@ impl Skin {
         rgb(backdrop.mix(self.tokens.caution, ratio))
     }
 
+    pub fn success_tint(&self, ratio: f32) -> Color {
+        rgb(self.tokens.page_bg.mix(self.tokens.success, ratio))
+    }
+
     /// The translucent accent, for outlines that really should blend.
     pub fn primary_alpha(&self, ratio: f32) -> Color {
         rgba(self.tokens.primary_alpha(ratio))
