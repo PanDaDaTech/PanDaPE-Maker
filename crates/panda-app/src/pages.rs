@@ -392,9 +392,12 @@ fn completed<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         .align_x(Alignment::End)
         .align_y(Alignment::End);
 
+    // `watermark` goes in as the container it is: `Stack::push` takes
+    // `impl Into<Element>`, and an extra `.into()` here leaves the compiler
+    // with two candidate conversions and no way to pick (E0283).
     let stacked: Element<'a, App> = iced::widget::Stack::new()
         .push(container(content).width(Length::Fill).height(Length::Fill))
-        .push(watermark.into())
+        .push(watermark)
         .into();
 
     container(stacked)
@@ -417,8 +420,9 @@ fn usb<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         skin,
     );
 
+    // Only the fields live in here: "制作参数" is a section heading of the
+    // page, not a line inside the card, and the shell puts it in place.
     let mut rows: Vec<Element<'a, App>> = vec![
-        widgets::section("制作参数", skin),
         cert_row(prefs.cert_plan, skin),
         mode_row(prefs.partition_mode, skin),
     ];
@@ -861,7 +865,7 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     let status = widgets::list_row(
         Glyph::Drive,
         if installed {
-            format!("已安装\u{a0}· {}", prefs.local_menu_name)
+            format!("已安装{}{}", widgets::META_SEPARATOR, prefs.local_menu_name)
         } else {
             "未安装".to_string()
         },
@@ -912,15 +916,24 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         16.0,
     );
 
+    // The four operations the design lists, in its order: least to most
+    // consequential, so the primary one lands in the corner the eye already
+    // goes to. Only 卸载 takes the danger colour — a restart is disruptive but
+    // destroys nothing.
+    //
+    // Three of them act on an installation that has to exist first, so they are
+    // handed no message until it does. An iced button without `on_press` draws
+    // itself disabled, which is the honest picture on a machine that has
+    // nothing registered yet.
     let bar = action_bar(
         vec![
             widgets::action(
-                "打开外置配置",
-                Some(Glyph::External),
+                "重启进入 PE",
+                Some(Glyph::Retry),
                 Kind::Regular,
-                Length::Fixed(170.0),
+                Length::Fixed(160.0),
                 skin,
-                Some(msg(Core::OpenExternalConfig)),
+                installed.then(|| msg(Core::Begin(JobKind::LocalReboot))),
             ),
             widgets::action(
                 "卸载",
@@ -928,7 +941,15 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                 Kind::DangerSoft,
                 Length::Fixed(130.0),
                 skin,
-                Some(msg(Core::Begin(JobKind::LocalUninstall))),
+                installed.then(|| msg(Core::Begin(JobKind::LocalUninstall))),
+            ),
+            widgets::action(
+                "升级",
+                Some(Glyph::ArrowUp),
+                Kind::Regular,
+                Length::Fixed(130.0),
+                skin,
+                installed.then(|| msg(Core::Begin(JobKind::LocalUpgrade))),
             ),
             widgets::action(
                 "安装",
@@ -1126,32 +1147,13 @@ fn settings<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         16.0,
     );
 
-    let bar = action_bar(
-        vec![
-            widgets::action(
-                "反馈问题",
-                Some(Glyph::External),
-                Kind::Regular,
-                Length::Fixed(150.0),
-                skin,
-                Some(msg(Core::OpenIssues)),
-            ),
-            widgets::action(
-                "访问官网",
-                Some(Glyph::External),
-                Kind::Regular,
-                Length::Fixed(150.0),
-                skin,
-                Some(msg(Core::OpenOfficialSite)),
-            ),
-        ],
-        skin,
-    );
-
+    // No action bar. The design has none on this page, and the two links that
+    // used to sit down here — 反馈问题 and 访问官网 — are not part of it at
+    // all: 关于 owns the 相关链接 list.
     shell(
         header,
         vec![appearance, interface, device, logging],
-        bar,
+        no_bar(),
     )
 }
 
@@ -1250,71 +1252,90 @@ fn link_row<'a>(label: &str, value: &str, message: Core, skin: Skin) -> Element<
 fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'a, App> {
     let job = state.job;
 
-    let header = widgets::page_header(job_glyph(job), job.progress_title(), None, skin);
+    // No icon tile up here: this screen is somewhere the user is put, not
+    // somewhere they navigated to, so the glyph that means "navigation target"
+    // would be misleading. The headline does not name the job either — the card
+    // below does, and two titles would only fight.
+    let header = widgets::bare_header(
+        panda_core::model::MAKING_HEADLINE,
+        panda_core::model::MAKING_NOTE,
+        skin,
+    );
 
+    // The tile and the big number are what make this screen readable at a
+    // glance: the glyph says which job, the number says how far along.
+    let tile = container(icons::icon(
+        job_glyph(job),
+        metrics::JOB_GLYPH,
+        skin.on_primary(),
+    ))
+    .width(Length::Fixed(metrics::JOB_TILE))
+    .height(Length::Fixed(metrics::JOB_TILE))
+    .center_x(Length::Fixed(metrics::JOB_TILE))
+    .center_y(Length::Fixed(metrics::JOB_TILE))
+    .style(style::ring(skin.primary(), skin.radius(14.0)));
+
+    // The device and the chosen parameters, folded onto one line under the job
+    // title. They are what the run is about to overwrite, so they stay in sight
+    // for the whole of it.
+    let facts: Vec<String> = state
+        .params
+        .iter()
+        .map(|(_, value)| value.clone())
+        .collect();
+
+    let percent = text(format!("{}%", (state.percent * 100.0).round() as i32))
+        .size(metrics::JOB_PERCENT)
+        .font(skin.ui_font())
+        .color(skin.primary());
+
+    let top = row![
+        tile,
+        Column::with_children(vec![
+            text(job.progress_title())
+                .size(metrics::JOB_TITLE)
+                .font(skin.ui_font())
+                .color(skin.t90())
+                .into(),
+            widgets::meta_line(&facts, skin),
+        ])
+        .spacing(3.0)
+        .width(Length::Fill),
+        percent,
+    ]
+    .spacing(16.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    // Only the estimate: the design dropped the byte counters, so there is
+    // nothing here for a stalled job to contradict.
     let stat = container(
         Column::with_children(vec![
             text("剩余时间")
-                .size(11)
+                .size(12)
                 .font(skin.ui_font())
                 .color(skin.t50())
                 .into(),
             text(state.remaining.clone())
-                .size(15)
-                .font(skin.mono_font())
-                .color(skin.primary())
+                .size(16)
+                .font(skin.ui_font())
+                .color(skin.t90())
                 .into(),
         ])
-        .spacing(2.0)
-        .align_x(Alignment::End),
+        .spacing(2.0),
     )
     // A fixed width, from the same metric the design uses: the estimate shrinks
     // as the job runs, and the box must not shrink with it.
     .width(Length::Fixed(metrics::STAT_MIN_W))
-    .padding(Padding::from([8.0, 14.0]))
+    .padding(Padding::from([11.0, 16.0]))
     .style(style::stat(skin));
 
-    let mut inside: Vec<Element<'a, App>> = vec![
-        row![
-            text(job.progress_title())
-                .size(15)
-                .font(skin.ui_font())
-                .color(skin.title()),
-            Space::new(Length::Fill, Length::Fill),
-            // Passed bare: the `row!` macro already converts each element, and
-            // an explicit `.into()` there leaves the conversion target open —
-            // a container could become either itself or an element.
-            stat
-        ]
-        .spacing(12.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .into(),
+    let inside = Column::with_children(vec![
+        top.into(),
         widgets::progress(state.percent, skin),
-    ];
-
-    if !state.params.is_empty() {
-        inside.push(widgets::divider(skin));
-
-        for (key, value) in &state.params {
-            inside.push(
-                row![
-                    text(key.clone())
-                        .size(13)
-                        .font(skin.ui_font())
-                        .color(skin.t60())
-                        .width(Length::Fixed(150.0)),
-                    text(value.clone())
-                        .size(13)
-                        .font(skin.ui_font())
-                        .color(skin.t90())
-                ]
-                .spacing(12.0)
-                .align_y(Alignment::Center)
-                .into(),
-            );
-        }
-    }
+        stat.into(),
+    ])
+    .spacing(16.0);
 
     let bar = container(
         row![
@@ -1343,11 +1364,7 @@ fn running<'a>(state: &'a panda_core::session::Running, skin: Skin) -> Element<'
 
     shell(
         header,
-        vec![widgets::card(
-            Column::with_children(inside).spacing(14.0).into(),
-            skin,
-            20.0,
-        )],
+        vec![widgets::card(inside.into(), skin, 24.0)],
         bar.into(),
     )
 }
@@ -1816,13 +1833,21 @@ fn options_panel<'a>(options: &'a Options, skin: Skin) -> Element<'a, App> {
 }
 
 /// The icon and tone a confirmation uses, by what it is about to do.
+///
+/// Only the three that lose data go red. A restart is disruptive, but the red
+/// strip inside the dialog is what carries that — matching the design's rule
+/// that 卸载 is the one action wearing the danger colour.
 fn confirm_glyph(job: JobKind) -> (Glyph, bool) {
     match job {
         JobKind::Create | JobKind::Restore | JobKind::LocalUninstall => (Glyph::Warn, true),
-        JobKind::Upgrade | JobKind::VentoyUpdate | JobKind::Repair => (Glyph::ArrowUp, false),
+        JobKind::Upgrade
+        | JobKind::VentoyUpdate
+        | JobKind::Repair
+        | JobKind::LocalUpgrade => (Glyph::ArrowUp, false),
         JobKind::BuildIso => (Glyph::Install, false),
         JobKind::Simulate => (Glyph::Play, false),
         JobKind::LocalInstall => (Glyph::Power, false),
+        JobKind::LocalReboot => (Glyph::Retry, false),
     }
 }
 
@@ -1836,6 +1861,8 @@ fn job_glyph(job: JobKind) -> Glyph {
         JobKind::Restore => Glyph::Rewind,
         JobKind::BuildIso => Glyph::Disc,
         JobKind::LocalInstall | JobKind::LocalUninstall => Glyph::Drive,
+        JobKind::LocalUpgrade => Glyph::ArrowUp,
+        JobKind::LocalReboot => Glyph::Retry,
         JobKind::Simulate => Glyph::Play,
     }
 }

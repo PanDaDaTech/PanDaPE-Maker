@@ -110,6 +110,12 @@ pub fn bcdedit_executable() -> PathBuf {
     PathBuf::from("bcdedit.exe")
 }
 
+/// `shutdown.exe` — carries out the restart that hands the next boot over to
+/// the local-mode entry. A system tool for the same reason as the two above.
+pub fn shutdown_executable() -> PathBuf {
+    PathBuf::from("shutdown.exe")
+}
+
 /// `Bin\tools\fbinst.exe` — lays down and feeds the UD area.
 pub fn fbinst_executable() -> PathBuf {
     tools_dir().join("fbinst.exe")
@@ -335,9 +341,10 @@ mod tests {
     #[test]
     fn system_tools_are_left_on_the_path() {
         // `diskpart` and `bcdedit` ship with Windows; copying them into the
-        // payload would only risk a mismatched build.
+        // payload would only risk a mismatched build. So does `shutdown`.
         assert_eq!(diskpart_executable(), PathBuf::from("diskpart.exe"));
         assert_eq!(bcdedit_executable(), PathBuf::from("bcdedit.exe"));
+        assert_eq!(shutdown_executable(), PathBuf::from("shutdown.exe"));
     }
 
     #[test]

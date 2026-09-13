@@ -131,7 +131,7 @@ pub struct UninstallPlan {
     pub install_directory: PathBuf,
 }
 
-/// Why local mode cannot be installed.
+/// Why a local-mode operation cannot go ahead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalProblem {
     /// The install directory is not an absolute path on a drive.
@@ -140,15 +140,18 @@ pub enum LocalProblem {
     MissingPayload(String),
     /// The menu caption is unusable.
     BadMenuName(String),
+    /// Upgrade or reboot was asked for on a machine with no registration, so
+    /// there is nothing to refresh and no entry to boot into.
+    NotInstalled(String),
 }
 
 impl LocalProblem {
     pub fn failure(&self) -> Failure {
         let (code, detail) = match self {
             LocalProblem::MissingPayload(detail) => ("PD-1007", detail.clone()),
-            LocalProblem::BadDirectory(detail) | LocalProblem::BadMenuName(detail) => {
-                ("PD-5001", detail.clone())
-            }
+            LocalProblem::BadDirectory(detail)
+            | LocalProblem::BadMenuName(detail)
+            | LocalProblem::NotInstalled(detail) => ("PD-5001", detail.clone()),
         };
         Failure::new(error::require(code)).with_detail(detail)
     }
@@ -186,20 +189,7 @@ pub fn install(
     bcdedit: &Path,
 ) -> Result<InstallPlan, LocalProblem> {
     let drive = install_drive(&request.install_directory)?;
-    if request.menu_name.trim().is_empty() {
-        return Err(LocalProblem::BadMenuName("启动菜单名称不能为空".to_string()));
-    }
-    for (what, path) in [
-        ("内核镜像", &request.source_wim),
-        ("ramdisk 描述文件", &request.source_sdi),
-    ] {
-        if !path.is_file() {
-            return Err(LocalProblem::MissingPayload(format!(
-                "{what}缺失: {}",
-                path.display()
-            )));
-        }
-    }
+    let files = stage(request)?;
 
     let wim_target = request.install_directory.join(file_name(&request.source_wim));
     let sdi_target = request.install_directory.join(file_name(&request.source_sdi));
@@ -294,16 +284,7 @@ pub fn install(
 
     Ok(InstallPlan {
         identifiers,
-        files: vec![
-            StagedFile {
-                source: request.source_wim.clone(),
-                destination: wim_target,
-            },
-            StagedFile {
-                source: request.source_sdi.clone(),
-                destination: sdi_target,
-            },
-        ],
+        files,
         steps,
         state_file: state_file(&request.install_directory),
         install_directory: request.install_directory.clone(),
@@ -339,6 +320,158 @@ pub fn uninstall(
         steps,
         state_file: state_file(&request.install_directory),
         install_directory: request.install_directory.clone(),
+    }
+}
+
+/// Validates the request and works out where the two staged files land.
+///
+/// Install and upgrade copy the same pair to the same place and have to refuse
+/// the same bad inputs, so the check lives here rather than twice over.
+fn stage(request: &LocalModeRequest) -> Result<Vec<StagedFile>, LocalProblem> {
+    if request.menu_name.trim().is_empty() {
+        return Err(LocalProblem::BadMenuName("启动菜单名称不能为空".to_string()));
+    }
+    for (what, path) in [
+        ("内核镜像", &request.source_wim),
+        ("ramdisk 描述文件", &request.source_sdi),
+    ] {
+        if !path.is_file() {
+            return Err(LocalProblem::MissingPayload(format!(
+                "{what}缺失: {}",
+                path.display()
+            )));
+        }
+    }
+
+    Ok(vec![
+        StagedFile {
+            source: request.source_wim.clone(),
+            destination: request.install_directory.join(file_name(&request.source_wim)),
+        },
+        StagedFile {
+            source: request.source_sdi.clone(),
+            destination: request.install_directory.join(file_name(&request.source_sdi)),
+        },
+    ])
+}
+
+/// Everything the upgrade will do.
+///
+/// Nothing here creates a boot entry. The registration already exists, and an
+/// upgrade that re-ran `/create` would leave two entries behind, with the old
+/// GUID — the one the state file names — unreachable. Only the files and the
+/// captions they are listed under are refreshed.
+#[derive(Debug, Clone)]
+pub struct UpgradePlan {
+    pub files: Vec<StagedFile>,
+    pub steps: Vec<Step>,
+    pub state_file: PathBuf,
+    pub install_directory: PathBuf,
+}
+
+/// Everything the reboot will do.
+#[derive(Debug, Clone)]
+pub struct RebootPlan {
+    pub steps: Vec<Step>,
+    /// Seconds `shutdown` waits. The dialog quotes this, so the warning and the
+    /// command can never disagree.
+    pub delay_seconds: u32,
+}
+
+/// How long the machine waits before it restarts.
+///
+/// Long enough to save whatever is open, short enough that the user does not
+/// walk away believing the click did nothing.
+pub const REBOOT_DELAY_SECONDS: u32 = 10;
+
+/// Builds the refresh of an installation that is already registered.
+pub fn upgrade(
+    request: &LocalModeRequest,
+    identifiers: &BootIdentifiers,
+    bcdedit: &Path,
+) -> Result<UpgradePlan, LocalProblem> {
+    let files = stage(request)?;
+    require_registration(identifiers)?;
+
+    let mut steps = vec![Step::new(
+        Stage::RegisterBoot,
+        "设置启动菜单等待时间",
+        CommandSpec::new(bcdedit)
+            .args(["/timeout"])
+            .arg(request.wait_seconds.to_string()),
+    )];
+
+    for identifier in [&identifiers.loader, &identifiers.ramdisk] {
+        steps.push(Step::new(
+            Stage::RegisterBoot,
+            "更新菜单名称",
+            CommandSpec::new(bcdedit)
+                .args(["/set"])
+                .arg(identifier)
+                .args(["description"])
+                .arg(&request.menu_name),
+        ));
+    }
+
+    steps.push(Step::new(
+        Stage::RegisterBoot,
+        "确保在启动菜单中",
+        CommandSpec::new(bcdedit)
+            .args(["/displayorder"])
+            .arg(&identifiers.loader)
+            .arg("/addlast"),
+    ));
+
+    Ok(UpgradePlan {
+        files,
+        steps,
+        state_file: state_file(&request.install_directory),
+        install_directory: request.install_directory.clone(),
+    })
+}
+
+/// Builds the one-time hand-off into the staged PE.
+///
+/// `bootsequence` is used rather than `default`: it is consumed by the very
+/// next boot, so a machine that restarts on its own hours later still comes
+/// back to its own system instead of into the maintenance environment.
+pub fn reboot(
+    identifiers: &BootIdentifiers,
+    bcdedit: &Path,
+    shutdown: &Path,
+) -> Result<RebootPlan, LocalProblem> {
+    require_registration(identifiers)?;
+
+    Ok(RebootPlan {
+        steps: vec![
+            Step::new(
+                Stage::RegisterBoot,
+                "设置下次启动进入 PE",
+                CommandSpec::new(bcdedit)
+                    .args(["/set", "{bootmgr}", "bootsequence"])
+                    .arg(&identifiers.loader),
+            ),
+            Step::new(
+                Stage::External,
+                "重启计算机",
+                CommandSpec::new(shutdown)
+                    .args(["/r", "/t"])
+                    .arg(REBOOT_DELAY_SECONDS.to_string())
+                    .args(["/c", "PanDa PE 将在重启后进入维护系统"]),
+            ),
+        ],
+        delay_seconds: REBOOT_DELAY_SECONDS,
+    })
+}
+
+/// Refuses the two operations that only make sense on an installed machine.
+fn require_registration(identifiers: &BootIdentifiers) -> Result<(), LocalProblem> {
+    if identifiers.is_complete() {
+        Ok(())
+    } else {
+        Err(LocalProblem::NotInstalled(
+            "本机没有 PanDa PE 的安装记录，请先执行“安装”".to_string(),
+        ))
     }
 }
 
@@ -731,5 +864,93 @@ mod tests {
         let text = directory.to_string_lossy().to_lowercase();
         assert!(text.contains("pandatech") && text.ends_with("pe"), "got {text}");
         assert!(!text.contains('%'), "the placeholder must be resolved: {text}");
+    }
+
+    #[test]
+    fn upgrade_refreshes_the_captions_without_creating_a_second_entry() {
+        let plan = upgrade(&request(), &fixed_identifiers(), Path::new("bcdedit.exe")).unwrap();
+
+        // The invariant that matters: a `/create` here would register a fresh
+        // pair of GUIDs and silently orphan the ones the state file records,
+        // leaving the machine with two menu entries and no way back from the
+        // older one.
+        for step in &plan.steps {
+            let args = args_of(&step.command);
+            assert_ne!(args.first().map(String::as_str), Some("/create"), "{args:?}");
+        }
+
+        let renamed: Vec<Vec<String>> = plan
+            .steps
+            .iter()
+            .map(|step| args_of(&step.command))
+            .filter(|args| args.get(2).map(String::as_str) == Some("description"))
+            .collect();
+        assert_eq!(renamed.len(), 2, "both the ramdisk and the loader are renamed");
+        for args in renamed {
+            assert_eq!(args[3], "PanDa PE");
+        }
+    }
+
+    #[test]
+    fn upgrade_carries_the_same_two_files_as_a_fresh_install() {
+        let request = request();
+        let plan = upgrade(&request, &fixed_identifiers(), Path::new("bcdedit.exe")).unwrap();
+
+        assert_eq!(plan.files.len(), 2);
+        for file in &plan.files {
+            assert_eq!(
+                file.destination.parent(),
+                Some(request.install_directory.as_path())
+            );
+        }
+        assert_eq!(plan.state_file, state_file(&request.install_directory));
+    }
+
+    #[test]
+    fn an_operation_that_needs_a_registration_says_so_rather_than_guessing() {
+        let missing = BootIdentifiers {
+            loader: String::new(),
+            ramdisk: String::new(),
+        };
+
+        for problem in [
+            upgrade(&request(), &missing, Path::new("bcdedit.exe")).unwrap_err(),
+            reboot(&missing, Path::new("bcdedit.exe"), Path::new("shutdown.exe")).unwrap_err(),
+        ] {
+            assert!(
+                matches!(problem, LocalProblem::NotInstalled(_)),
+                "got {problem:?}"
+            );
+            assert_eq!(problem.failure().code(), "PD-5001");
+        }
+    }
+
+    #[test]
+    fn the_reboot_hands_over_one_boot_and_then_restarts() {
+        let identifiers = fixed_identifiers();
+        let plan = reboot(
+            &identifiers,
+            Path::new("bcdedit.exe"),
+            Path::new("shutdown.exe"),
+        )
+        .unwrap();
+
+        let hand_over = args_of(&plan.steps[0].command);
+        // `bootsequence`, not `default`: a machine that restarts on its own
+        // hours later has to come back to its own system, not into the PE.
+        assert_eq!(
+            hand_over,
+            vec![
+                "/set".to_string(),
+                "{bootmgr}".to_string(),
+                "bootsequence".to_string(),
+                identifiers.loader.clone(),
+            ]
+        );
+
+        let restart = args_of(&plan.steps[1].command);
+        assert_eq!(restart[0], "/r");
+        assert!(restart.contains(&plan.delay_seconds.to_string()));
+        assert_eq!(plan.delay_seconds, REBOOT_DELAY_SECONDS);
     }
 }

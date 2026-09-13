@@ -154,6 +154,29 @@ pub fn page_header<'a, M: 'a>(
         .into()
 }
 
+/// The page header without the icon tile.
+///
+/// The progress screen is the one page that carries no tile: it is somewhere
+/// the user is put rather than somewhere they navigated to, so the glyph that
+/// means "this is a navigation target" would be misleading up here. The job's
+/// own icon appears on the card below instead.
+pub fn bare_header<'a, M: 'a>(title: &str, subtitle: &str, skin: Skin) -> Element<'a, M> {
+    iced::widget::Column::with_children(vec![
+        text(title.to_owned())
+            .size(26)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(subtitle.to_owned())
+            .size(13)
+            .font(skin.ui_font())
+            .color(skin.t60())
+            .into(),
+    ])
+    .spacing(6.0)
+    .into()
+}
+
 /// The 46×26 switch from the design.
 pub fn switch<'a, M: Clone + 'a>(on: bool, skin: Skin, message: M) -> Element<'a, M> {
     let knob = container(Space::new(Length::Fill, Length::Fill))
@@ -383,7 +406,7 @@ pub fn progress<'a, M: 'a>(percent: f32, skin: Skin) -> Element<'a, M> {
             .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(8.0))
+    .height(Length::Fixed(12.0))
     .style(style::progress_track(skin));
 
     track.into()

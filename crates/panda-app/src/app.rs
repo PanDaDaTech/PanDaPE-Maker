@@ -20,7 +20,7 @@ use panda_core::paths;
 use panda_core::process;
 use panda_core::qemu;
 use panda_core::session::{
-    Effect, Message as Core, Session, Toast, UpdateTip,
+    Effect, Message as Core, Screen, Session, Toast, UpdateTip,
 };
 use panda_core::tokens::metrics;
 
@@ -471,6 +471,25 @@ impl Boot {
     }
 
     fn workspace(&self, skin: Skin) -> Element<'_, App> {
+        // While a job runs, and while its result is on screen, the design takes
+        // the navigation away entirely. Mid-write there is no "leave this task"
+        // to offer — interrupting a format would leave the drive unusable — and
+        // the completion and failure screens exist to be read and then acted on
+        // with the buttons they carry, not navigated away from. So the content
+        // column gets the whole window.
+        if !matches!(self.session.screen, Screen::Idle) {
+            return container(pages::workspace(&self.session, skin))
+                .padding(Padding {
+                    top: 0.0,
+                    right: metrics::BODY_PADDING,
+                    bottom: metrics::BODY_PADDING,
+                    left: metrics::BODY_PADDING,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
         row![self.rail(skin), pages::workspace(&self.session, skin)]
             .spacing(metrics::BODY_GAP)
             .padding(Padding {

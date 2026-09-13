@@ -36,8 +36,12 @@ pub fn countdown_seconds(job: JobKind) -> Option<u32> {
         // The two Ventoy dialogs deliberately have no countdown: an update
         // does not touch the user's files.
         JobKind::VentoyUpdate => None,
-        // Anything that rewrites the drive gets the long pause.
-        JobKind::Create | JobKind::Restore | JobKind::LocalUninstall => Some(5),
+        // Anything that rewrites the drive, or restarts the machine, gets the
+        // long pause.
+        JobKind::Create
+        | JobKind::Restore
+        | JobKind::LocalUninstall
+        | JobKind::LocalReboot => Some(5),
         _ => Some(3),
     }
 }
@@ -54,7 +58,10 @@ pub fn default_error_code(job: JobKind) -> &'static str {
         JobKind::VentoyUpdate => "PD-1007",
         JobKind::Restore => "PD-4001",
         JobKind::BuildIso => "PD-3001",
-        JobKind::LocalInstall | JobKind::LocalUninstall => "PD-5001",
+        JobKind::LocalInstall
+        | JobKind::LocalUninstall
+        | JobKind::LocalUpgrade
+        | JobKind::LocalReboot => "PD-5001",
         JobKind::Simulate => "PD-1001",
     }
 }
@@ -531,6 +538,8 @@ impl Session {
             JobKind::Create => self.create_confirm(),
             JobKind::LocalInstall => Ok(Dialog::Confirm(self.confirm_for(job))),
             JobKind::LocalUninstall => Ok(Dialog::Confirm(self.confirm_for(job))),
+            JobKind::LocalUpgrade => Ok(Dialog::Confirm(self.confirm_for(job))),
+            JobKind::LocalReboot => Ok(Dialog::Confirm(self.confirm_for(job))),
         }
     }
 
@@ -591,6 +600,29 @@ impl Session {
                 format!("将移除启动菜单中的“{}”，并删除安装目录中的文件。", self.prefs.local_menu_name),
                 Some(self.local_install_display()),
                 Some("卸载后将无法从本机启动 PanDa PE。".to_string()),
+                None,
+            ),
+            JobKind::LocalUpgrade => (
+                format!(
+                    "将把安装目录中的内核替换为本程序内置的新版本，\
+                     启动菜单中的“{}”保持不变。",
+                    self.prefs.local_menu_name
+                ),
+                None,
+                None,
+                None,
+            ),
+            JobKind::LocalReboot => (
+                format!(
+                    "将把“{}”设为下次启动项，并立即重启计算机。\n\
+                     重启后将进入 PanDa PE，本次不会再回到当前系统。",
+                    self.prefs.local_menu_name
+                ),
+                Some(format!(
+                    "{} 秒后重启",
+                    crate::local::REBOOT_DELAY_SECONDS
+                )),
+                Some("请先保存并关闭其他正在运行的程序。".to_string()),
                 None,
             ),
             JobKind::VentoyUpdate => (
@@ -1056,11 +1088,18 @@ impl Session {
                 }
                 params.push(("输出位置".to_string(), self.prefs.iso_output.clone()));
             }
-            JobKind::LocalInstall | JobKind::LocalUninstall => {
+            JobKind::LocalInstall | JobKind::LocalUninstall | JobKind::LocalUpgrade => {
                 params.push(("菜单名称".to_string(), self.prefs.local_menu_name.clone()));
                 params.push((
                     "安装位置".to_string(),
                     self.local_install_display(),
+                ));
+            }
+            JobKind::LocalReboot => {
+                params.push(("菜单名称".to_string(), self.prefs.local_menu_name.clone()));
+                params.push((
+                    "重启倒计时".to_string(),
+                    format!("{} 秒", crate::local::REBOOT_DELAY_SECONDS),
                 ));
             }
             JobKind::Upgrade | JobKind::VentoyUpdate => {
@@ -1122,6 +1161,19 @@ impl Session {
             JobKind::LocalUninstall => (
                 "卸载完成".to_string(),
                 "启动菜单中的 PanDa PE 项已移除。".to_string(),
+                Vec::new(),
+            ),
+            JobKind::LocalUpgrade => (
+                "升级完成".to_string(),
+                "安装目录中的内核已更新，启动菜单项不变。".to_string(),
+                vec![self.state.bundled_kernel.clone()],
+            ),
+            JobKind::LocalReboot => (
+                "即将重启".to_string(),
+                format!(
+                    "计算机将在 {} 秒后重启并进入 PanDa PE。",
+                    crate::local::REBOOT_DELAY_SECONDS
+                ),
                 Vec::new(),
             ),
             JobKind::VentoyUpdate => (
@@ -1192,7 +1244,10 @@ impl Session {
         }
         let target = match job {
             JobKind::BuildIso => Some(self.prefs.iso_output.clone()),
-            JobKind::LocalInstall | JobKind::LocalUninstall => Some(self.local_install_display()),
+            JobKind::LocalInstall
+            | JobKind::LocalUninstall
+            | JobKind::LocalUpgrade
+            | JobKind::LocalReboot => Some(self.local_install_display()),
             _ => self.selected_device().map(|drive| drive.display_name()),
         };
         if let Some(target) = target {
@@ -1279,11 +1334,47 @@ mod tests {
     // --- countdown ----------------------------------------------------------
 
     #[test]
+    fn the_progress_screen_says_the_same_two_things_whatever_is_running() {
+        assert_eq!(crate::model::MAKING_HEADLINE, "正在制作");
+        assert_eq!(crate::model::MAKING_NOTE, "请勿拔出设备，也不要关闭程序");
+    }
+
+    #[test]
     fn a_destructive_job_counts_down_and_an_update_does_not() {
         assert_eq!(countdown_seconds(JobKind::Create), Some(5));
         assert_eq!(countdown_seconds(JobKind::Restore), Some(5));
         assert_eq!(countdown_seconds(JobKind::Upgrade), Some(3));
         assert_eq!(countdown_seconds(JobKind::VentoyUpdate), None);
+        // A restart is not one click away either, while refreshing the kernel
+        // is an ordinary in-place change.
+        assert_eq!(countdown_seconds(JobKind::LocalReboot), Some(5));
+        assert_eq!(countdown_seconds(JobKind::LocalUpgrade), Some(3));
+    }
+
+    #[test]
+    fn the_reboot_confirmation_warns_before_it_restarts_the_machine() {
+        let mut session = session("reboot-confirm");
+        session.update(Message::Navigate(Section::Local));
+        session.update(Message::Begin(JobKind::LocalReboot));
+
+        let confirm = confirm_of(&session);
+        assert_eq!(confirm.job, JobKind::LocalReboot);
+        assert!(confirm.is_waiting());
+
+        // The delay is quoted, so the user can see how long they have.
+        assert!(
+            confirm
+                .target
+                .as_deref()
+                .is_some_and(|text| text.contains('秒')),
+            "got {:?}",
+            confirm.target
+        );
+        assert!(
+            confirm.warning.is_some(),
+            "a restart needs the warning strip"
+        );
+        assert!(!confirm.description.is_empty());
     }
 
     #[test]
@@ -1749,6 +1840,8 @@ mod tests {
             JobKind::BuildIso,
             JobKind::LocalInstall,
             JobKind::LocalUninstall,
+            JobKind::LocalUpgrade,
+            JobKind::LocalReboot,
             JobKind::Simulate,
         ] {
             let code = default_error_code(job);

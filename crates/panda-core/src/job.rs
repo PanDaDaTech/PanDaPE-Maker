@@ -159,6 +159,8 @@ pub enum Request {
     BuildIso(Box<IsoRequest>),
     LocalInstall(Box<LocalModeRequest>),
     LocalUninstall(Box<LocalModeRequest>),
+    LocalUpgrade(Box<LocalModeRequest>),
+    LocalReboot(Box<LocalModeRequest>),
 }
 
 impl Request {
@@ -173,6 +175,8 @@ impl Request {
             Request::BuildIso(_) => JobKind::BuildIso,
             Request::LocalInstall(_) => JobKind::LocalInstall,
             Request::LocalUninstall(_) => JobKind::LocalUninstall,
+            Request::LocalUpgrade(_) => JobKind::LocalUpgrade,
+            Request::LocalReboot(_) => JobKind::LocalReboot,
         }
     }
 }
@@ -211,6 +215,8 @@ pub enum Action {
     Ventoy(Box<VentoyRequest>),
     LocalInstall(Box<LocalModeRequest>),
     LocalUninstall(Box<LocalModeRequest>),
+    LocalUpgrade(Box<LocalModeRequest>),
+    LocalReboot(Box<LocalModeRequest>),
     /// Delete files, ignoring the ones that are not there.
     Remove {
         caption: &'static str,
@@ -237,6 +243,8 @@ impl Action {
             Action::Ventoy(_) => "正在更新 Ventoy 组件".to_string(),
             Action::LocalInstall(_) => "正在写入启动项".to_string(),
             Action::LocalUninstall(_) => "正在移除启动项".to_string(),
+            Action::LocalUpgrade(_) => "正在更新内核".to_string(),
+            Action::LocalReboot(_) => "正在安排下次启动".to_string(),
         }
     }
 
@@ -250,6 +258,8 @@ impl Action {
             Action::Ventoy(_) => Stage::WriteBoot,
             Action::LocalInstall(_) => Stage::RegisterBoot,
             Action::LocalUninstall(_) => Stage::Cleanup,
+            Action::LocalUpgrade(_) => Stage::RegisterBoot,
+            Action::LocalReboot(_) => Stage::RegisterBoot,
             Action::Remove { .. } => Stage::Cleanup,
             Action::WriteFile { .. } => Stage::Preflight,
         }
@@ -280,7 +290,10 @@ pub fn code_for(job: JobKind, stage: Stage) -> &'static str {
         Stage::Cleanup => "PD-1005",
         Stage::Preflight => match job {
             JobKind::BuildIso => "PD-3001",
-            JobKind::LocalInstall | JobKind::LocalUninstall => "PD-5001",
+            JobKind::LocalInstall
+            | JobKind::LocalUninstall
+            | JobKind::LocalUpgrade
+            | JobKind::LocalReboot => "PD-5001",
             JobKind::Upgrade | JobKind::Repair => "PD-2001",
             JobKind::Restore => "PD-4001",
             _ => "PD-1001",
@@ -323,6 +336,10 @@ pub fn plan(request: &Request) -> Result<Vec<Action>, Failure> {
         Request::BuildIso(request) => plan_iso(request),
         Request::LocalInstall(request) => Ok(vec![Action::LocalInstall(request.clone())]),
         Request::LocalUninstall(request) => Ok(vec![Action::LocalUninstall(request.clone())]),
+        // The engine reads the registration out of the state file itself, so
+        // planning stays a pure function of the request on every platform.
+        Request::LocalUpgrade(request) => Ok(vec![Action::LocalUpgrade(request.clone())]),
+        Request::LocalReboot(request) => Ok(vec![Action::LocalReboot(request.clone())]),
     }
 }
 
@@ -536,6 +553,8 @@ fn run_action(
         Action::Ventoy(request) => run_ventoy(request, start, span, report),
         Action::LocalInstall(request) => run_local_install(request),
         Action::LocalUninstall(request) => run_local_uninstall(request),
+        Action::LocalUpgrade(request) => run_local_upgrade(request),
+        Action::LocalReboot(request) => run_local_reboot(request),
         Action::Remove { files, .. } => {
             for path in files {
                 payload::remove_if_present(path).map_err(|error| {
@@ -732,17 +751,7 @@ fn run_local_install(request: &LocalModeRequest) -> Result<(), Failure> {
 }
 
 fn run_local_uninstall(request: &LocalModeRequest) -> Result<(), Failure> {
-    let state_file = local::state_file(&request.install_directory);
-    let text = fs::read_to_string(&state_file).unwrap_or_default();
-    let identifiers = local::parse_state(&text);
-    if !identifiers.is_complete() {
-        // Nothing was registered by us, or the record is gone. The screen says
-        // so before this runs, so reaching here means the file changed under us.
-        return Err(failure(
-            "PD-5001",
-            format!("找不到安装记录 {}", state_file.display()),
-        ));
-    }
+    let identifiers = read_registration(request)?;
 
     let plan = local::uninstall(request, &identifiers, &paths::bcdedit_executable());
     for step in &plan.steps {
@@ -754,6 +763,74 @@ fn run_local_uninstall(request: &LocalModeRequest) -> Result<(), Failure> {
     }
     let _ = payload::remove_if_present(&plan.state_file);
     Ok(())
+}
+
+/// Replaces the staged kernel behind a registration that already exists.
+fn run_local_upgrade(request: &LocalModeRequest) -> Result<(), Failure> {
+    let identifiers = read_registration(request)?;
+    let plan = local::upgrade(request, &identifiers, &paths::bcdedit_executable())?;
+
+    for file in &plan.files {
+        fs::copy(&file.source, &file.destination).map_err(|error| {
+            failure(
+                "PD-5001",
+                format!("无法替换 {} ({error})", file.destination.display()),
+            )
+        })?;
+    }
+
+    for step in &plan.steps {
+        run_step(step, JobKind::LocalUpgrade)?;
+    }
+
+    // Rewritten with the identifiers that were already there: an upgrade must
+    // not change which entry the machine boots from.
+    let contents = local::state_contents(&identifiers);
+    fs::write(&plan.state_file, contents).map_err(|error| {
+        failure(
+            "PD-5001",
+            format!("无法写入 {} ({error})", plan.state_file.display()),
+        )
+    })
+}
+
+/// Hands the next boot to the registered entry, then restarts the machine.
+///
+/// There is nothing to clean up if the restart command is refused: the machine
+/// simply stays on, and `bootsequence` is consumed by the next boot either way.
+fn run_local_reboot(request: &LocalModeRequest) -> Result<(), Failure> {
+    let identifiers = read_registration(request)?;
+    let plan = local::reboot(
+        &identifiers,
+        &paths::bcdedit_executable(),
+        &paths::shutdown_executable(),
+    )?;
+
+    for step in &plan.steps {
+        run_step(step, JobKind::LocalReboot)?;
+    }
+    Ok(())
+}
+
+/// The registration the state file records.
+///
+/// The three operations that only work on an installed machine all need it and
+/// all have to say the same thing when it is gone.
+fn read_registration(request: &LocalModeRequest) -> Result<BootIdentifiers, Failure> {
+    let state_file = local::state_file(&request.install_directory);
+    let text = fs::read_to_string(&state_file).unwrap_or_default();
+    let identifiers = local::parse_state(&text);
+
+    if identifiers.is_complete() {
+        return Ok(identifiers);
+    }
+
+    // Nothing was registered by us, or the record is gone. The screen says so
+    // before this runs, so reaching here means the file changed under us.
+    Err(failure(
+        "PD-5001",
+        format!("找不到安装记录 {}", state_file.display()),
+    ))
 }
 
 // --- building a request from the form ---------------------------------------
@@ -881,7 +958,10 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
             Ok(Request::BuildIso(Box::new(request)))
         }
 
-        JobKind::LocalInstall | JobKind::LocalUninstall => {
+        JobKind::LocalInstall
+        | JobKind::LocalUninstall
+        | JobKind::LocalUpgrade
+        | JobKind::LocalReboot => {
             let request = LocalModeRequest {
                 install_directory: local::default_install_directory(),
                 menu_name: preferences.local_menu_name.clone(),
@@ -889,10 +969,12 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
                 source_wim: paths::boot_wim(),
                 source_sdi: paths::boot_sdi(),
             };
-            Ok(if kind == JobKind::LocalInstall {
-                Request::LocalInstall(Box::new(request))
-            } else {
-                Request::LocalUninstall(Box::new(request))
+            Ok(match kind {
+                JobKind::LocalInstall => Request::LocalInstall(Box::new(request)),
+                JobKind::LocalUninstall => Request::LocalUninstall(Box::new(request)),
+                JobKind::LocalUpgrade => Request::LocalUpgrade(Box::new(request)),
+                JobKind::LocalReboot => Request::LocalReboot(Box::new(request)),
+                _ => unreachable!("the arm above only admits the four local jobs"),
             })
         }
     }
@@ -964,9 +1046,11 @@ pub fn missing_payload(request: &Request) -> Option<String> {
             vec![paths::boot_dir()]
         }
         Request::Upgrade(_) => vec![paths::boot_wim()],
-        Request::LocalInstall(_) => vec![paths::boot_wim(), paths::boot_sdi()],
+        Request::LocalInstall(_) | Request::LocalUpgrade(_) => {
+            vec![paths::boot_wim(), paths::boot_sdi()]
+        }
         Request::Ventoy(_) => vec![paths::ventoy_executable()],
-        Request::Restore(_) | Request::LocalUninstall(_) => Vec::new(),
+        Request::Restore(_) | Request::LocalUninstall(_) | Request::LocalReboot(_) => Vec::new(),
     };
     required
         .into_iter()
@@ -1563,7 +1647,12 @@ mod tests {
         };
         let state = AppState::default();
 
-        for kind in [JobKind::LocalInstall, JobKind::LocalUninstall] {
+        for kind in [
+            JobKind::LocalInstall,
+            JobKind::LocalUninstall,
+            JobKind::LocalUpgrade,
+            JobKind::LocalReboot,
+        ] {
             let request = build(
                 kind,
                 &Inputs {
@@ -1573,14 +1662,51 @@ mod tests {
                 },
             )
             .unwrap();
+            assert_eq!(request.job(), kind);
             let inner = match &request {
-                Request::LocalInstall(local) | Request::LocalUninstall(local) => local,
+                Request::LocalInstall(local)
+                | Request::LocalUninstall(local)
+                | Request::LocalUpgrade(local)
+                | Request::LocalReboot(local) => local,
                 other => panic!("expected a local-mode request, got {other:?}"),
             };
             assert_eq!(inner.menu_name, "维护系统");
             assert_eq!(inner.wait_seconds, 9);
             assert_eq!(inner.source_wim, paths::boot_wim());
             assert!(inner.install_directory.is_absolute());
+        }
+    }
+
+    #[test]
+    fn every_local_job_plans_to_its_own_action() {
+        for (kind, expected) in [
+            (JobKind::LocalInstall, "install"),
+            (JobKind::LocalUninstall, "uninstall"),
+            (JobKind::LocalUpgrade, "upgrade"),
+            (JobKind::LocalReboot, "reboot"),
+        ] {
+            let request = build(
+                kind,
+                &Inputs {
+                    preferences: &Preferences::default(),
+                    state: &AppState::default(),
+                    device: None,
+                },
+            )
+            .unwrap();
+
+            let actions = plan(&request).unwrap();
+            assert_eq!(actions.len(), 1, "{kind} should be one action");
+            let seen = match &actions[0] {
+                Action::LocalInstall(_) => "install",
+                Action::LocalUninstall(_) => "uninstall",
+                Action::LocalUpgrade(_) => "upgrade",
+                Action::LocalReboot(_) => "reboot",
+                other => panic!("expected a local action, got {other:?}"),
+            };
+            assert_eq!(seen, expected);
+            // Four operations sharing one caption would read as one operation.
+            assert!(!actions[0].caption().is_empty());
         }
     }
 

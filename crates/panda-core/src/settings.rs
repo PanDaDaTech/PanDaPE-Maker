@@ -486,6 +486,8 @@ impl AppState {
             "buildIso" => Some(JobKind::BuildIso),
             "localInstall" => Some(JobKind::LocalInstall),
             "localUninstall" => Some(JobKind::LocalUninstall),
+            "localUpgrade" => Some(JobKind::LocalUpgrade),
+            "localReboot" => Some(JobKind::LocalReboot),
             "simulate" => Some(JobKind::Simulate),
             _ => None,
         };
@@ -684,6 +686,8 @@ fn job_name(job: JobKind) -> &'static str {
         JobKind::BuildIso => "buildIso",
         JobKind::LocalInstall => "localInstall",
         JobKind::LocalUninstall => "localUninstall",
+        JobKind::LocalUpgrade => "localUpgrade",
+        JobKind::LocalReboot => "localReboot",
         JobKind::Simulate => "simulate",
     }
 }

@@ -238,6 +238,10 @@ pub enum JobKind {
     LocalInstall,
     /// Remove the local-mode boot entry.
     LocalUninstall,
+    /// Refresh the kernel of an installation that is already registered.
+    LocalUpgrade,
+    /// Hand the next boot over to the registered entry, then restart.
+    LocalReboot,
     /// Boot the prepared drive in QEMU.
     Simulate,
 }
@@ -254,6 +258,8 @@ impl JobKind {
             JobKind::BuildIso => "生成 ISO",
             JobKind::LocalInstall => "安装到本地",
             JobKind::LocalUninstall => "卸载本地模式",
+            JobKind::LocalUpgrade => "升级本地模式",
+            JobKind::LocalReboot => "重启进入 PE",
             JobKind::Simulate => "模拟启动",
         }
     }
@@ -269,6 +275,8 @@ impl JobKind {
             JobKind::BuildIso => "正在生成 ISO",
             JobKind::LocalInstall => "正在安装到本地",
             JobKind::LocalUninstall => "正在卸载本地模式",
+            JobKind::LocalUpgrade => "正在升级本地模式",
+            JobKind::LocalReboot => "正在安排下次启动",
             JobKind::Simulate => "正在启动模拟器",
         }
     }
@@ -295,6 +303,19 @@ impl JobKind {
         )
     }
 }
+
+/// Headline of the immersive progress screen.
+///
+/// It does not vary by job: the screen is only ever reached one way, and the
+/// type of the job is already spelled out by the card underneath. Naming it a
+/// second time up here would only give the two lines a chance to disagree.
+pub const MAKING_HEADLINE: &str = "正在制作";
+
+/// The one promise the progress screen makes, under the headline.
+///
+/// Written for the drive jobs; an ISO build has nothing to unplug, but it does
+/// have a program that must stay open, so the sentence still holds.
+pub const MAKING_NOTE: &str = "请勿拔出设备，也不要关闭程序";
 
 /// Top-level navigation target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

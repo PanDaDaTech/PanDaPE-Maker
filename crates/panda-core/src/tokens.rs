@@ -117,6 +117,16 @@ pub mod metrics {
     pub const FAIL_RING: f32 = 72.0;
     pub const DONE_RING: f32 = 88.0;
 
+    /// The job tile on the progress card, and the glyph inside it. It is the
+    /// one tile on the screen that wears the accent: the card is the subject of
+    /// the page, not a navigation row.
+    pub const JOB_TILE: f32 = 52.0;
+    pub const JOB_GLYPH: f32 = 26.0;
+    /// Job title on the progress card.
+    pub const JOB_TITLE: f32 = 20.0;
+    /// The percentage that closes the card's top row.
+    pub const JOB_PERCENT: f32 = 36.0;
+
     /// Minimum width of a form action button.
     pub const ACTION_MIN_W: f32 = 132.0;
     /// Progress statistic chip.
