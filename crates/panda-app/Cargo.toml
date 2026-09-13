@@ -1,0 +1,45 @@
+[package]
+name = "panda-app"
+description = "PanDa PE desktop interface (iced, software renderer only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "PanDaPE-Maker"
+path = "src/main.rs"
+
+[dependencies]
+panda-core = { path = "../panda-core" }
+
+# `default-features = false` is essential, not a size optimisation.
+#
+# iced's default feature set includes `wgpu`, and `wgpu-hal` statically imports
+# `d3d12.dll`. On Windows 7 that dynamic library does not exist, so the process
+# fails **at load time** — before any of our code runs, and therefore before any
+# runtime fallback could help. Keeping only `tiny-skia` gives the pure-CPU
+# renderer, which pairs with iced's `softbuffer` window backend and works on a
+# machine with no usable GPU at all.
+#
+# `canvas` carries the icon system: every glyph in this interface is drawn as a
+# vector path at run time, so it can follow the accent hue. Inline SVG cannot —
+# the tiny-skia backend only knows how to flatten a whole image to one colour,
+# which `Svg` does not expose.
+[dependencies.iced]
+version = "0.13"
+default-features = false
+features = ["tiny-skia", "canvas"]
+
+# iced does not re-export its executor features, and its own defaults stop at
+# `wgpu`/`tiny-skia`/`fira-sans`/`auto-detect-theme`. With none of
+# `tokio`/`async-std`/`smol`/`thread-pool` enabled, `iced_futures` falls back to
+# `backend::null`, whose `spawn` drops the future on the floor: tasks never run
+# and the job runner would hang forever with an empty progress bar. Enabling
+# exactly `thread-pool` here is what selects `backend::native::thread_pool`, and
+# it does so without pulling a whole async runtime into the build.
+[dependencies.iced_futures]
+version = "0.13"
+features = ["thread-pool"]

@@ -1,0 +1,1677 @@
+//! Executing a job.
+//!
+//! The other modules answer "what would we run?"; this one answers "do it, in
+//! order, and tell the user how far along we are". It exists as a separate
+//! layer for two reasons:
+//!
+//! * **The planner stays pure.** [`partition::plan`], [`iso::build`] and friends
+//!   return command specifications without touching a disk, so they can be
+//!   tested on any machine. Turning them into an executed sequence is this
+//!   module's job, and it is the only place that calls [`process::run`].
+//! * **The front end stays dumb.** A job is described by a [`Request`], which
+//!   the interface builds once from the form, and executed by [`execute`] with a
+//!   callback for progress. Nothing about ordering, retries or clean-up leaks
+//!   into the UI.
+//!
+//! ## Two phases on purpose
+//!
+//! [`plan`] turns a request into a flat list of [`Action`]s *without running
+//! anything*, which is what the tests assert on; [`execute`] then walks that
+//! list. Because the list is complete before the first command starts, the
+//! progress percentage is honest rather than a guess, and a request that cannot
+//! succeed is rejected before the drive is touched.
+//!
+//! ## Where the files land
+//!
+//! The partition tools hand out drive letters themselves — `diskpart` assigns
+//! them as it creates each volume — so the planner cannot know in advance which
+//! letter the EFI partition will get. Those destinations are therefore written
+//! as [`Volume::Label`] and resolved against the drive list at run time, once
+//! the volume exists.
+
+use crate::device::{self, DriveInfo};
+use crate::error::{self, Failure, Stage};
+use crate::iso::{self, IsoRequest};
+use crate::local::{self, BootIdentifiers, LocalModeRequest};
+use crate::model::{FsType, JobKind, PartitionMode};
+use crate::partition::{self, LayoutRequest, ToolPaths, EFI_EX_LABEL, EFI_LABEL};
+use crate::paths;
+use crate::payload::{self, Entry};
+use crate::process::{self, CommandSpec, Step};
+use crate::settings::{AppState, Preferences};
+use crate::ventoy::{self, Target, VentoyRequest};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The line the interface shows while a job runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Progress {
+    /// What is happening right now.
+    pub caption: String,
+    /// How far along, `0.0` – `1.0`.
+    pub percent: f32,
+}
+
+impl Progress {
+    pub fn new(caption: impl Into<String>, percent: f32) -> Self {
+        Self {
+            caption: caption.into(),
+            percent: percent.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// Where a job reports to. A plain closure, so a test can collect the lines.
+pub type Reporter<'a> = &'a mut dyn FnMut(Progress);
+
+/// How long a Ventoy component update may take before it is called stuck.
+///
+/// Copying the boot files onto a slow stick takes minutes; anything beyond this
+/// means the tool has stopped making progress rather than that the drive is
+/// slow.
+const VENTOY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// How often the Ventoy status files are re-read.
+const VENTOY_POLL: Duration = Duration::from_millis(400);
+
+// --- destinations -----------------------------------------------------------
+
+/// A volume a job writes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Volume {
+    /// A volume that is already mounted, e.g. `E:\`.
+    Root(PathBuf),
+    /// A volume identified by its label, found once the partition exists.
+    Label(&'static str),
+}
+
+impl Volume {
+    /// The mount point, looked up on demand for a labelled volume.
+    pub fn resolve(&self) -> Result<PathBuf, Failure> {
+        match self {
+            Volume::Root(root) => Ok(root.clone()),
+            Volume::Label(label) => device::enumerate()
+                .into_iter()
+                .find(|drive| drive.label.eq_ignore_ascii_case(label))
+                .map(|drive| PathBuf::from(drive.root))
+                .ok_or_else(|| {
+                    failure(
+                        "PD-1005",
+                        format!(
+                            "找不到卷标为 {label} 的分区，分区可能没有成功创建或已被隐藏"
+                        ),
+                    )
+                }),
+        }
+    }
+}
+
+// --- requests ---------------------------------------------------------------
+
+/// A fresh layout plus the payload that goes on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Create {
+    pub layout: LayoutRequest,
+    /// Mount point of the data volume, e.g. `E:\`.
+    pub data_root: PathBuf,
+    /// Whether the CA 2023 chain is written alongside PCA 2011.
+    pub ca_2023: bool,
+    /// Whether the layout carries a second, `EFI_EX` volume.
+    pub second_certificate: bool,
+    pub tools: ToolPaths,
+}
+
+/// An in-place kernel refresh that keeps the data volume intact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upgrade {
+    /// The layout already on the drive, which decides where the kernel lives.
+    pub layout: PartitionMode,
+    pub data_root: PathBuf,
+    pub ca_2023: bool,
+    /// Also drop a fresh `加载外置设置.wcs` on the data volume.
+    pub refresh_external_config: bool,
+}
+
+/// Rewriting the boot files without touching the partitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repair {
+    pub data_root: PathBuf,
+}
+
+/// Leaving one ordinary volume behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restore {
+    pub disk_index: i32,
+    pub label: String,
+    pub fs: FsType,
+    pub tools: ToolPaths,
+}
+
+/// Everything that can be asked of the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Create(Box<Create>),
+    Upgrade(Box<Upgrade>),
+    Repair(Box<Repair>),
+    Restore(Box<Restore>),
+    Ventoy(Box<VentoyRequest>),
+    BuildIso(Box<IsoRequest>),
+    LocalInstall(Box<LocalModeRequest>),
+    LocalUninstall(Box<LocalModeRequest>),
+}
+
+impl Request {
+    /// The job this request carries out.
+    pub fn job(&self) -> JobKind {
+        match self {
+            Request::Create(_) => JobKind::Create,
+            Request::Upgrade(_) => JobKind::Upgrade,
+            Request::Repair(_) => JobKind::Repair,
+            Request::Restore(_) => JobKind::Restore,
+            Request::Ventoy(_) => JobKind::VentoyUpdate,
+            Request::BuildIso(_) => JobKind::BuildIso,
+            Request::LocalInstall(_) => JobKind::LocalInstall,
+            Request::LocalUninstall(_) => JobKind::LocalUninstall,
+        }
+    }
+}
+
+// --- actions ----------------------------------------------------------------
+
+/// One step of an executed job.
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// Run an external command; a non-zero exit fails the job.
+    Run(Step),
+    /// Copy a payload entry list onto a volume, reporting every file.
+    Copy {
+        caption: &'static str,
+        entries: Vec<Entry>,
+        volume: Volume,
+    },
+    /// Replace a single file, creating the directories above it.
+    Replace {
+        caption: &'static str,
+        source: PathBuf,
+        volume: Volume,
+        relative: PathBuf,
+        /// A source that may legitimately be absent, so a build without it
+        /// still upgrades cleanly.
+        optional: bool,
+    },
+    /// Build the image, and optionally digest it into a side-car file.
+    Image {
+        caption: &'static str,
+        command: CommandSpec,
+        /// Present when a checksum was asked for.
+        digest: Option<Box<IsoRequest>>,
+    },
+    /// Ventoy reports progress through three files rather than its exit code.
+    Ventoy(Box<VentoyRequest>),
+    LocalInstall(Box<LocalModeRequest>),
+    LocalUninstall(Box<LocalModeRequest>),
+    /// Delete files, ignoring the ones that are not there.
+    Remove {
+        caption: &'static str,
+        files: Vec<PathBuf>,
+    },
+    /// Write a small text file, creating its directory.
+    WriteFile {
+        caption: &'static str,
+        path: PathBuf,
+        contents: String,
+    },
+}
+
+impl Action {
+    /// What the interface says while this runs.
+    pub fn caption(&self) -> String {
+        match self {
+            Action::Run(step) => step.label.to_string(),
+            Action::Copy { caption, .. }
+            | Action::Replace { caption, .. }
+            | Action::Image { caption, .. }
+            | Action::Remove { caption, .. }
+            | Action::WriteFile { caption, .. } => caption.to_string(),
+            Action::Ventoy(_) => "正在更新 Ventoy 组件".to_string(),
+            Action::LocalInstall(_) => "正在写入启动项".to_string(),
+            Action::LocalUninstall(_) => "正在移除启动项".to_string(),
+        }
+    }
+
+    /// The stage this belongs to, which decides the error code on failure.
+    pub fn stage(&self) -> Stage {
+        match self {
+            Action::Run(step) => step.stage,
+            Action::Copy { .. } => Stage::CopyFiles,
+            Action::Replace { .. } => Stage::WriteBoot,
+            Action::Image { .. } => Stage::BuildImage,
+            Action::Ventoy(_) => Stage::WriteBoot,
+            Action::LocalInstall(_) => Stage::RegisterBoot,
+            Action::LocalUninstall(_) => Stage::Cleanup,
+            Action::Remove { .. } => Stage::Cleanup,
+            Action::WriteFile { .. } => Stage::Preflight,
+        }
+    }
+}
+
+/// The catalogue entry a failure reports.
+///
+/// The stage is what actually went wrong, so it drives the choice; the job only
+/// breaks the ties where the same stage means something different — an upgrade
+/// failing to write `boot.wim` is not the same thing as a fresh layout failing
+/// to install the boot code.
+pub fn code_for(job: JobKind, stage: Stage) -> &'static str {
+    match stage {
+        Stage::Partition => "PD-1005",
+        Stage::Format => "PD-1006",
+        Stage::WriteBoot => {
+            if job == JobKind::Upgrade {
+                "PD-2002"
+            } else {
+                "PD-1007"
+            }
+        }
+        Stage::CopyFiles => "PD-2003",
+        Stage::BuildImage => "PD-3002",
+        Stage::Verify => "PD-3003",
+        Stage::RegisterBoot => "PD-5001",
+        Stage::Cleanup => "PD-1005",
+        Stage::Preflight => match job {
+            JobKind::BuildIso => "PD-3001",
+            JobKind::LocalInstall | JobKind::LocalUninstall => "PD-5001",
+            JobKind::Upgrade | JobKind::Repair => "PD-2001",
+            JobKind::Restore => "PD-4001",
+            _ => "PD-1001",
+        },
+        Stage::Probe => "PD-1001",
+        Stage::Elevation => "PD-1003",
+        Stage::External => "PD-1007",
+    }
+}
+
+fn failure(code: &str, detail: impl Into<String>) -> Failure {
+    Failure::new(error::require(code)).with_detail(detail)
+}
+
+// --- planning ---------------------------------------------------------------
+
+/// Turns a request into the complete, ordered list of actions it implies.
+///
+/// Nothing is executed. The list is what the progress percentage is computed
+/// from, and what the tests read.
+pub fn plan(request: &Request) -> Result<Vec<Action>, Failure> {
+    match request {
+        Request::Create(create) => plan_create(create),
+        Request::Upgrade(upgrade) => plan_upgrade(upgrade),
+        Request::Repair(repair) => Ok(vec![Action::Copy {
+            caption: "重写引导文件",
+            entries: payload::data_entries(),
+            volume: Volume::Root(repair.data_root.clone()),
+        }]),
+        Request::Restore(restore) => {
+            let steps = partition::restore(
+                restore.disk_index,
+                &restore.label,
+                restore.fs,
+                &restore.tools,
+            )?;
+            Ok(steps.into_iter().map(Action::Run).collect())
+        }
+        Request::Ventoy(request) => Ok(vec![Action::Ventoy(request.clone())]),
+        Request::BuildIso(request) => plan_iso(request),
+        Request::LocalInstall(request) => Ok(vec![Action::LocalInstall(request.clone())]),
+        Request::LocalUninstall(request) => Ok(vec![Action::LocalUninstall(request.clone())]),
+    }
+}
+
+fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
+    let mut actions: Vec<Action> = partition::plan(&create.layout, &create.tools)?
+        .into_iter()
+        .map(Action::Run)
+        .collect();
+
+    // The data volume is the one the user picked, so it is already mounted.
+    actions.push(Action::Copy {
+        caption: "复制引导文件",
+        entries: payload::data_entries(),
+        volume: Volume::Root(create.data_root.clone()),
+    });
+
+    // The single-partition layout boots straight from the data volume and has
+    // no EFI volume at all.
+    if !matches!(create.layout.mode, PartitionMode::Single) {
+        actions.push(Action::Copy {
+            caption: "写入 EFI 引导管理器",
+            entries: payload::efi_entries(create.ca_2023),
+            volume: Volume::Label(EFI_LABEL),
+        });
+        if create.second_certificate {
+            actions.push(Action::Copy {
+                caption: "写入第二个 EFI 引导管理器",
+                entries: payload::efi_entries(true),
+                volume: Volume::Label(EFI_EX_LABEL),
+            });
+        }
+    }
+
+    Ok(actions)
+}
+
+fn plan_upgrade(upgrade: &Upgrade) -> Result<Vec<Action>, Failure> {
+    // The single-partition layout keeps the kernel on the data volume; both
+    // hidden layouts keep it on the EFI volume, which survives an upgrade
+    // untouched by the user.
+    let kernel_volume = match upgrade.layout {
+        PartitionMode::Single => Volume::Root(upgrade.data_root.clone()),
+        _ => Volume::Label(EFI_LABEL),
+    };
+
+    let mut actions = vec![
+        Action::Replace {
+            caption: "替换 PE 内核",
+            source: paths::boot_wim(),
+            volume: kernel_volume,
+            relative: PathBuf::from(payload::KERNEL),
+            optional: false,
+        },
+        Action::Replace {
+            caption: "替换启动描述文件",
+            source: paths::boot_sdi(),
+            volume: Volume::Label(EFI_LABEL),
+            relative: PathBuf::from(payload::DESCRIPTOR),
+            // A layout built without a descriptor still boots; refusing the
+            // whole upgrade over it would be worse than skipping it.
+            optional: true,
+        },
+    ];
+
+    if upgrade.refresh_external_config {
+        actions.push(Action::Replace {
+            caption: "更新外部配置",
+            source: paths::external_config_file(),
+            volume: Volume::Root(upgrade.data_root.clone()),
+            relative: PathBuf::from("加载外置设置.wcs"),
+            optional: true,
+        });
+    }
+
+    Ok(actions)
+}
+
+fn plan_iso(request: &IsoRequest) -> Result<Vec<Action>, Failure> {
+    // The image root is the same tree a prepared volume gets, so it is staged
+    // through the same entry list rather than a second description of it.
+    let mut actions = vec![Action::Copy {
+        caption: "准备镜像文件",
+        entries: payload::data_entries(),
+        volume: Volume::Root(request.source_dir.clone()),
+    }];
+
+    let command = iso::build(request, &paths::oscdimg_executable())?;
+    actions.push(Action::Image {
+        caption: "生成镜像",
+        command,
+        digest: digest_for(request),
+    });
+
+    Ok(actions)
+}
+
+/// The checksum side-car, when one was asked for.
+///
+/// It rides along with the packing action instead of being a second pass over
+/// the image, so hashing costs nothing extra on a build that already reads the
+/// whole tree.
+fn digest_for(request: &IsoRequest) -> Option<Box<IsoRequest>> {
+    request.write_checksum.then(|| Box::new(request.clone()))
+}
+
+// --- running ----------------------------------------------------------------
+
+/// Runs a request to completion.
+///
+/// `report` is called before every action with a position in the list, and
+/// again per copied file inside a copy, so the progress bar moves on big
+/// payloads rather than jumping between actions.
+pub fn execute(request: &Request, report: Reporter<'_>) -> Result<(), Failure> {
+    let job = request.job();
+    let actions = plan(request)?;
+    let total = actions.len().max(1) as f32;
+
+    for (index, action) in actions.iter().enumerate() {
+        let start = index as f32 / total;
+        let span = 1.0 / total;
+        report(Progress::new(action.caption(), start));
+        run_action(action, job, start, span, report)?;
+    }
+
+    report(Progress::new("完成", 1.0));
+    Ok(())
+}
+
+fn run_action(
+    action: &Action,
+    job: JobKind,
+    start: f32,
+    span: f32,
+    report: Reporter<'_>,
+) -> Result<(), Failure> {
+    match action {
+        Action::Run(step) => run_step(step, job),
+        Action::Copy {
+            entries,
+            volume,
+            caption,
+        } => {
+            let root = volume.resolve()?;
+            // One report per file keeps the bar alive over `boot.wim`.
+            let mut files = 0u64;
+            let outcome = payload::install(entries, &root, &mut |path| {
+                files += 1;
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root.display().to_string());
+                report(Progress::new(
+                    format!("{caption}: {name}"),
+                    // Creep towards the end of this action without reaching it.
+                    start + span * (1.0 - 1.0 / (1.0 + files as f32 / 8.0)),
+                ));
+            });
+            match outcome {
+                Ok(_) => Ok(()),
+                Err(problem) => Err(problem.into()),
+            }
+        }
+        Action::Replace {
+            source,
+            volume,
+            relative,
+            optional,
+            caption,
+        } => {
+            if *optional && !source.is_file() {
+                return Ok(());
+            }
+            if !source.is_file() {
+                return Err(failure(
+                    code_for(job, Stage::WriteBoot),
+                    format!("{caption}失败: 内置文件缺失 {}", source.display()),
+                ));
+            }
+            let destination = volume.resolve()?.join(relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    failure(
+                        code_for(job, Stage::WriteBoot),
+                        format!("{caption}失败: 无法创建 {} ({error})", parent.display()),
+                    )
+                })?;
+            }
+            fs::copy(source, &destination).map_err(|error| {
+                failure(
+                    code_for(job, Stage::WriteBoot),
+                    format!("{caption}失败: {} ({error})", destination.display()),
+                )
+            })?;
+            Ok(())
+        }
+        Action::Image {
+            command, digest, ..
+        } => {
+            let output = process::run(command);
+            if !output.started || output.exit_code != 0 {
+                return Err(failure(
+                    code_for(job, Stage::BuildImage),
+                    describe_failure("生成镜像失败", &output),
+                ));
+            }
+            if let Some(request) = digest {
+                write_checksum(request)?;
+            }
+            Ok(())
+        }
+        Action::Ventoy(request) => run_ventoy(request, start, span, report),
+        Action::LocalInstall(request) => run_local_install(request),
+        Action::LocalUninstall(request) => run_local_uninstall(request),
+        Action::Remove { files, .. } => {
+            for path in files {
+                payload::remove_if_present(path).map_err(|error| {
+                    failure("PD-1005", format!("无法删除 {} ({error})", path.display()))
+                })?;
+            }
+            Ok(())
+        }
+        Action::WriteFile { path, contents, .. } => {
+            if let Some(parent) = path.parent() {
+                paths::ensure_dir(parent).map_err(|error| {
+                    failure(
+                        code_for(job, Stage::Preflight),
+                        format!("无法创建 {} ({error})", parent.display()),
+                    )
+                })?;
+            }
+            fs::write(path, contents).map_err(|error| {
+                failure(
+                    code_for(job, Stage::Preflight),
+                    format!("无法写入 {} ({error})", path.display()),
+                )
+            })
+        }
+    }
+}
+
+fn run_step(step: &Step, job: JobKind) -> Result<(), Failure> {
+    let output = process::run(&step.command);
+    if output.started && output.exit_code == 0 {
+        return Ok(());
+    }
+    Err(failure(
+        code_for(job, step.stage),
+        describe_failure(step.label, &output),
+    ))
+}
+
+/// A one-line explanation that prefers what the tool actually said.
+fn describe_failure(what: &str, output: &process::CommandOutput) -> String {
+    let code = if output.started {
+        format!("退出代码 {}", output.exit_code)
+    } else {
+        match output.win32_error {
+            Some(value) => format!("无法启动程序: {}", error::describe_win32(value)),
+            None => "无法启动程序".to_string(),
+        }
+    };
+    match tail(&output.output) {
+        Some(text) => format!("{what}: {code}\n{text}"),
+        None => format!("{what}: {code}"),
+    }
+}
+
+/// The last few lines of a tool's output, which is where it explains itself.
+fn tail(output: &str) -> Option<String> {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(4);
+    Some(lines[start..].join("\n"))
+}
+
+fn write_checksum(request: &IsoRequest) -> Result<(), Failure> {
+    let output = process::run(&iso::checksum_command(request));
+    let digest = if output.started && output.exit_code == 0 {
+        iso::parse_checksum(&output.output)
+    } else {
+        None
+    };
+    let digest = digest.ok_or_else(|| {
+        iso::checksum_failure(format!(
+            "无法计算 {} 的校验值: {}",
+            request.checksum.label(),
+            describe_failure("certutil", &output)
+        ))
+    })?;
+
+    let path = request.checksum_path();
+    fs::write(&path, iso::checksum_file_contents(&digest, &request.output_path)).map_err(
+        |error| iso::checksum_failure(format!("无法写入 {} ({error})", path.display())),
+    )
+}
+
+/// Runs the Ventoy command line and follows its status files to the end.
+fn run_ventoy(
+    request: &VentoyRequest,
+    start: f32,
+    span: f32,
+    report: Reporter<'_>,
+) -> Result<(), Failure> {
+    let files = request.files();
+    paths::ensure_dir(&request.working_directory)
+        .map_err(|error| failure("PD-1007", format!("无法创建工作目录 ({error})")))?;
+    // A stale `cli_done.txt` from a previous run would be read as this run's
+    // result, so the status files are cleared first.
+    let _ = ventoy::clear_status(&files);
+
+    let command = ventoy::command(request, &paths::ventoy_executable())?;
+    let launched = process::spawn_detached(&command);
+    if !launched.started {
+        return Err(failure(
+            "PD-1007",
+            describe_failure("无法启动 Ventoy2Disk.exe", &launched),
+        ));
+    }
+
+    let deadline = Instant::now() + VENTOY_TIMEOUT;
+    loop {
+        match ventoy::read_status(&files) {
+            ventoy::Status::Succeeded => return Ok(()),
+            ventoy::Status::Failed => {
+                let log = fs::read_to_string(&files.log).unwrap_or_default();
+                return Err(failure(
+                    "PD-1007",
+                    format!(
+                        "Ventoy 组件更新失败{}",
+                        tail(&log)
+                            .map(|text| format!(":\n{text}"))
+                            .unwrap_or_default()
+                    ),
+                ));
+            }
+            ventoy::Status::Running { percent } => {
+                report(Progress::new(
+                    format!("正在更新 Ventoy 组件 {percent}%"),
+                    start + span * (percent as f32 / 100.0),
+                ));
+            }
+            ventoy::Status::Idle => {}
+        }
+
+        if Instant::now() >= deadline {
+            return Err(failure(
+                "PD-1007",
+                "Ventoy 组件更新超时，请确认设备仍然连接后重试",
+            ));
+        }
+        std::thread::sleep(VENTOY_POLL);
+    }
+}
+
+/// Stages the kernel, registers the entry, and records what it created.
+fn run_local_install(request: &LocalModeRequest) -> Result<(), Failure> {
+    let bcdedit = paths::bcdedit_executable();
+    // The loader file name differs between BIOS and UEFI firmware, and only
+    // `bcdedit` can say which one this machine boots with.
+    let probe = process::run(&local::probe_loader_command(&bcdedit));
+    let loader_path = local::loader_path_from_report(&probe.output);
+
+    let plan = local::install(
+        request,
+        BootIdentifiers::generate(),
+        loader_path,
+        &bcdedit,
+    )?;
+
+    for file in &plan.files {
+        if let Some(parent) = file.destination.parent() {
+            paths::ensure_dir(parent).map_err(|error| {
+                failure("PD-5001", format!("无法创建 {} ({error})", parent.display()))
+            })?;
+        }
+        fs::copy(&file.source, &file.destination).map_err(|error| {
+            failure(
+                "PD-5001",
+                format!("无法复制 {} ({error})", file.destination.display()),
+            )
+        })?;
+    }
+
+    for step in &plan.steps {
+        run_step(step, JobKind::LocalInstall)?;
+    }
+
+    // Written last: the file is what makes the entry uninstallable, so it must
+    // not exist unless the registration succeeded.
+    let contents = local::state_contents(&plan.identifiers);
+    if let Some(parent) = plan.state_file.parent() {
+        paths::ensure_dir(parent)
+            .map_err(|error| failure("PD-5001", format!("无法创建 {} ({error})", parent.display())))?;
+    }
+    fs::write(&plan.state_file, contents).map_err(|error| {
+        failure(
+            "PD-5001",
+            format!("无法写入 {} ({error})", plan.state_file.display()),
+        )
+    })
+}
+
+fn run_local_uninstall(request: &LocalModeRequest) -> Result<(), Failure> {
+    let state_file = local::state_file(&request.install_directory);
+    let text = fs::read_to_string(&state_file).unwrap_or_default();
+    let identifiers = local::parse_state(&text);
+    if !identifiers.is_complete() {
+        // Nothing was registered by us, or the record is gone. The screen says
+        // so before this runs, so reaching here means the file changed under us.
+        return Err(failure(
+            "PD-5001",
+            format!("找不到安装记录 {}", state_file.display()),
+        ));
+    }
+
+    let plan = local::uninstall(request, &identifiers, &paths::bcdedit_executable());
+    for step in &plan.steps {
+        run_step(step, JobKind::LocalUninstall)?;
+    }
+    for path in &plan.files {
+        payload::remove_if_present(path)
+            .map_err(|error| failure("PD-5001", format!("无法删除 {} ({error})", path.display())))?;
+    }
+    let _ = payload::remove_if_present(&plan.state_file);
+    Ok(())
+}
+
+// --- building a request from the form ---------------------------------------
+
+/// Everything the interface knows when a job starts.
+#[derive(Debug)]
+pub struct Inputs<'a> {
+    pub preferences: &'a Preferences,
+    pub state: &'a AppState,
+    /// The chosen device, when the job is pointed at one.
+    pub device: Option<&'a DriveInfo>,
+}
+
+/// Turns a job and the current form into the request the engine runs.
+///
+/// This is the only bridge between the interface and the engine, which keeps
+/// the "which device, which mode, which label" decisions in one testable
+/// place instead of spread across the widgets.
+pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
+    let preferences = inputs.preferences;
+
+    match kind {
+        JobKind::Create => {
+            let device = require_device(inputs, "请先在“目标设备”里选择一个要制作的 U 盘")?;
+            let disk = device.physical_disk;
+            if disk < 0 {
+                return Err(failure(
+                    "PD-1001",
+                    "无法把所选卷映射到物理磁盘，已中止以免写错设备",
+                ));
+            }
+            let layout = LayoutRequest::new(
+                disk,
+                preferences.partition_mode,
+                preferences.effective_fs(),
+                preferences.usb_label.clone(),
+            )
+            .with_dual_cert(matches!(
+                preferences.cert_plan,
+                crate::model::CertPlan::MultiCert
+            ))
+            .with_boot_type(preferences.boot_type);
+
+            Ok(Request::Create(Box::new(Create {
+                second_certificate: matches!(
+                    preferences.cert_plan,
+                    crate::model::CertPlan::MultiCert
+                ),
+                ca_2023: preferences.cert_plan.includes_2023(),
+                layout,
+                data_root: volume_root(device),
+                tools: ToolPaths::bundled(),
+            })))
+        }
+
+        JobKind::Upgrade => {
+            if !inputs.state.prepared {
+                return Err(failure(
+                    "PD-2001",
+                    "当前没有已制作的 PanDa PE 启动盘，请先使用“开始制作”",
+                ));
+            }
+            let layout = inputs.state.prepared_mode.unwrap_or(preferences.partition_mode);
+            Ok(Request::Upgrade(Box::new(Upgrade {
+                layout,
+                data_root: prepared_root(inputs, layout)?,
+                ca_2023: preferences.cert_plan.includes_2023(),
+                refresh_external_config: true,
+            })))
+        }
+
+        JobKind::Repair => {
+            let device = require_device(inputs, "请先在“目标设备”里选择一个要修复的 U 盘")?;
+            Ok(Request::Repair(Box::new(Repair {
+                data_root: volume_root(device),
+            })))
+        }
+
+        JobKind::Restore => {
+            let device = require_device(inputs, "请先在“目标设备”里选择一个要还原的 U 盘")?;
+            if device.physical_disk < 0 {
+                return Err(failure(
+                    "PD-1001",
+                    "无法把所选卷映射到物理磁盘，已中止以免写错设备",
+                ));
+            }
+            Ok(Request::Restore(Box::new(Restore {
+                disk_index: device.physical_disk,
+                label: preferences.usb_label.clone(),
+                fs: preferences.effective_fs(),
+                tools: ToolPaths::bundled(),
+            })))
+        }
+
+        JobKind::VentoyUpdate => {
+            let device = require_device(inputs, "请先在“目标设备”里选择一个装有 Ventoy 的 U 盘")?;
+            // The volume letter is what the user picked; Ventoy is told to
+            // resolve it back to the physical disk itself.
+            let mut request = VentoyRequest::new(
+                ventoy::Action::Upgrade,
+                Target::DriveLetter(device.letter),
+            );
+            request.working_directory = ventoy::default_working_directory();
+            Ok(Request::Ventoy(Box::new(request)))
+        }
+
+        JobKind::Simulate => Err(failure(
+            "PD-1001",
+            "模拟启动由前端直接交给模拟器，不经过作业引擎",
+        )),
+
+        JobKind::BuildIso => {
+            let output = preferences.iso_output.trim();
+            if output.is_empty() {
+                return Err(failure("PD-3001", "请先为生成的镜像选择一个输出位置"));
+            }
+            let mut request = IsoRequest::new(
+                staging_directory(),
+                PathBuf::from(output),
+                preferences.iso_label.clone(),
+            );
+            request.cert_2023 = preferences.iso_cert_2023;
+            request.write_checksum = preferences.iso_write_checksum;
+            request.checksum = preferences.iso_checksum;
+            Ok(Request::BuildIso(Box::new(request)))
+        }
+
+        JobKind::LocalInstall | JobKind::LocalUninstall => {
+            let request = LocalModeRequest {
+                install_directory: local::default_install_directory(),
+                menu_name: preferences.local_menu_name.clone(),
+                wait_seconds: preferences.local_wait_seconds,
+                source_wim: paths::boot_wim(),
+                source_sdi: paths::boot_sdi(),
+            };
+            Ok(if kind == JobKind::LocalInstall {
+                Request::LocalInstall(Box::new(request))
+            } else {
+                Request::LocalUninstall(Box::new(request))
+            })
+        }
+    }
+}
+
+/// Where the image tree is staged before `oscdimg` packs it.
+pub fn staging_directory() -> PathBuf {
+    paths::store_dir().join("iso-stage")
+}
+
+fn require_device<'a>(inputs: &Inputs<'a>, message: &str) -> Result<&'a DriveInfo, Failure> {
+    inputs
+        .device
+        .ok_or_else(|| failure("PD-1001", message.to_string()))
+}
+
+fn volume_root(device: &DriveInfo) -> PathBuf {
+    let text = device.root.trim_end_matches('\\');
+    PathBuf::from(format!("{text}\\"))
+}
+
+/// The data volume of an already-prepared drive.
+///
+/// The device is preferred because it is live; the recorded letter is the
+/// fallback for when the stick has just been re-inserted and the drive list has
+/// not caught up.
+fn prepared_root(inputs: &Inputs<'_>, layout: PartitionMode) -> Result<PathBuf, Failure> {
+    if let Some(device) = inputs.device {
+        return Ok(volume_root(device));
+    }
+    let recorded = inputs.state.prepared_target.trim();
+    if recorded.is_empty() {
+        return Err(failure(
+            "PD-2001",
+            if layout == PartitionMode::Ventoy {
+                "找不到已制作的 Ventoy 启动盘，请重新插入设备"
+            } else {
+                "找不到已制作的启动盘，请重新插入设备"
+            },
+        ));
+    }
+    let letter = recorded.trim_end_matches('\\');
+    Ok(PathBuf::from(format!("{letter}\\")))
+}
+
+/// Whether a device is needed before a job can even be planned.
+pub fn requires_device(kind: JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::Create | JobKind::Repair | JobKind::Restore | JobKind::VentoyUpdate
+    )
+}
+
+/// The path the completion screen highlights, when there is one.
+pub fn reveal_target(request: &Request) -> Option<PathBuf> {
+    match request {
+        Request::BuildIso(iso) => Some(iso.output_path.clone()),
+        _ => None,
+    }
+}
+
+/// Whether a source file the job depends on is missing.
+///
+/// Checked before a job starts so the user hears about a stripped-down build
+/// before a drive has been wiped, rather than after.
+pub fn missing_payload(request: &Request) -> Option<String> {
+    let required: Vec<PathBuf> = match request {
+        Request::Create(_) | Request::Repair(_) | Request::BuildIso(_) => {
+            vec![paths::boot_dir()]
+        }
+        Request::Upgrade(_) => vec![paths::boot_wim()],
+        Request::LocalInstall(_) => vec![paths::boot_wim(), paths::boot_sdi()],
+        Request::Ventoy(_) => vec![paths::ventoy_executable()],
+        Request::Restore(_) | Request::LocalUninstall(_) => Vec::new(),
+    };
+    required
+        .into_iter()
+        .find(|path| !path.exists())
+        .map(|path| path.display().to_string())
+}
+
+/// Convenience for the front end: the folder an output path lives in.
+pub fn parent_of(path: &Path) -> PathBuf {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::CATALOGUE;
+    use crate::model::{BootType, CertPlan, ChecksumAlgorithm};
+    use std::fs as std_fs;
+
+    fn sandbox(tag: &str) -> PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "pandape-job-{tag}-{}-{}",
+            std::process::id(),
+            crate::os::timestamp_compact()
+        ));
+        let _ = std_fs::remove_dir_all(&dir);
+        std_fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn device(disk: i32, letter: char, root: &str) -> DriveInfo {
+        DriveInfo {
+            letter,
+            root: root.to_string(),
+            label: "TEST".to_string(),
+            file_system: "FAT32".to_string(),
+            model: "Test Stick".to_string(),
+            physical_disk: disk,
+            total_bytes: 32 * 1024 * 1024 * 1024,
+            free_bytes: 30 * 1024 * 1024 * 1024,
+            bus: device::BusType::Usb,
+            drive_type: 2,
+        }
+    }
+
+    fn create_request(mode: PartitionMode) -> Request {
+        let layout =
+            LayoutRequest::new(3, mode, FsType::Fat32, "PanDaPE-USB").with_boot_type(BootType::UsbHdd);
+        Request::Create(Box::new(Create {
+            layout,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: false,
+            second_certificate: false,
+            tools: ToolPaths::bundled(),
+        }))
+    }
+
+    /// The stage each action belongs to, in order — the shape a plan test reads.
+    fn stages(actions: &[Action]) -> Vec<Stage> {
+        actions.iter().map(Action::stage).collect()
+    }
+
+    fn captions(actions: &[Action]) -> Vec<String> {
+        actions.iter().map(Action::caption).collect()
+    }
+
+    #[test]
+    fn a_fresh_layout_runs_the_partition_plan_before_copying_anything() {
+        let request = create_request(PartitionMode::Double);
+        let actions = plan(&request).unwrap();
+
+        // Every `diskpart`/BOOTICE step comes first; the payload follows, and
+        // the boot manager goes on the EFI volume rather than the data volume.
+        assert_eq!(actions[0].stage(), Stage::Partition);
+        let last_run = actions
+            .iter()
+            .rposition(|action| matches!(action, Action::Run(_)))
+            .expect("the layout is described by commands");
+        for action in &actions[..=last_run] {
+            assert!(matches!(action, Action::Run(_)), "commands come first");
+        }
+        assert!(actions[last_run + 1..]
+            .iter()
+            .all(|action| matches!(action, Action::Copy { .. })));
+
+        let volumes: Vec<&Volume> = actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Copy { volume, .. } => Some(volume),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            volumes,
+            vec![&Volume::Root(PathBuf::from(r"E:\")), &Volume::Label("EFI")]
+        );
+    }
+
+    #[test]
+    fn the_single_partition_layout_has_no_efi_volume() {
+        let actions = plan(&create_request(PartitionMode::Single)).unwrap();
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::Copy {
+                    volume: Volume::Label(_),
+                    ..
+                }
+            )),
+            "a single-partition stick boots from the data volume: {:?}",
+            captions(&actions)
+        );
+    }
+
+    #[test]
+    fn the_multi_certificate_layout_writes_both_efi_volumes() {
+        let layout = LayoutRequest::new(3, PartitionMode::Triple, FsType::Fat32, "PanDaPE-USB")
+            .with_dual_cert(true);
+        let request = Request::Create(Box::new(Create {
+            layout,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: true,
+            second_certificate: true,
+            tools: ToolPaths::bundled(),
+        }));
+
+        let actions = plan(&request).unwrap();
+        let labels: Vec<&'static str> = actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Copy {
+                    volume: Volume::Label(label),
+                    ..
+                } => Some(*label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, vec![EFI_LABEL, EFI_EX_LABEL]);
+
+        // The second volume is written by the CA 2023 boot manager.
+        let second = actions
+            .iter()
+            .find(|action| {
+                matches!(
+                    action,
+                    Action::Copy {
+                        volume: Volume::Label(EFI_EX_LABEL),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        match second {
+            Action::Copy { entries, .. } => {
+                assert!(entries[0].source.ends_with("bootmgfw_EX.efi"));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn an_upgrade_replaces_the_kernel_where_the_layout_keeps_it() {
+        let single = Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Single,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: false,
+            refresh_external_config: false,
+        }));
+        let hidden = Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Double,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: false,
+            refresh_external_config: false,
+        }));
+
+        let single = plan(&single).unwrap();
+        let hidden = plan(&hidden).unwrap();
+
+        // The single-partition layout keeps the kernel on the user's own
+        // volume, the hidden layouts on the EFI volume.
+        assert!(matches!(
+            &single[0],
+            Action::Replace {
+                volume: Volume::Root(_),
+                relative,
+                ..
+            } if relative == &PathBuf::from(payload::KERNEL)
+        ));
+        assert!(matches!(
+            &hidden[0],
+            Action::Replace {
+                volume: Volume::Label("EFI"),
+                ..
+            }
+        ));
+
+        // Nothing is partitioned: an upgrade never touches the layout.
+        assert!(stages(&single)
+            .iter()
+            .all(|stage| *stage != Stage::Partition));
+    }
+
+    #[test]
+    fn an_upgrade_can_refresh_the_external_configuration() {
+        let with = Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Double,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: false,
+            refresh_external_config: true,
+        }));
+        let without = Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Double,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: false,
+            refresh_external_config: false,
+        }));
+
+        assert_eq!(plan(&with).unwrap().len(), plan(&without).unwrap().len() + 1);
+        assert!(captions(&plan(&with).unwrap())
+            .iter()
+            .any(|caption| caption == "更新外部配置"));
+    }
+
+    #[test]
+    fn only_the_actions_with_a_source_that_may_be_absent_are_optional() {
+        let actions = plan(&create_request(PartitionMode::Double)).unwrap();
+        // A fresh layout has nothing optional: every entry must be there.
+        assert!(actions.iter().all(|action| !matches!(
+            action,
+            Action::Replace { optional: true, .. }
+        )));
+
+        let upgrade = plan(&Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Single,
+            data_root: PathBuf::from(r"E:\"),
+            ca_2023: false,
+            refresh_external_config: true,
+        })))
+        .unwrap();
+        let optional: Vec<bool> = upgrade
+            .iter()
+            .filter_map(|action| match action {
+                Action::Replace { optional, .. } => Some(*optional),
+                _ => None,
+            })
+            .collect();
+        // The kernel is mandatory; the descriptor and the external
+        // configuration are not, because their absence does not stop a boot.
+        assert_eq!(optional, vec![false, true, true]);
+    }
+
+    #[test]
+    fn a_repair_only_rewrites_the_boot_files() {
+        let actions = plan(&Request::Repair(Box::new(Repair {
+            data_root: PathBuf::from(r"E:\"),
+        })))
+        .unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(stages(&actions), vec![Stage::CopyFiles]);
+        assert_eq!(captions(&actions), vec!["重写引导文件".to_string()]);
+    }
+
+    #[test]
+    fn restoring_leaves_one_ordinary_volume() {
+        let actions = plan(&Request::Restore(Box::new(Restore {
+            disk_index: 1,
+            label: "BACKUP".to_string(),
+            fs: FsType::Ntfs,
+            tools: ToolPaths::bundled(),
+        })))
+        .unwrap();
+
+        assert_eq!(actions.len(), 1, "restoring is a single diskpart script");
+        assert_eq!(stages(&actions), vec![Stage::Cleanup]);
+        match &actions[0] {
+            Action::Run(step) => {
+                let script = step.command.stdin.as_deref().unwrap();
+                assert!(script.contains("select disk 1"), "got {script}");
+                assert!(script.contains("clean"), "got {script}");
+                assert!(script.contains(r#"format fs=ntfs label="BACKUP""#));
+            }
+            other => panic!("expected a command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ventoy_update_is_a_single_action_that_drives_itself() {
+        let request = Request::Ventoy(Box::new(VentoyRequest::new(
+            ventoy::Action::Upgrade,
+            Target::DriveLetter('E'),
+        )));
+        let actions = plan(&request).unwrap();
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(actions[0], Action::Ventoy(_)));
+        assert_eq!(actions[0].caption(), "正在更新 Ventoy 组件");
+    }
+
+    #[test]
+    fn an_iso_is_refused_before_a_single_byte_is_staged() {
+        // Planning is total: it either lays out the whole run or refuses. Packing
+        // needs the bundled boot images, and a test machine has none, so the
+        // refusal lands while planning — before the staging copy has written
+        // anything. That is the whole point of planning first: a missing
+        // oscdimg is not discovered after several hundred megabytes have been
+        // staged and then thrown away again.
+        let stage = sandbox("iso-stage");
+        let mut request = IsoRequest::new(&stage, stage.join("out.iso"), "PanDaPE-ISO");
+        request.write_checksum = true;
+
+        match plan(&Request::BuildIso(Box::new(request.clone()))) {
+            Err(failure) => {
+                assert_eq!(failure.code(), "PD-3002");
+                let detail = failure.context.detail.unwrap_or_default();
+                assert!(
+                    detail.contains("etfsboot.com"),
+                    "the failure has to name the file that is missing, got {detail}"
+                );
+            }
+            Ok(actions) => panic!("expected the missing boot image to be noticed: {actions:?}"),
+        }
+
+        assert!(
+            !request.output_path.exists(),
+            "planning must never produce an image"
+        );
+        let _ = std_fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn the_checksum_side_car_follows_the_choice_on_the_iso_page() {
+        let stage = sandbox("iso-nodigest");
+        let mut request = IsoRequest::new(&stage, stage.join("out.iso"), "PanDaPE-ISO");
+
+        request.write_checksum = false;
+        assert!(
+            digest_for(&request).is_none(),
+            "no side-car was asked for, so the packer runs alone"
+        );
+
+        request.write_checksum = true;
+        request.checksum = ChecksumAlgorithm::Md5;
+        let digest = digest_for(&request).expect("the side-car travels with the packer");
+        assert_eq!(digest.checksum_path(), stage.join("out.iso.md5"));
+        assert_eq!(digest.output_path, request.output_path);
+
+        let _ = std_fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn every_code_the_engine_can_raise_exists_in_the_catalogue() {
+        let jobs = [
+            JobKind::Create,
+            JobKind::Upgrade,
+            JobKind::Repair,
+            JobKind::VentoyUpdate,
+            JobKind::Restore,
+            JobKind::BuildIso,
+            JobKind::LocalInstall,
+            JobKind::LocalUninstall,
+        ];
+        let stages = [
+            Stage::Probe,
+            Stage::Elevation,
+            Stage::Preflight,
+            Stage::Partition,
+            Stage::Format,
+            Stage::WriteBoot,
+            Stage::CopyFiles,
+            Stage::Cleanup,
+            Stage::BuildImage,
+            Stage::Verify,
+            Stage::RegisterBoot,
+            Stage::External,
+        ];
+        for job in jobs {
+            for stage in stages {
+                let code = code_for(job, stage);
+                assert!(
+                    CATALOGUE.iter().any(|entry| entry.code == code),
+                    "{job} at {stage:?} maps to {code}, which is not in the catalogue"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_error_code_follows_the_stage_that_failed() {
+        // The same command failing during a fresh layout and during an upgrade
+        // is not the same problem for the user.
+        assert_eq!(code_for(JobKind::Create, Stage::Partition), "PD-1005");
+        assert_eq!(code_for(JobKind::Create, Stage::Format), "PD-1006");
+        assert_eq!(code_for(JobKind::Create, Stage::WriteBoot), "PD-1007");
+        assert_eq!(code_for(JobKind::Upgrade, Stage::WriteBoot), "PD-2002");
+        assert_eq!(code_for(JobKind::BuildIso, Stage::BuildImage), "PD-3002");
+        assert_eq!(code_for(JobKind::BuildIso, Stage::Verify), "PD-3003");
+        assert_eq!(code_for(JobKind::LocalInstall, Stage::RegisterBoot), "PD-5001");
+    }
+
+    #[test]
+    fn a_job_whose_device_is_missing_is_refused_before_planning() {
+        let preferences = Preferences::default();
+        let state = AppState::default();
+        let inputs = Inputs {
+            preferences: &preferences,
+            state: &state,
+            device: None,
+        };
+
+        for kind in [
+            JobKind::Create,
+            JobKind::Repair,
+            JobKind::Restore,
+            JobKind::VentoyUpdate,
+        ] {
+            let error = build(kind, &inputs).unwrap_err();
+            assert_eq!(error.code(), "PD-1001", "{kind} should ask for a device");
+            assert!(requires_device(kind));
+        }
+
+        // An upgrade is refused for a different reason: there is nothing on the
+        // drive to upgrade.
+        let error = build(JobKind::Upgrade, &inputs).unwrap_err();
+        assert_eq!(error.code(), "PD-2001");
+        assert!(!requires_device(JobKind::Upgrade));
+    }
+
+    #[test]
+    fn building_a_fresh_layout_reads_the_form_and_never_the_catalogue_defaults() {
+        let mut preferences = Preferences::default();
+        preferences.partition_mode = PartitionMode::Triple;
+        preferences.cert_plan = CertPlan::MultiCert;
+        preferences.boot_type = BootType::UsbZip;
+        preferences.usb_label = "我的盘".to_string();
+        preferences.set_fs_type(FsType::Ntfs);
+        let state = AppState::default();
+        let stick = device(2, 'F', r"F:\");
+
+        let request = build(
+            JobKind::Create,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: Some(&stick),
+            },
+        )
+        .unwrap();
+
+        match request {
+            Request::Create(create) => {
+                assert_eq!(create.layout.disk_index, 2, "the physical disk, not the letter");
+                assert_eq!(create.layout.mode, PartitionMode::Triple);
+                assert_eq!(create.layout.data_label, "我的盘");
+                assert_eq!(create.layout.fs, FsType::Ntfs);
+                assert_eq!(create.layout.boot_type, BootType::UsbZip);
+                assert!(create.second_certificate);
+                assert!(create.ca_2023);
+                assert_eq!(create.data_root, PathBuf::from(r"F:\"));
+            }
+            other => panic!("expected a create request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn building_an_upgrade_uses_the_layout_already_on_the_drive() {
+        let mut preferences = Preferences::default();
+        preferences.partition_mode = PartitionMode::Single;
+        let mut state = AppState::default();
+        state.prepared = true;
+        state.prepared_mode = Some(PartitionMode::Double);
+        state.prepared_target = "G:".to_string();
+
+        // No device in the list: the recorded letter has to carry it.
+        let request = build(
+            JobKind::Upgrade,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap();
+
+        match request {
+            Request::Upgrade(upgrade) => {
+                assert_eq!(
+                    upgrade.layout,
+                    PartitionMode::Double,
+                    "the drive decides where the kernel is, not the form"
+                );
+                assert_eq!(upgrade.data_root, PathBuf::from(r"G:\"));
+            }
+            other => panic!("expected an upgrade request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn building_a_restore_keeps_the_volume_files_are_kept_on() {
+        let mut preferences = Preferences::default();
+        preferences.usb_label = "BACKUP".to_string();
+        let state = AppState::default();
+        let stick = device(1, 'H', r"H:\");
+
+        let request = build(
+            JobKind::Restore,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: Some(&stick),
+            },
+        )
+        .unwrap();
+
+        match request {
+            Request::Restore(restore) => {
+                assert_eq!(restore.disk_index, 1);
+                assert_eq!(restore.label, "BACKUP");
+            }
+            other => panic!("expected a restore request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn simulating_is_not_the_engines_business() {
+        let preferences = Preferences::default();
+        let state = AppState::default();
+        let error = build(
+            JobKind::Simulate,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "PD-1001");
+    }
+
+    #[test]
+    fn an_empty_output_path_is_refused_for_an_iso() {
+        let mut preferences = Preferences::default();
+        preferences.iso_output = "   ".to_string();
+        let state = AppState::default();
+        let error = build(
+            JobKind::BuildIso,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "PD-3001");
+
+        preferences.iso_output = r"D:\输出\x.iso".to_string();
+        let request = build(
+            JobKind::BuildIso,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap();
+        match request {
+            Request::BuildIso(iso) => {
+                assert_eq!(iso.output_path, PathBuf::from(r"D:\输出\x.iso"));
+                assert_eq!(iso.volume_label, preferences.iso_label);
+                assert_eq!(iso.source_dir, staging_directory());
+            }
+            other => panic!("expected an image request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_local_mode_request_carries_the_bundled_kernel() {
+        let mut preferences = Preferences::default();
+        preferences.local_menu_name = "维护系统".to_string();
+        preferences.local_wait_seconds = 9;
+        let state = AppState::default();
+
+        for kind in [JobKind::LocalInstall, JobKind::LocalUninstall] {
+            let request = build(
+                kind,
+                &Inputs {
+                    preferences: &preferences,
+                    state: &state,
+                    device: None,
+                },
+            )
+            .unwrap();
+            let inner = match &request {
+                Request::LocalInstall(local) | Request::LocalUninstall(local) => local,
+                other => panic!("expected a local-mode request, got {other:?}"),
+            };
+            assert_eq!(inner.menu_name, "维护系统");
+            assert_eq!(inner.wait_seconds, 9);
+            assert_eq!(inner.source_wim, paths::boot_wim());
+            assert!(inner.install_directory.is_absolute());
+        }
+    }
+
+    #[test]
+    fn a_missing_payload_is_noticed_before_a_drive_is_touched() {
+        // The test machine has no `Bin` folder next to the executable, which is
+        // exactly the situation this guard exists for.
+        let request = create_request(PartitionMode::Double);
+        assert!(missing_payload(&request).is_some());
+
+        // Restoring writes no bundled file at all, so it is always allowed.
+        let restore = Request::Restore(Box::new(Restore {
+            disk_index: 0,
+            label: "X".to_string(),
+            fs: FsType::Fat32,
+            tools: ToolPaths::bundled(),
+        }));
+        assert!(missing_payload(&restore).is_none());
+    }
+
+    #[test]
+    fn the_output_folder_is_what_the_completion_screen_reveals() {
+        let request = Request::BuildIso(Box::new(IsoRequest::new(
+            r"C:\stage",
+            r"D:\输出\x.iso",
+            "PanDaPE-ISO",
+        )));
+        assert_eq!(
+            reveal_target(&request),
+            Some(PathBuf::from(r"D:\输出\x.iso"))
+        );
+        assert_eq!(parent_of(Path::new(r"D:\输出\x.iso")), PathBuf::from(r"D:\输出"));
+        // A bare file name has no parent, and the folder to open is the
+        // current one.
+        assert_eq!(parent_of(Path::new("x.iso")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn a_volume_is_resolved_by_its_label_and_says_so_when_it_is_missing() {
+        // Nothing on this machine is labelled this, so the failure is the one
+        // the user would see if `diskpart` had quietly created nothing.
+        let error = Volume::Label("__PANDAPE_NO_SUCH_VOLUME__")
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code(), "PD-1005");
+        assert!(error
+            .context
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("__PANDAPE_NO_SUCH_VOLUME__"));
+
+        // A root is already known and needs no lookup.
+        assert_eq!(
+            Volume::Root(PathBuf::from(r"E:\")).resolve().unwrap(),
+            PathBuf::from(r"E:\")
+        );
+    }
+
+    #[test]
+    fn executing_a_job_reports_every_phase_in_order() {
+        // Nothing here may be allowed to reach a real tool: a restore would
+        // hand `diskpart` a `clean` on a physical disk, and a test must never
+        // be able to wipe the machine it runs on. The Ventoy path is used
+        // instead because it refuses before launching anything when the
+        // bundled `Ventoy2Disk.exe` is absent, which it always is here.
+        let request = Request::Ventoy(Box::new(VentoyRequest::new(
+            ventoy::Action::Upgrade,
+            Target::DriveLetter('E'),
+        )));
+
+        let mut seen: Vec<f32> = Vec::new();
+        let mut captions: Vec<String> = Vec::new();
+        let outcome = execute(&request, &mut |progress| {
+            seen.push(progress.percent);
+            captions.push(progress.caption);
+        });
+
+        let error = outcome.expect_err("the bundled Ventoy is not present to run");
+        assert_eq!(error.code(), "PD-1007");
+        assert!(!seen.is_empty(), "the caption is shown before the command");
+        assert!(
+            seen.windows(2).all(|pair| pair[0] <= pair[1]),
+            "progress must never go backwards: {seen:?}"
+        );
+        assert!(seen.iter().all(|value| (0.0..=1.0).contains(value)));
+        assert_eq!(captions[0], "正在更新 Ventoy 组件");
+    }
+
+    #[test]
+    fn a_job_with_nothing_to_do_still_reports_completion() {
+        let request = Request::Repair(Box::new(Repair {
+            data_root: sandbox("repair"),
+        }));
+        let mut last = Progress::new("", 0.0);
+        // The payload is absent, so this fails — after reporting the copy.
+        let outcome = execute(&request, &mut |progress| last = progress);
+        assert!(outcome.is_err());
+        assert_eq!(last.caption, "重写引导文件");
+        assert_eq!(last.percent, 0.0);
+        let _ = std_fs::remove_dir_all(match &request {
+            Request::Repair(repair) => repair.data_root.clone(),
+            _ => unreachable!(),
+        });
+    }
+}

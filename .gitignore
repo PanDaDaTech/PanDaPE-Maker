@@ -1,30 +1,29 @@
-# CMake / Visual Studio output
-/out/
-/build/
-/.vs/
-/CMakeUserPresets.json
-
-# NuGet packages and generated artifacts
-/packages/
-*.nupkg
-*.snupkg
-
-# Visual Studio user state
-*.suo
-*.user
-*.VC.db
-*.VC.VC.opendb
-
-# Compiler output
-*.obj
+# Rust build output
+/target/
+**/*.rs.bk
 *.pdb
 *.ilk
-*.exe
-*.dll
-*.lib
-*.exp
 
-# OS / editor files
+# Cargo local overrides
+.cargo/config.toml
+
+# Packaged release output
+/dist/
+/out/
+
+# Local-only scratch from the porting sessions. `_t.ps1` drives a GNU-target
+# test run on a machine with no MSVC linker; it hard-codes this machine's
+# toolchain path, so it is a working aid rather than part of the project.
+/_*.ps1
+/_*.txt
+
+# IDE / editor state
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS noise
 .DS_Store
 Thumbs.db
-.vscode/
+desktop.ini

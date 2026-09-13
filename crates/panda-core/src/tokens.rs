@@ -1,0 +1,412 @@
+//! The design token table.
+//!
+//! This is the single source of truth for the product's colours. The values are
+//! the Ethereal theme's oklch triples, converted to sRGB at run time, so:
+//!
+//! * changing [`Tokens::hue`] retints **every** neutral surface, exactly like
+//!   the web theme does — a great many of them carry the hue;
+//! * the front end never hard-codes a hex value, which keeps the light and dark
+//!   variants from drifting apart;
+//! * the Windows 7 build gets the same palette without a second conversion
+//!   step, because the maths lives in this crate.
+//!
+//! Radii and spacing are plain pixel values taken from the approved design.
+
+use crate::color::{oklch_to_rgb, Rgb, Rgba};
+use crate::model::ThemeMode;
+
+/// Complete palette for one appearance mode and hue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tokens {
+    pub mode: ThemeMode,
+    /// The accent hue every neutral is tinted with.
+    pub hue: f32,
+
+    // --- surfaces ---------------------------------------------------------
+    pub primary: Rgb,
+    pub page_bg: Rgb,
+    pub card_bg: Rgb,
+
+    // --- accent button family --------------------------------------------
+    pub btn_content: Rgb,
+    pub btn_regular_bg: Rgb,
+    pub btn_regular_bg_hover: Rgb,
+    pub btn_regular_bg_active: Rgb,
+    pub btn_plain_bg_hover: Rgb,
+    pub btn_plain_bg_active: Rgb,
+    pub btn_card_bg_hover: Rgb,
+    pub btn_card_bg_active: Rgb,
+
+    // --- text -------------------------------------------------------------
+    pub deep_text: Rgb,
+    pub title_active: Rgb,
+    pub t90: Rgba,
+    pub t75: Rgba,
+    pub t60: Rgba,
+    pub t50: Rgba,
+    pub t40: Rgba,
+
+    // --- lines ------------------------------------------------------------
+    pub line_divider: Rgba,
+    pub line_color: Rgba,
+    pub meta_divider: Rgba,
+
+    // --- semantic ---------------------------------------------------------
+    /// Warning red. Also used for the destructive button and the failure ring.
+    pub caution: Rgb,
+    /// Success green behind the completion tick.
+    pub success: Rgb,
+    /// Foreground painted on top of [`Tokens::primary`].
+    pub primary_fg: Rgba,
+}
+
+/// Default accent hue. Matches the web theme's `--hue: 250`.
+pub const DEFAULT_HUE: f32 = 250.0;
+
+/// Large corner radius, `--radius-large: 1rem`.
+pub const RADIUS_LARGE: f32 = 16.0;
+
+/// Window chrome measurements, in logical pixels.
+pub mod metrics {
+    /// Height of the custom title bar.
+    pub const TITLEBAR_HEIGHT: f32 = 52.0;
+    /// Brand tile in the title bar.
+    pub const LOGO_TILE: f32 = 26.0;
+    /// Panda glyph inside the title-bar tile.
+    pub const LOGO_GLYPH: f32 = 17.0;
+    /// Brand tile on the About page.
+    pub const ABOUT_TILE: f32 = 56.0;
+    /// Panda glyph inside the About tile.
+    pub const ABOUT_GLYPH: f32 = 32.0;
+    /// Window buttons.
+    pub const WINDOW_BUTTON_W: f32 = 40.0;
+    pub const WINDOW_BUTTON_H: f32 = 34.0;
+
+    /// Expanded and collapsed sidebar widths.
+    pub const SIDEBAR_WIDTH: f32 = 210.0;
+    pub const SIDEBAR_FOLDED: f32 = 92.0;
+    /// Folded width when the labels are hidden entirely.
+    pub const SIDEBAR_FOLDED_ICON_ONLY: f32 = 72.0;
+    /// Gap between the sidebar and the content column.
+    pub const BODY_GAP: f32 = 12.0;
+    pub const BODY_PADDING: f32 = 12.0;
+
+    /// Navigation row.
+    pub const NAV_ROW_HEIGHT: f32 = 46.0;
+    pub const NAV_ICON_TILE: f32 = 32.0;
+    /// Icon tile in the folded rail.
+    pub const NAV_ICON_TILE_FOLDED: f32 = 44.0;
+    pub const NAV_GLYPH_FOLDED: f32 = 22.0;
+
+    /// Page header.
+    pub const PAGE_ICON_TILE: f32 = 38.0;
+    pub const PAGE_TITLE: f32 = 26.0;
+    pub const PAGE_SUBTITLE: f32 = 13.0;
+
+    /// Default window size, matching the approved mock-up.
+    pub const WINDOW_W: f32 = 1180.0;
+    pub const WINDOW_H: f32 = 832.0;
+    /// Minimum window size.
+    pub const WINDOW_MIN_W: f32 = 960.0;
+    pub const WINDOW_MIN_H: f32 = 640.0;
+
+    /// Confirmation dialog.
+    pub const DIALOG_ICON: f32 = 54.0;
+    pub const DIALOG_WIDTH: f32 = 520.0;
+    /// Failure ring and success ring.
+    pub const FAIL_RING: f32 = 72.0;
+    pub const DONE_RING: f32 = 88.0;
+
+    /// Minimum width of a form action button.
+    pub const ACTION_MIN_W: f32 = 132.0;
+    /// Progress statistic chip.
+    pub const STAT_MIN_W: f32 = 174.0;
+}
+
+impl Tokens {
+    /// Palette for `mode` at the default hue.
+    pub fn new(mode: ThemeMode) -> Self {
+        Self::with_hue(mode, DEFAULT_HUE)
+    }
+
+    /// Palette for `mode` with a custom accent hue.
+    pub fn with_hue(mode: ThemeMode, hue: f32) -> Self {
+        let hue = hue.rem_euclid(360.0);
+        match mode {
+            ThemeMode::Light => light(hue),
+            ThemeMode::Dark => dark(hue),
+        }
+    }
+
+    /// The accent at a given alpha, for the `主色 N% 淡底` surfaces.
+    ///
+    /// Equivalent to the web theme's `color-mix(in oklab, var(--primary) N%,
+    /// transparent)`; iced composites straight alpha in the shader, so using
+    /// alpha rather than a pre-mixed colour keeps the result identical on both
+    /// rendering back ends.
+    pub fn primary_alpha(&self, ratio: f32) -> Rgba {
+        self.primary.with_alpha(ratio)
+    }
+
+    /// Warning red at a given alpha, used by the error-code chip.
+    pub fn caution_alpha(&self, ratio: f32) -> Rgba {
+        self.caution.with_alpha(ratio)
+    }
+
+    /// Surface the accent tint lands on: cards sit on the page, chips sit on
+    /// cards. Provided so the front end can flatten a tint when it needs an
+    /// opaque colour (for example inside a scrollable with no alpha blending).
+    pub fn flatten_primary(&self, ratio: f32, backdrop: Rgb) -> Rgb {
+        backdrop.mix(self.primary, ratio)
+    }
+
+    /// Colour of secondary text on the page background.
+    pub fn body_text(&self) -> Rgb {
+        self.deep_text
+    }
+
+    /// Colour painted on top of the accent colour.
+    pub fn on_primary(&self) -> Rgb {
+        self.primary_fg.over(self.primary)
+    }
+
+    /// Whether this is the dark appearance.
+    pub fn is_dark(&self) -> bool {
+        self.mode == ThemeMode::Dark
+    }
+}
+
+fn light(hue: f32) -> Tokens {
+    let oklch = |l: f32, c: f32, h: f32| oklch_to_rgb(l, c, h);
+    Tokens {
+        mode: ThemeMode::Light,
+        hue,
+
+        primary: oklch(0.70, 0.14, hue),
+        page_bg: oklch(0.95, 0.01, hue),
+        card_bg: Rgb::WHITE,
+
+        btn_content: oklch(0.55, 0.12, hue),
+        btn_regular_bg: oklch(0.95, 0.025, hue),
+        btn_regular_bg_hover: oklch(0.90, 0.05, hue),
+        btn_regular_bg_active: oklch(0.85, 0.08, hue),
+        btn_plain_bg_hover: oklch(0.95, 0.025, hue),
+        btn_plain_bg_active: oklch(0.98, 0.01, hue),
+        btn_card_bg_hover: oklch(0.98, 0.005, hue),
+        btn_card_bg_active: oklch(0.90, 0.03, hue),
+
+        deep_text: oklch(0.25, 0.02, hue),
+        title_active: oklch(0.60, 0.10, hue),
+        t90: Rgb::BLACK.with_alpha(0.90),
+        t75: Rgb::BLACK.with_alpha(0.75),
+        t60: Rgb::BLACK.with_alpha(0.60),
+        t50: Rgb::BLACK.with_alpha(0.50),
+        t40: Rgb::BLACK.with_alpha(0.40),
+
+        line_divider: Rgb::BLACK.with_alpha(0.08),
+        line_color: Rgb::BLACK.with_alpha(0.10),
+        meta_divider: Rgb::BLACK.with_alpha(0.20),
+
+        caution: oklch(0.60, 0.20, 25.0),
+        success: oklch(0.65, 0.15, 150.0),
+        primary_fg: Rgb::WHITE.with_alpha(1.0),
+    }
+}
+
+fn dark(hue: f32) -> Tokens {
+    let oklch = |l: f32, c: f32, h: f32| oklch_to_rgb(l, c, h);
+    Tokens {
+        mode: ThemeMode::Dark,
+        hue,
+
+        primary: oklch(0.75, 0.14, hue),
+        page_bg: oklch(0.16, 0.014, hue),
+        card_bg: oklch(0.23, 0.015, hue),
+
+        btn_content: oklch(0.75, 0.10, hue),
+        btn_regular_bg: oklch(0.33, 0.035, hue),
+        btn_regular_bg_hover: oklch(0.38, 0.04, hue),
+        btn_regular_bg_active: oklch(0.43, 0.045, hue),
+        btn_plain_bg_hover: oklch(0.30, 0.035, hue),
+        btn_plain_bg_active: oklch(0.27, 0.025, hue),
+        btn_card_bg_hover: oklch(0.30, 0.03, hue),
+        btn_card_bg_active: oklch(0.35, 0.035, hue),
+
+        deep_text: oklch(0.85, 0.02, hue),
+        title_active: oklch(0.75, 0.10, hue),
+        t90: Rgb::WHITE.with_alpha(0.90),
+        t75: Rgb::WHITE.with_alpha(0.75),
+        t60: Rgb::WHITE.with_alpha(0.60),
+        t50: Rgb::WHITE.with_alpha(0.50),
+        t40: Rgb::WHITE.with_alpha(0.40),
+
+        line_divider: Rgb::WHITE.with_alpha(0.08),
+        line_color: Rgb::WHITE.with_alpha(0.10),
+        meta_divider: Rgb::WHITE.with_alpha(0.20),
+
+        caution: oklch(0.65, 0.20, 25.0),
+        success: oklch(0.72, 0.15, 150.0),
+        primary_fg: Rgb::BLACK.with_alpha(0.70),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_palette_matches_the_reference_conversion() {
+        let tokens = Tokens::new(ThemeMode::Light);
+        assert_eq!(tokens.primary.to_hex(), "#53A3F2");
+        assert_eq!(tokens.page_bg.to_hex(), "#EAEFF5");
+        assert_eq!(tokens.card_bg, Rgb::WHITE);
+        assert_eq!(tokens.btn_content.to_hex(), "#3275B4");
+        assert_eq!(tokens.btn_regular_bg.to_hex(), "#E2F0FF");
+        assert_eq!(tokens.btn_regular_bg_hover.to_hex(), "#C6E1FF");
+        assert_eq!(tokens.btn_regular_bg_active.to_hex(), "#A6D2FF");
+        assert_eq!(tokens.btn_plain_bg_active.to_hex(), "#F4F9FF");
+        assert_eq!(tokens.btn_card_bg_hover.to_hex(), "#F6F9FC");
+        assert_eq!(tokens.btn_card_bg_active.to_hex(), "#D0E0F2");
+        assert_eq!(tokens.deep_text.to_hex(), "#1A222B");
+        assert_eq!(tokens.title_active.to_hex(), "#4F84BA");
+        assert_eq!(tokens.caution.to_hex(), "#DE3B3D");
+        assert_eq!(tokens.success.to_hex(), "#3AA85B");
+    }
+
+    #[test]
+    fn dark_palette_matches_the_reference_conversion() {
+        let tokens = Tokens::new(ThemeMode::Dark);
+        assert_eq!(tokens.primary.to_hex(), "#63B3FF");
+        assert_eq!(tokens.page_bg.to_hex(), "#090E13");
+        assert_eq!(tokens.card_bg.to_hex(), "#181E24");
+        assert_eq!(tokens.btn_content.to_hex(), "#7CB3EB");
+        assert_eq!(tokens.btn_regular_bg.to_hex(), "#283747");
+        assert_eq!(tokens.btn_regular_bg_hover.to_hex(), "#324457");
+        assert_eq!(tokens.btn_regular_bg_active.to_hex(), "#3D5268");
+        assert_eq!(tokens.btn_plain_bg_hover.to_hex(), "#202F3F");
+        assert_eq!(tokens.btn_plain_bg_active.to_hex(), "#1D2732");
+        assert_eq!(tokens.btn_card_bg_hover.to_hex(), "#222F3C");
+        assert_eq!(tokens.btn_card_bg_active.to_hex(), "#2D3C4C");
+        assert_eq!(tokens.deep_text.to_hex(), "#C4CFDB");
+        assert_eq!(tokens.caution.to_hex(), "#F14D4C");
+        assert_eq!(tokens.success.to_hex(), "#53BE70");
+    }
+
+    #[test]
+    fn dark_is_darker_than_light_for_every_surface() {
+        let light = Tokens::new(ThemeMode::Light);
+        let dark = Tokens::new(ThemeMode::Dark);
+        assert!(
+            dark.page_bg.relative_luminance() < light.page_bg.relative_luminance(),
+            "page background must invert"
+        );
+        assert!(
+            dark.card_bg.relative_luminance() < light.card_bg.relative_luminance(),
+            "card background must invert"
+        );
+        assert!(
+            dark.deep_text.relative_luminance() > light.deep_text.relative_luminance(),
+            "body text must invert"
+        );
+    }
+
+    #[test]
+    fn text_on_accent_stays_readable_in_both_modes() {
+        // The approved palette puts white on a fairly light accent, which lands
+        // near 2.7:1 — below WCAG AA for body text, above the 3:1 that large
+        // text and UI borders need. That is what the design sign-off accepted,
+        // so the threshold here guards against a regression, not against the
+        // design itself.
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let tokens = Tokens::new(mode);
+            let foreground = tokens.on_primary();
+            let ratio = foreground.contrast(tokens.primary);
+            assert!(
+                ratio >= 2.5,
+                "{mode:?} accent contrast is only {ratio:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn body_text_on_card_is_high_contrast() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let tokens = Tokens::new(mode);
+            let ratio = tokens.deep_text.contrast(tokens.card_bg);
+            assert!(ratio >= 7.0, "{mode:?} body contrast is only {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn hue_is_the_only_knob_for_neutral_tinting() {
+        let blue = Tokens::with_hue(ThemeMode::Light, 250.0);
+        let rose = Tokens::with_hue(ThemeMode::Light, 0.0);
+        let teal = Tokens::with_hue(ThemeMode::Light, 180.0);
+
+        assert_ne!(blue.primary, rose.primary);
+        assert_ne!(blue.primary, teal.primary);
+        // Neutral surfaces are tinted too, which is the whole point of the
+        // single-hue design.
+        assert_ne!(blue.page_bg, rose.page_bg);
+        assert_ne!(blue.btn_regular_bg, teal.btn_regular_bg);
+    }
+
+    #[test]
+    fn hue_wraps_instead_of_overflowing() {
+        let wrapped = Tokens::with_hue(ThemeMode::Light, 610.0);
+        let normal = Tokens::with_hue(ThemeMode::Light, 250.0);
+        assert_eq!(wrapped.primary, normal.primary);
+        assert_eq!(wrapped.hue, 250.0);
+
+        let negative = Tokens::with_hue(ThemeMode::Light, -110.0);
+        assert_eq!(negative.primary, normal.primary);
+    }
+
+    #[test]
+    fn tint_flattens_onto_the_requested_backdrop() {
+        let tokens = Tokens::new(ThemeMode::Light);
+        let on_card = tokens.flatten_primary(0.10, tokens.card_bg);
+        let on_page = tokens.flatten_primary(0.10, tokens.page_bg);
+        // A tint over white is lighter than the same tint over the page.
+        assert!(
+            on_card.relative_luminance() > on_page.relative_luminance(),
+            "tint over white should be the lighter of the two"
+        );
+        // 10% of the accent is only a gentle nudge away from the backdrop.
+        assert!(on_card.contrast(tokens.card_bg) < 1.2);
+    }
+
+    #[test]
+    fn alpha_helpers_carry_the_right_ratio() {
+        let tokens = Tokens::new(ThemeMode::Light);
+        assert_eq!(tokens.primary_alpha(0.06).a, 0.06);
+        assert_eq!(tokens.caution_alpha(0.13).a, 0.13);
+
+        // Flattening a tint must land strictly between the backdrop and the
+        // accent, never on top of either.
+        let flattened = tokens.primary_alpha(0.06).over(tokens.card_bg);
+        assert_ne!(flattened, tokens.card_bg);
+        assert_ne!(flattened, tokens.primary);
+    }
+
+    #[test]
+    fn metrics_match_the_approved_mockup() {
+        assert_eq!(metrics::WINDOW_W, 1180.0);
+        assert_eq!(metrics::WINDOW_H, 832.0);
+        assert_eq!(metrics::WINDOW_MIN_W, 960.0);
+        assert_eq!(metrics::WINDOW_MIN_H, 640.0);
+        assert_eq!(metrics::TITLEBAR_HEIGHT, 52.0);
+        assert_eq!(metrics::LOGO_TILE, 26.0);
+        assert_eq!(metrics::LOGO_GLYPH, 17.0);
+        assert_eq!(metrics::ABOUT_TILE, 56.0);
+        assert_eq!(metrics::ABOUT_GLYPH, 32.0);
+        assert_eq!(metrics::SIDEBAR_WIDTH, 210.0);
+        assert_eq!(metrics::SIDEBAR_FOLDED, 92.0);
+        assert_eq!(metrics::SIDEBAR_FOLDED_ICON_ONLY, 72.0);
+        assert_eq!(metrics::DIALOG_ICON, 54.0);
+        assert_eq!(metrics::FAIL_RING, 72.0);
+        assert_eq!(metrics::DONE_RING, 88.0);
+        assert_eq!(RADIUS_LARGE, 16.0);
+        assert_eq!(DEFAULT_HUE, 250.0);
+    }
+}

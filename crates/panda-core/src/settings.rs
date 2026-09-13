@@ -1,0 +1,915 @@
+//! Persistent preferences and last-run state.
+//!
+//! Two files are kept apart on purpose:
+//!
+//! * `config.json` — what the user chose. Portable first: written next to the
+//!   executable when that directory is writable, otherwise under
+//!   `%APPDATA%\PanDaPE`.
+//! * `state.json` — what the tool last did (which drive was prepared, which
+//!   kernel version went onto it). This drives the "已完成" card and the
+//!   in-place upgrade offer, so it must never be conflated with preferences.
+//!
+//! Both are written atomically: a temporary file is fully flushed and then
+//! renamed over the target, so an interrupted write cannot leave a truncated
+//! configuration behind. `config.bak.json` keeps the previous good copy.
+
+use crate::json::{self, Object, Value};
+use crate::model::{
+    BootType, CertPlan, ChecksumAlgorithm, FoldText, FsType, JobKind, LogLevel, LogLimitMb,
+    PartitionMode, SidebarStyle, ThemeMode,
+};
+use crate::tokens::DEFAULT_HUE;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Everything the settings page can change, plus the form defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preferences {
+    // --- appearance -------------------------------------------------------
+    pub theme: ThemeMode,
+    pub hue: f32,
+    pub corner_scale: f32,
+
+    // --- interface --------------------------------------------------------
+    pub sidebar: SidebarStyle,
+    pub fold_text: FoldText,
+    pub sidebar_folded: bool,
+    pub animate: bool,
+
+    // --- devices ----------------------------------------------------------
+    /// When off, only removable devices up to 256 GB are listed.
+    pub show_all_devices: bool,
+
+    // --- logging ----------------------------------------------------------
+    pub log_level: LogLevel,
+    pub log_limit: LogLimitMb,
+
+    // --- USB page defaults ------------------------------------------------
+    pub cert_plan: CertPlan,
+    pub partition_mode: PartitionMode,
+    pub boot_type: BootType,
+    pub fs_type: FsType,
+    /// Remembers the file system chosen for the two- and three-partition
+    /// layouts, so switching to single-partition and back does not lose it.
+    pub fs_memory: FsType,
+    pub usb_label: String,
+
+    // --- ISO page defaults ------------------------------------------------
+    pub iso_label: String,
+    pub iso_output: String,
+    pub iso_cert_2023: bool,
+    pub iso_write_checksum: bool,
+    pub iso_checksum: ChecksumAlgorithm,
+
+    // --- local mode -------------------------------------------------------
+    pub local_menu_name: String,
+    pub local_wait_seconds: u32,
+
+    // --- window -----------------------------------------------------------
+    pub window_width: f32,
+    pub window_height: f32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::Light,
+            hue: DEFAULT_HUE,
+            corner_scale: 1.0,
+
+            sidebar: SidebarStyle::Card,
+            fold_text: FoldText::Show,
+            // The approved design opens with the rail already folded.
+            sidebar_folded: true,
+            animate: true,
+
+            show_all_devices: false,
+
+            log_level: LogLevel::Info,
+            log_limit: LogLimitMb::Mb10,
+
+            cert_plan: CertPlan::DefaultPca2011,
+            partition_mode: PartitionMode::Double,
+            boot_type: BootType::UsbHdd,
+            fs_type: FsType::Fat32,
+            fs_memory: FsType::Ntfs,
+            usb_label: crate::brand::DEFAULT_USB_LABEL.to_string(),
+
+            iso_label: crate::brand::DEFAULT_ISO_LABEL.to_string(),
+            iso_output: String::new(),
+            iso_cert_2023: false,
+            iso_write_checksum: true,
+            iso_checksum: ChecksumAlgorithm::Sha256,
+
+            local_menu_name: crate::brand::DEFAULT_LOCAL_MENU_NAME.to_string(),
+            local_wait_seconds: 5,
+
+            window_width: crate::tokens::metrics::WINDOW_W,
+            window_height: crate::tokens::metrics::WINDOW_H,
+        }
+    }
+}
+
+impl Preferences {
+    /// The file system actually used for the current partition mode.
+    ///
+    /// The design pins a single-partition drive to FAT32 because the firmware
+    /// only reads that file system for the boot path, and Ventoy manages its own
+    /// layout. The other two modes use whatever the user picked.
+    pub fn effective_fs(&self) -> FsType {
+        match self.partition_mode {
+            PartitionMode::Single => FsType::Fat32,
+            PartitionMode::Ventoy => FsType::ExFat,
+            PartitionMode::Double | PartitionMode::Triple => self.fs_type,
+        }
+    }
+
+    /// Whether the file-system row is offered at all.
+    pub fn exposes_file_system(&self) -> bool {
+        !self.partition_mode.uses_internal_layout()
+    }
+
+    /// Whether the boot-type row is offered at all.
+    pub fn exposes_boot_type(&self) -> bool {
+        self.partition_mode.exposes_boot_mode()
+    }
+
+    /// Default output path for a generated image.
+    pub fn default_iso_output(&self) -> String {
+        let stamp = crate::os::timestamp_compact();
+        format!(
+            r"D:\输出\{}_{}.iso",
+            crate::brand::DEFAULT_ISO_LABEL.replace('-', "_"),
+            stamp
+        )
+    }
+
+    /// Applies the design's rule that switching into a restricted mode must not
+    /// destroy the user's earlier choice: the remembered value is restored when
+    /// the mode allows it again.
+    pub fn set_partition_mode(&mut self, mode: PartitionMode) {
+        let previous = self.partition_mode;
+        // Remember the file system before the restriction kicks in.
+        if matches!(previous, PartitionMode::Double | PartitionMode::Triple) {
+            self.fs_memory = self.fs_type;
+        }
+        self.partition_mode = mode;
+        if matches!(mode, PartitionMode::Double | PartitionMode::Triple) && self.fs_type != self.fs_memory
+        {
+            self.fs_type = self.fs_memory;
+        }
+    }
+
+    pub fn set_fs_type(&mut self, fs: FsType) {
+        self.fs_type = fs;
+        if matches!(self.partition_mode, PartitionMode::Double | PartitionMode::Triple) {
+            self.fs_memory = fs;
+        }
+    }
+
+    // --- serialisation ----------------------------------------------------
+
+    pub fn to_object(&self) -> Object {
+        let mut object = Object::new();
+        object.insert("theme".into(), Value::String(mode_name(self.theme).into()));
+        object.insert("hue".into(), Value::Number(self.hue as f64));
+        object.insert("cornerScale".into(), Value::Number(self.corner_scale as f64));
+        object.insert("sidebarStyle".into(), Value::String(sidebar_name(self.sidebar).into()));
+        object.insert("foldText".into(), Value::String(fold_name(self.fold_text).into()));
+        object.insert("sidebarFolded".into(), Value::Bool(self.sidebar_folded));
+        object.insert("animate".into(), Value::Bool(self.animate));
+        object.insert("showAllDevices".into(), Value::Bool(self.show_all_devices));
+        object.insert("logLevel".into(), Value::String(log_level_name(self.log_level).into()));
+        object.insert(
+            "logLimitMb".into(),
+            Value::Number(self.log_limit.megabytes() as f64),
+        );
+        object.insert("certPlan".into(), Value::String(cert_name(self.cert_plan).into()));
+        object.insert(
+            "partitionMode".into(),
+            Value::String(partition_name(self.partition_mode).into()),
+        );
+        object.insert("bootType".into(), Value::String(boot_name(self.boot_type).into()));
+        object.insert("fsType".into(), Value::String(fs_name(self.fs_type).into()));
+        object.insert("fsMemory".into(), Value::String(fs_name(self.fs_memory).into()));
+        object.insert("usbLabel".into(), Value::String(self.usb_label.clone()));
+        object.insert("isoLabel".into(), Value::String(self.iso_label.clone()));
+        object.insert("isoOutput".into(), Value::String(self.iso_output.clone()));
+        object.insert("isoCert2023".into(), Value::Bool(self.iso_cert_2023));
+        object.insert("isoWriteChecksum".into(), Value::Bool(self.iso_write_checksum));
+        object.insert(
+            "isoChecksum".into(),
+            Value::String(self.iso_checksum.label().to_lowercase()),
+        );
+        object.insert("localMenuName".into(), Value::String(self.local_menu_name.clone()));
+        object.insert(
+            "localWaitSeconds".into(),
+            Value::Number(self.local_wait_seconds as f64),
+        );
+        object.insert("windowWidth".into(), Value::Number(self.window_width as f64));
+        object.insert("windowHeight".into(), Value::Number(self.window_height as f64));
+        object
+    }
+
+    /// Reads a preferences object, falling back to the default for any key that
+    /// is missing or unrecognised.
+    pub fn from_object(object: &Object) -> Self {
+        let mut prefs = Preferences::default();
+        let text = |key: &str| object.get(key).and_then(Value::as_str);
+        let flag = |key: &str| object.get(key).and_then(Value::as_bool);
+
+        if let Some(value) = text("theme") {
+            prefs.theme = match value {
+                "dark" => ThemeMode::Dark,
+                "light" => ThemeMode::Light,
+                _ => prefs.theme,
+            };
+        }
+        if let Some(value) = object.get("hue").and_then(Value::as_f32) {
+            prefs.hue = value.rem_euclid(360.0);
+        }
+        if let Some(value) = object.get("cornerScale").and_then(Value::as_f32) {
+            prefs.corner_scale = value.clamp(0.5, 1.5);
+        }
+        if let Some(value) = text("sidebarStyle") {
+            prefs.sidebar = match value {
+                "plain" => SidebarStyle::Plain,
+                _ => SidebarStyle::Card,
+            };
+        }
+        if let Some(value) = text("foldText") {
+            prefs.fold_text = match value {
+                "hide" => FoldText::Hide,
+                _ => FoldText::Show,
+            };
+        }
+        if let Some(value) = flag("sidebarFolded") {
+            prefs.sidebar_folded = value;
+        }
+        if let Some(value) = flag("animate") {
+            prefs.animate = value;
+        }
+        if let Some(value) = flag("showAllDevices") {
+            prefs.show_all_devices = value;
+        }
+        if let Some(value) = text("logLevel") {
+            prefs.log_level = match value {
+                "error" => LogLevel::Error,
+                "warn" => LogLevel::Warn,
+                "debug" => LogLevel::Debug,
+                "trace" => LogLevel::Trace,
+                _ => LogLevel::Info,
+            };
+        }
+        if let Some(value) = object.get("logLimitMb").and_then(Value::as_u64) {
+            prefs.log_limit = LogLimitMb::from_megabytes(value);
+        }
+        if let Some(value) = text("certPlan") {
+            prefs.cert_plan = match value {
+                "ca2023" => CertPlan::NewCa2023,
+                "multi" => CertPlan::MultiCert,
+                _ => CertPlan::DefaultPca2011,
+            };
+        }
+        if let Some(value) = text("partitionMode") {
+            prefs.partition_mode = match value {
+                "single" => PartitionMode::Single,
+                "triple" => PartitionMode::Triple,
+                "ventoy" => PartitionMode::Ventoy,
+                _ => PartitionMode::Double,
+            };
+        }
+        if let Some(value) = text("bootType") {
+            prefs.boot_type = match value {
+                "usbzip" => BootType::UsbZip,
+                "chs" => BootType::Chs,
+                "zipchs" => BootType::ZipChs,
+                _ => BootType::UsbHdd,
+            };
+        }
+        if let Some(value) = text("fsType").and_then(parse_fs) {
+            prefs.fs_type = value;
+        }
+        if let Some(value) = text("fsMemory").and_then(parse_fs) {
+            prefs.fs_memory = value;
+        }
+        if let Some(value) = text("usbLabel") {
+            prefs.usb_label = sanitise_label(value, crate::brand::DEFAULT_USB_LABEL);
+        }
+        if let Some(value) = text("isoLabel") {
+            prefs.iso_label = sanitise_label(value, crate::brand::DEFAULT_ISO_LABEL);
+        }
+        if let Some(value) = text("isoOutput") {
+            prefs.iso_output = value.to_string();
+        }
+        if let Some(value) = flag("isoCert2023") {
+            prefs.iso_cert_2023 = value;
+        }
+        if let Some(value) = flag("isoWriteChecksum") {
+            prefs.iso_write_checksum = value;
+        }
+        if let Some(value) = text("isoChecksum") {
+            prefs.iso_checksum = match value {
+                "sha1" => ChecksumAlgorithm::Sha1,
+                "md5" => ChecksumAlgorithm::Md5,
+                _ => ChecksumAlgorithm::Sha256,
+            };
+        }
+        if let Some(value) = text("localMenuName") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                prefs.local_menu_name = trimmed.chars().take(64).collect();
+            }
+        }
+        if let Some(value) = object.get("localWaitSeconds").and_then(Value::as_u64) {
+            prefs.local_wait_seconds = value.clamp(0, 300) as u32;
+        }
+        if let Some(value) = object.get("windowWidth").and_then(Value::as_f32) {
+            prefs.window_width = value.clamp(crate::tokens::metrics::WINDOW_MIN_W, 10_000.0);
+        }
+        if let Some(value) = object.get("windowHeight").and_then(Value::as_f32) {
+            prefs.window_height = value.clamp(crate::tokens::metrics::WINDOW_MIN_H, 10_000.0);
+        }
+
+        prefs
+    }
+
+    pub fn to_json(&self) -> String {
+        json::write_object(&self.to_object())
+    }
+
+    pub fn from_json(text: &str) -> Self {
+        Self::from_object(&json::read_object(text))
+    }
+}
+
+/// What the tool did last, used by the "已完成" card and the upgrade offer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppState {
+    /// True once a drive has been prepared successfully.
+    pub prepared: bool,
+    /// Drive letter of the prepared device, e.g. `E:`.
+    pub prepared_target: String,
+    /// Which layout was written.
+    pub prepared_mode: Option<PartitionMode>,
+    /// Kernel version currently on the device.
+    pub prepared_kernel: String,
+    /// Version of the bundled kernel.
+    pub bundled_kernel: String,
+    /// Ventoy version on the device, when it is a Ventoy drive.
+    pub ventoy_installed: String,
+    /// Ventoy version shipped with this build.
+    pub ventoy_bundled: String,
+    /// Last job and whether it succeeded, for the home page summary.
+    pub last_job: Option<JobKind>,
+    pub last_job_ok: bool,
+    /// Last generated image.
+    pub last_iso: String,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            prepared: false,
+            prepared_target: String::new(),
+            prepared_mode: None,
+            prepared_kernel: String::new(),
+            bundled_kernel: crate::brand::VERSION.to_string(),
+            ventoy_installed: String::new(),
+            ventoy_bundled: String::new(),
+            last_job: None,
+            last_job_ok: true,
+            last_iso: String::new(),
+        }
+    }
+}
+
+impl AppState {
+    /// Whether a kernel upgrade should be offered.
+    pub fn kernel_outdated(&self) -> bool {
+        self.prepared
+            && !self.prepared_kernel.is_empty()
+            && !self.bundled_kernel.is_empty()
+            && crate::ventoy::compare_versions(&self.prepared_kernel, &self.bundled_kernel)
+                == std::cmp::Ordering::Less
+    }
+
+    /// Whether the on-device Ventoy is older than the bundled one.
+    pub fn ventoy_outdated(&self) -> bool {
+        !self.ventoy_installed.is_empty()
+            && !self.ventoy_bundled.is_empty()
+            && crate::ventoy::compare_versions(&self.ventoy_installed, &self.ventoy_bundled)
+                == std::cmp::Ordering::Less
+    }
+
+    pub fn is_ventoy_drive(&self) -> bool {
+        matches!(self.prepared_mode, Some(PartitionMode::Ventoy))
+    }
+
+    pub fn to_object(&self) -> Object {
+        let mut object = Object::new();
+        object.insert("prepared".into(), Value::Bool(self.prepared));
+        object.insert("preparedTarget".into(), Value::String(self.prepared_target.clone()));
+        object.insert(
+            "preparedMode".into(),
+            Value::String(
+                self.prepared_mode
+                    .map(|m| partition_name(m).to_string())
+                    .unwrap_or_default(),
+            ),
+        );
+        object.insert("preparedKernel".into(), Value::String(self.prepared_kernel.clone()));
+        object.insert("bundledKernel".into(), Value::String(self.bundled_kernel.clone()));
+        object.insert("ventoyInstalled".into(), Value::String(self.ventoy_installed.clone()));
+        object.insert("ventoyBundled".into(), Value::String(self.ventoy_bundled.clone()));
+        object.insert(
+            "lastJob".into(),
+            Value::String(self.last_job.map(|j| job_name(j).to_string()).unwrap_or_default()),
+        );
+        object.insert("lastJobOk".into(), Value::Bool(self.last_job_ok));
+        object.insert("lastIso".into(), Value::String(self.last_iso.clone()));
+        object
+    }
+
+    pub fn from_object(object: &Object) -> Self {
+        let mut state = AppState::default();
+        let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or_default();
+
+        state.prepared = object.get("prepared").and_then(Value::as_bool).unwrap_or(false);
+        state.prepared_target = text("preparedTarget").to_string();
+        state.prepared_mode = match text("preparedMode") {
+            "single" => Some(PartitionMode::Single),
+            "double" => Some(PartitionMode::Double),
+            "triple" => Some(PartitionMode::Triple),
+            "ventoy" => Some(PartitionMode::Ventoy),
+            _ => None,
+        };
+        state.prepared_kernel = text("preparedKernel").to_string();
+        state.bundled_kernel = {
+            let value = text("bundledKernel");
+            if value.is_empty() {
+                crate::brand::VERSION.to_string()
+            } else {
+                value.to_string()
+            }
+        };
+        state.ventoy_installed = text("ventoyInstalled").to_string();
+        state.ventoy_bundled = text("ventoyBundled").to_string();
+        state.last_job = match text("lastJob") {
+            "create" => Some(JobKind::Create),
+            "upgrade" => Some(JobKind::Upgrade),
+            "repair" => Some(JobKind::Repair),
+            "ventoyUpdate" => Some(JobKind::VentoyUpdate),
+            "restore" => Some(JobKind::Restore),
+            "buildIso" => Some(JobKind::BuildIso),
+            "localInstall" => Some(JobKind::LocalInstall),
+            "localUninstall" => Some(JobKind::LocalUninstall),
+            "simulate" => Some(JobKind::Simulate),
+            _ => None,
+        };
+        state.last_job_ok = object.get("lastJobOk").and_then(Value::as_bool).unwrap_or(true);
+        state.last_iso = text("lastIso").to_string();
+        state
+    }
+
+    pub fn to_json(&self) -> String {
+        json::write_object(&self.to_object())
+    }
+
+    pub fn from_json(text: &str) -> Self {
+        Self::from_object(&json::read_object(text))
+    }
+}
+
+/// Reads and writes the two files.
+#[derive(Debug, Clone)]
+pub struct Store {
+    directory: PathBuf,
+}
+
+impl Store {
+    pub fn new(directory: impl Into<PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+        }
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.directory.join("config.json")
+    }
+
+    pub fn backup_path(&self) -> PathBuf {
+        self.directory.join("config.bak.json")
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.directory.join("state.json")
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.directory.join("PanDaPE.log")
+    }
+
+    pub fn load_preferences(&self) -> Preferences {
+        match fs::read_to_string(self.config_path()) {
+            Ok(text) => Preferences::from_json(&text),
+            Err(_) => match fs::read_to_string(self.backup_path()) {
+                Ok(text) => Preferences::from_json(&text),
+                Err(_) => Preferences::default(),
+            },
+        }
+    }
+
+    pub fn load_state(&self) -> AppState {
+        match fs::read_to_string(self.state_path()) {
+            Ok(text) => AppState::from_json(&text),
+            Err(_) => AppState::default(),
+        }
+    }
+
+    pub fn save_preferences(&self, preferences: &Preferences) -> std::io::Result<()> {
+        // Keep the previous good configuration so a later corrupt write is
+        // recoverable.
+        if self.config_path().exists() {
+            let _ = fs::copy(self.config_path(), self.backup_path());
+        }
+        atomic_write(&self.config_path(), &preferences.to_json())
+    }
+
+    pub fn save_state(&self, state: &AppState) -> std::io::Result<()> {
+        atomic_write(&self.state_path(), &state.to_json())
+    }
+}
+
+/// Writes `contents` via a temporary file that is flushed and then renamed over
+/// the destination, so readers never observe a partial file.
+pub fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut temporary = path.to_path_buf();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_string());
+    temporary.set_file_name(format!("{name}.tmp"));
+
+    {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+    }
+
+    // `fs::rename` maps to `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` on
+    // Windows, which replaces the destination in one step.
+    match fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            Err(error)
+        }
+    }
+}
+
+// --- enum <-> string --------------------------------------------------------
+
+fn mode_name(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    }
+}
+
+fn sidebar_name(style: SidebarStyle) -> &'static str {
+    match style {
+        SidebarStyle::Card => "card",
+        SidebarStyle::Plain => "plain",
+    }
+}
+
+fn fold_name(fold: FoldText) -> &'static str {
+    match fold {
+        FoldText::Show => "show",
+        FoldText::Hide => "hide",
+    }
+}
+
+fn log_level_name(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Error => "error",
+        LogLevel::Warn => "warn",
+        LogLevel::Info => "info",
+        LogLevel::Debug => "debug",
+        LogLevel::Trace => "trace",
+    }
+}
+
+fn cert_name(plan: CertPlan) -> &'static str {
+    match plan {
+        CertPlan::DefaultPca2011 => "pca2011",
+        CertPlan::NewCa2023 => "ca2023",
+        CertPlan::MultiCert => "multi",
+    }
+}
+
+fn partition_name(mode: PartitionMode) -> &'static str {
+    match mode {
+        PartitionMode::Single => "single",
+        PartitionMode::Double => "double",
+        PartitionMode::Triple => "triple",
+        PartitionMode::Ventoy => "ventoy",
+    }
+}
+
+fn boot_name(boot: BootType) -> &'static str {
+    match boot {
+        BootType::UsbHdd => "usbhdd",
+        BootType::UsbZip => "usbzip",
+        BootType::Chs => "chs",
+        BootType::ZipChs => "zipchs",
+    }
+}
+
+fn fs_name(fs_type: FsType) -> &'static str {
+    match fs_type {
+        FsType::Fat32 => "fat32",
+        FsType::Ntfs => "ntfs",
+        FsType::ExFat => "exfat",
+    }
+}
+
+fn parse_fs(value: &str) -> Option<FsType> {
+    match value {
+        "fat32" => Some(FsType::Fat32),
+        "ntfs" => Some(FsType::Ntfs),
+        "exfat" => Some(FsType::ExFat),
+        _ => None,
+    }
+}
+
+fn job_name(job: JobKind) -> &'static str {
+    match job {
+        JobKind::Create => "create",
+        JobKind::Upgrade => "upgrade",
+        JobKind::Repair => "repair",
+        JobKind::VentoyUpdate => "ventoyUpdate",
+        JobKind::Restore => "restore",
+        JobKind::BuildIso => "buildIso",
+        JobKind::LocalInstall => "localInstall",
+        JobKind::LocalUninstall => "localUninstall",
+        JobKind::Simulate => "simulate",
+    }
+}
+
+/// Keeps volume labels inside the rules every file system agrees on, and never
+/// returns an empty label.
+fn sanitise_label(value: &str, fallback: &str) -> String {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .take(32)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "pandape-test-{tag}-{}-{}",
+            std::process::id(),
+            crate::os::timestamp_compact()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn defaults_match_the_approved_design() {
+        let prefs = Preferences::default();
+        assert_eq!(prefs.theme, ThemeMode::Light);
+        assert_eq!(prefs.hue, 250.0);
+        assert_eq!(prefs.partition_mode, PartitionMode::Double);
+        assert_eq!(prefs.cert_plan, CertPlan::DefaultPca2011);
+        assert_eq!(prefs.boot_type, BootType::UsbHdd);
+        assert_eq!(prefs.usb_label, "PanDaPE-USB");
+        assert_eq!(prefs.iso_label, "PanDaPE-ISO");
+        assert!(!prefs.iso_cert_2023, "2023 certificate starts disabled");
+        assert!(prefs.iso_write_checksum, "checksum generation starts enabled");
+        assert_eq!(prefs.iso_checksum, ChecksumAlgorithm::Sha256);
+        assert_eq!(prefs.local_menu_name, "PanDa PE");
+        assert_eq!(prefs.local_wait_seconds, 5);
+        assert!(!prefs.show_all_devices);
+        assert_eq!(prefs.log_level, LogLevel::Info);
+        assert_eq!(prefs.log_limit, LogLimitMb::Mb10);
+        assert!(prefs.sidebar_folded, "the rail opens folded");
+        assert_eq!(prefs.window_width, 1180.0);
+        assert_eq!(prefs.window_height, 832.0);
+    }
+
+    #[test]
+    fn preferences_round_trip_through_json() {
+        let mut prefs = Preferences::default();
+        prefs.theme = ThemeMode::Dark;
+        prefs.hue = 180.0;
+        prefs.partition_mode = PartitionMode::Triple;
+        prefs.cert_plan = CertPlan::MultiCert;
+        prefs.fs_type = FsType::Ntfs;
+        prefs.usb_label = "我的启动盘".to_string();
+        prefs.iso_cert_2023 = true;
+        prefs.local_wait_seconds = 12;
+        prefs.show_all_devices = true;
+
+        let restored = Preferences::from_json(&prefs.to_json());
+        assert_eq!(restored, prefs);
+    }
+
+    #[test]
+    fn state_round_trips_through_json() {
+        let mut state = AppState::default();
+        state.prepared = true;
+        state.prepared_target = "E:".to_string();
+        state.prepared_mode = Some(PartitionMode::Ventoy);
+        state.prepared_kernel = "0.2.0".to_string();
+        state.bundled_kernel = "0.3.0".to_string();
+        state.ventoy_installed = "1.0.99".to_string();
+        state.ventoy_bundled = "1.1.05".to_string();
+        state.last_job = Some(JobKind::Create);
+        state.last_job_ok = true;
+
+        let restored = AppState::from_json(&state.to_json());
+        assert_eq!(restored, state);
+    }
+
+    #[test]
+    fn unknown_or_corrupt_config_falls_back_to_defaults() {
+        assert_eq!(Preferences::from_json(""), Preferences::default());
+        assert_eq!(
+            Preferences::from_json(r#"{"theme":"neon","hue":900}"#),
+            Preferences {
+                hue: 180.0, // 900 mod 360
+                ..Preferences::default()
+            }
+        );
+    }
+
+    #[test]
+    fn out_of_range_numbers_are_clamped() {
+        let prefs = Preferences::from_json(
+            r#"{"cornerScale": 99, "localWaitSeconds": 100000, "windowWidth": 10}"#,
+        );
+        assert_eq!(prefs.corner_scale, 1.5);
+        assert_eq!(prefs.local_wait_seconds, 300);
+        assert_eq!(prefs.window_width, crate::tokens::metrics::WINDOW_MIN_W);
+    }
+
+    #[test]
+    fn labels_are_sanitised_and_never_empty() {
+        assert_eq!(sanitise_label("  ", "fallback"), "fallback");
+        assert_eq!(sanitise_label(r"bad:/name", "fallback"), "badname");
+        assert_eq!(sanitise_label("ok", "fallback"), "ok");
+    }
+
+    #[test]
+    fn single_partition_forces_fat32_and_ventoy_forces_exfat() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.partition_mode, PartitionMode::Double);
+        prefs.set_fs_type(FsType::Ntfs);
+        assert_eq!(prefs.effective_fs(), FsType::Ntfs);
+        assert!(prefs.exposes_file_system());
+
+        prefs.set_partition_mode(PartitionMode::Single);
+        assert_eq!(prefs.effective_fs(), FsType::Fat32);
+        assert!(prefs.exposes_file_system());
+
+        prefs.set_partition_mode(PartitionMode::Ventoy);
+        assert_eq!(prefs.effective_fs(), FsType::ExFat);
+        assert!(!prefs.exposes_file_system(), "Ventoy hides the file system row");
+        assert!(!prefs.exposes_boot_type());
+    }
+
+    #[test]
+    fn the_remembered_file_system_survives_a_trip_through_single_partition() {
+        let mut prefs = Preferences::default();
+        prefs.set_partition_mode(PartitionMode::Double);
+        prefs.set_fs_type(FsType::Ntfs);
+
+        prefs.set_partition_mode(PartitionMode::Single);
+        assert_eq!(prefs.effective_fs(), FsType::Fat32);
+
+        prefs.set_partition_mode(PartitionMode::Double);
+        assert_eq!(
+            prefs.effective_fs(),
+            FsType::Ntfs,
+            "the user's choice must come back"
+        );
+    }
+
+    #[test]
+    fn only_the_three_partition_layout_exposes_the_boot_type() {
+        let mut prefs = Preferences::default();
+        assert!(!prefs.exposes_boot_type());
+        prefs.set_partition_mode(PartitionMode::Triple);
+        assert!(prefs.exposes_boot_type());
+        prefs.set_partition_mode(PartitionMode::Ventoy);
+        assert!(!prefs.exposes_boot_type());
+    }
+
+    #[test]
+    fn a_prepared_but_stale_kernel_is_reported_as_outdated() {
+        let mut state = AppState::default();
+        assert!(!state.kernel_outdated(), "nothing prepared yet");
+
+        state.prepared = true;
+        state.prepared_kernel = "0.2.0".to_string();
+        state.bundled_kernel = "0.3.0".to_string();
+        assert!(state.kernel_outdated());
+
+        state.prepared_kernel = "0.3.0".to_string();
+        assert!(!state.kernel_outdated(), "same version is not outdated");
+
+        state.prepared_kernel = "0.4.0".to_string();
+        assert!(!state.kernel_outdated(), "newer on device is not outdated");
+    }
+
+    #[test]
+    fn only_a_ventoy_drive_reports_ventoy_freshness() {
+        let mut state = AppState::default();
+        state.ventoy_installed = "1.0.99".to_string();
+        state.ventoy_bundled = "1.1.05".to_string();
+        assert!(state.ventoy_outdated());
+        assert!(!state.is_ventoy_drive());
+
+        state.prepared = true;
+        state.prepared_mode = Some(PartitionMode::Ventoy);
+        assert!(state.is_ventoy_drive());
+    }
+
+    #[test]
+    fn store_writes_atomically_and_recovers_from_a_lost_primary_file() {
+        let dir = temp_dir("store");
+        let store = Store::new(&dir);
+
+        let mut prefs = Preferences::default();
+        prefs.hue = 200.0;
+        store.save_preferences(&prefs).unwrap();
+        assert!(store.config_path().exists());
+        assert!(!dir.join("config.json.tmp").exists(), "temp file must not linger");
+
+        // Second save creates the backup.
+        prefs.hue = 210.0;
+        store.save_preferences(&prefs).unwrap();
+        assert!(store.backup_path().exists());
+        assert_eq!(store.load_preferences().hue, 210.0);
+
+        // Losing the primary file still yields the previous good values.
+        fs::remove_file(store.config_path()).unwrap();
+        assert_eq!(store.load_preferences().hue, 200.0);
+
+        fs::remove_file(store.backup_path()).unwrap();
+        assert_eq!(store.load_preferences(), Preferences::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_survives_a_round_trip_through_the_store() {
+        let dir = temp_dir("state");
+        let store = Store::new(&dir);
+
+        assert_eq!(store.load_state(), AppState::default());
+
+        let mut state = AppState::default();
+        state.prepared = true;
+        state.prepared_target = "F:".to_string();
+        store.save_state(&state).unwrap();
+        assert_eq!(store.load_state(), state);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_iso_output_uses_the_dated_naming_scheme() {
+        let prefs = Preferences::default();
+        let path = prefs.default_iso_output();
+        assert!(path.starts_with(r"D:\输出\PanDaPE_ISO_"), "got {path}");
+        assert!(path.ends_with(".iso"));
+        // `PanDaPE_ISO` plus the underscore before the timestamp.
+        assert_eq!(path.matches('_').count(), 2, "got {path}");
+    }
+}

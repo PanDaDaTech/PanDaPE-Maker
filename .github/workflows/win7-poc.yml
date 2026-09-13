@@ -1,0 +1,70 @@
+name: win7-poc
+
+# Windows 7 SP1 support is a proof of concept, not part of the shipping build.
+#
+# The default `x86_64-pc-windows-msvc` toolchain targets Windows 10 and later,
+# so a Windows 7 binary has to come from the Tier 3 target
+# `x86_64-win7-windows-msvc`, which ships no pre-built standard library: it is
+# produced here with `-Z build-std`, and that needs a nightly compiler plus the
+# `rust-src` component.
+#
+# This job is manually triggered and allowed to fail. It answers one question —
+# "does the engine and the software renderer still compile for that target?" —
+# and nothing downstream depends on it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  poc:
+    name: windows 7 sp1 (tier 3, experimental)
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: win7-poc
+
+      # The workspace profile sets `panic = "abort"`, so the abort runtime has
+      # to be rebuilt alongside the standard library.
+      - name: Build for the Windows 7 target
+        run: >-
+          cargo +nightly build
+          --release
+          -p panda-app
+          --target x86_64-win7-windows-msvc
+          -Z build-std=std,panic_abort
+
+      - name: Package the probe
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-win7-windows-msvc/release/PanDaPE-Maker.exe"
+          if (-not (Test-Path $exe)) { throw "no executable was produced" }
+          $stage = "out/win7"
+          $payload = Join-Path $stage "Bin"
+          New-Item -ItemType Directory -Force -Path $payload | Out-Null
+          Copy-Item $exe $stage
+          Copy-Item -Recurse -Force "bin/*" $payload
+          Compress-Archive -Path "$stage/*" -DestinationPath "PanDaPE-Maker-win7-x64.zip"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: PanDaPE-Maker-win7-x64
+          path: PanDaPE-Maker-win7-x64.zip
+          if-no-files-found: warn
+          retention-days: 14

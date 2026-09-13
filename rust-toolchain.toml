@@ -1,0 +1,10 @@
+# PanDa PE is built with a pinned stable toolchain so that a green build on a
+# developer machine always matches a green build in CI.
+#
+# The Windows 7 compatibility build is a separate, manually triggered workflow
+# (`.github/workflows/win7-poc.yml`) because it needs a nightly compiler plus
+# the Tier 3 `x86_64-win7-windows-msvc` target and `-Z build-std`.
+[toolchain]
+channel = "1.90.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

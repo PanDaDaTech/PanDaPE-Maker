@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/panda-core", "crates/panda-app"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+authors = ["PanDa Tech"]
+repository = "https://github.com/PanDaDaTech/PanDaPE-Maker"
+description = "PanDa PE boot-media maker for Windows 7 and later"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1
+
+# Keep one shared target directory so `cargo test -p panda-core` and the UI
+# build do not compile the same dependencies twice.
+[workspace.metadata]

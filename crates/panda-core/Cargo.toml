@@ -1,0 +1,21 @@
+[package]
+name = "panda-core"
+description = "Device, partitioning, imaging and boot logic for PanDa PE (no UI dependencies)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# panda-core deliberately has ZERO third-party dependencies.
+#
+# Rationale: the Windows 7 compatibility build is produced from a Tier 3 target
+# with `-Z build-std`. Every removed crate is one less thing that has to build
+# on that target, and the whole crate stays verifiable with a plain
+# `cargo test -p panda-core` on any machine (no C toolchain, no linker needed).
+[dependencies]
+
+[lib]
+name = "panda_core"
+path = "src/lib.rs"
