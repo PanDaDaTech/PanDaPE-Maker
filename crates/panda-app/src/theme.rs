@@ -30,6 +30,19 @@ pub const UI_FONT: &str = "MiSans";
 /// Not subsetted on purpose: the full face keeps every CJK glyph the interface
 /// can ever be asked to show available, including the ones that only appear in
 /// paths, device labels and log lines produced at run time.
+///
+/// # The asset is not byte-identical to upstream MiSans
+///
+/// Its `OS/2.usWeightClass` was rewritten from `380` to `400`; nothing else was
+/// touched. Upstream MiSans Medium declares a non-standard `380`, and iced can
+/// only ever ask for one of nine weights (`Weight` has no in-between steps), so
+/// the requested weight could never equal the face weight. `cosmic-text` picks
+/// the *default family* only when those two match exactly
+/// (`FontMatchKey::font_weight_diff == 0`) — a mismatch makes it skip the family
+/// outright and shape with whatever system font comes first. The interface
+/// therefore rendered in a fallback face while every Chinese glyph came out as a
+/// `.notdef` box. Re-tagging the weight to `400` is what makes [`UI_FONT`]
+/// actually resolve; see also the shaping patch in `vendor/iced_tiny_skia`.
 pub const INTERFACE_FONT: &[u8] = include_bytes!("../assets/MiSans-Medium.ttf");
 
 /// Used for error codes, checksums and the log tail, where digits must line up.

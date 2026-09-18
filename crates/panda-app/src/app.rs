@@ -137,6 +137,20 @@ impl Ease {
         }
     }
 
+    /// A fade that is already over: the page is simply shown.
+    ///
+    /// Used when the user has turned animations off. Starting at [`fade_in`]
+    /// instead would paint one frame of a completely transparent page before
+    /// the first tick of the clock snapped it back, which reads as a flash of
+    /// nothing.
+    const fn shown() -> Self {
+        Self {
+            current: 1.0,
+            target: 1.0,
+            settled: EASE_SETTLED_AMOUNT,
+        }
+    }
+
     fn running(&self) -> bool {
         (self.target - self.current).abs() > self.settled
     }
@@ -226,12 +240,13 @@ impl Boot {
         let folded = session.prefs.sidebar_folded;
         let icon_only = folded && session.prefs.fold_text == FoldText::Hide;
 
-        // Both are read out before `session` is moved into the struct below.
-        // The initial view is the section the session opens on, and the tab is
-        // the default group, so `view` and `settings_group` agree from the
-        // first frame rather than only after the first message.
+        // Read out before `session` is moved into the struct below. The initial
+        // view is the section the session opens on, and the tab is the default
+        // group, so `view` and `settings_group` agree from the first frame
+        // rather than only after the first message.
         let section = session.section;
         let group = SettingsGroup::default();
+        let animate = session.prefs.animate;
 
         (
             Boot {
@@ -239,10 +254,16 @@ impl Boot {
                 id: None,
                 // The rail starts settled at whatever the saved preference asks
                 // for, so a restart does not animate a fold that already
-                // happened last session. The first page fades in like any
-                // other, which is what makes the window feel like it opened.
+                // happened last session. The page is the opposite: it is the
+                // one thing that *should* arrive, which is what makes the
+                // window feel like it opened — unless the user has turned
+                // animations off, in which case it is simply already there.
                 rail: Ease::pixels(rail_width(folded, icon_only)),
-                fade: Ease::fade_in(),
+                fade: if animate {
+                    Ease::fade_in()
+                } else {
+                    Ease::shown()
+                },
                 settings_group: group,
                 view: ViewKey {
                     section,

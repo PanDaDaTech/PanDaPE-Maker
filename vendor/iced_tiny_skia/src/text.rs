@@ -115,6 +115,20 @@ impl Pipeline {
         clip_mask: Option<&tiny_skia::Mask>,
         transformation: Transformation,
     ) {
+        // PanDa: [patch] Always shape with full font fallback.
+        //
+        // `iced` defaults `Text` widgets to `Shaping::Basic`, and `cosmic-text`
+        // implements that as `shape_skip`: a bare `charmap.map()` lookup with **no**
+        // font fallback at all. Any glyph the primary face lacks is therefore left as
+        // `.notdef` and painted as a hollow box — "tofu". PanDa PE is a CJK-first
+        // interface, and because our bundled face cannot win the weight-aware family
+        // match (see `theme::INTERFACE_FONT`), the primary face is a Latin system
+        // font: every Chinese glyph in the window turned into a box while the Latin
+        // around it looked fine. `Shaping::Advanced` runs rustybuzz plus the
+        // script/common fallback chain, which reaches the system CJK faces.
+        let _ = shaping;
+        let shaping = Shaping::Advanced;
+
         let line_height = f32::from(line_height);
 
         let mut font_system = font_system().write().expect("Write font system");
