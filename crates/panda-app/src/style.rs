@@ -238,6 +238,41 @@ pub fn nav(chosen: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -
     }
 }
 
+/// The accent rule under the selected settings tab.
+///
+/// The same fill as a section heading's bar, which is deliberate: both mean
+/// "this is the one you are looking at".
+pub fn underline(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.primary())),
+        border: border(2.0),
+        ..container::Style::default()
+    }
+}
+
+/// A settings tab.
+///
+/// No background at any status — the design gives a tab nothing but its own
+/// colour to react with — so the label's colour is set here rather than on the
+/// text, which is what lets it respond to the pointer. (`Text` inherits the
+/// `text_color` a button passes down, and only an explicit colour on the text
+/// would override it.)
+pub fn tab(chosen: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
+    move |_theme, status| button_widget::Style {
+        background: None,
+        text_color: if chosen {
+            skin.primary()
+        } else {
+            match status {
+                button_widget::Status::Hovered | button_widget::Status::Pressed => skin.t75(),
+                _ => skin.t50(),
+            }
+        },
+        border: border(0.0),
+        shadow: Shadow::default(),
+    }
+}
+
 /// A hairline rule, one logical pixel tall.
 pub fn line(skin: Skin) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {

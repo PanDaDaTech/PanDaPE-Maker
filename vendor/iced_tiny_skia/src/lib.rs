@@ -76,32 +76,33 @@ impl Renderer {
         let scale_factor = viewport.scale_factor() as f32;
 
         if !overlay.is_empty() {
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    0.0,
-                    0.0,
-                    physical_size.width as f32,
-                    physical_size.height as f32,
-                )
-                .expect("Create damage rectangle"),
-            );
+            // PanDa: [patch] Skip degenerate geometry instead of panicking;
+            // `Rect::from_xywh` returns `None` for zero-sized rectangles.
+            if let Some(rect) = tiny_skia::Rect::from_xywh(
+                0.0,
+                0.0,
+                physical_size.width as f32,
+                physical_size.height as f32,
+            ) {
+                let path = tiny_skia::PathBuilder::from_rect(rect);
 
-            pixels.fill_path(
-                &path,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(engine::into_color(
-                        Color {
-                            a: 0.1,
-                            ..background_color
-                        },
-                    )),
-                    anti_alias: false,
-                    ..Default::default()
-                },
-                tiny_skia::FillRule::default(),
-                tiny_skia::Transform::identity(),
-                None,
-            );
+                pixels.fill_path(
+                    &path,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Shader::SolidColor(
+                            engine::into_color(Color {
+                                a: 0.1,
+                                ..background_color
+                            }),
+                        ),
+                        anti_alias: false,
+                        ..Default::default()
+                    },
+                    tiny_skia::FillRule::default(),
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            }
         }
 
         self.layers.flush();
@@ -109,15 +110,19 @@ impl Renderer {
         for &region in damage {
             let region = region * scale_factor;
 
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    region.x,
-                    region.y,
-                    region.width,
-                    region.height,
-                )
-                .expect("Create damage rectangle"),
-            );
+            // PanDa: [patch] Skip degenerate damage regions instead of
+            // panicking. `Rect::from_xywh` returns `None` when a region
+            // collapses to zero area.
+            let Some(rect) = tiny_skia::Rect::from_xywh(
+                region.x,
+                region.y,
+                region.width,
+                region.height,
+            ) else {
+                continue;
+            };
+
+            let path = tiny_skia::PathBuilder::from_rect(rect);
 
             pixels.fill_path(
                 &path,

@@ -45,6 +45,13 @@ impl Engine {
             "Quad with non-normal height!"
         );
 
+        // PanDa: [patch] Degenerate quads are skipped instead of crashing.
+        // A zero-sized or non-finite `Quad` would panic deep inside
+        // `tiny_skia` (see `rounded_rectangle`).
+        if !is_drawable(quad.bounds) {
+            return;
+        }
+
         let physical_bounds = quad.bounds * transformation;
 
         if !clip_bounds.intersects(&physical_bounds) {
@@ -71,7 +78,12 @@ impl Engine {
                 .min(quad.bounds.height / 2.0);
         }
 
-        let path = rounded_rectangle(quad.bounds, fill_border_radius);
+        let path = match rounded_rectangle(quad.bounds, fill_border_radius) {
+            Some(path) => path,
+            // PanDa: [patch] Nothing sensible to paint; bail out instead of
+            // panicking on a degenerate path.
+            None => return,
+        };
 
         let shadow = quad.shadow;
 
@@ -242,22 +254,25 @@ impl Engine {
                 let border_path =
                     rounded_rectangle(border_bounds, border_radius);
 
-                pixels.stroke_path(
-                    &border_path,
-                    &tiny_skia::Paint {
-                        shader: tiny_skia::Shader::SolidColor(into_color(
-                            quad.border.color,
-                        )),
-                        anti_alias: true,
-                        ..tiny_skia::Paint::default()
-                    },
-                    &tiny_skia::Stroke {
-                        width: border_width,
-                        ..tiny_skia::Stroke::default()
-                    },
-                    transform,
-                    clip_mask,
-                );
+                // PanDa: [patch] Skip degenerate borders instead of crashing.
+                if let Some(border_path) = border_path {
+                    pixels.stroke_path(
+                        &border_path,
+                        &tiny_skia::Paint {
+                            shader: tiny_skia::Shader::SolidColor(into_color(
+                                quad.border.color,
+                            )),
+                            anti_alias: true,
+                            ..tiny_skia::Paint::default()
+                        },
+                        &tiny_skia::Stroke {
+                            width: border_width,
+                            ..tiny_skia::Stroke::default()
+                        },
+                        transform,
+                        clip_mask,
+                    );
+                }
             } else {
                 // Draw corners that have too small border radii as having no border radius,
                 // but mask them with the rounded rectangle with the correct border radius.
@@ -281,12 +296,15 @@ impl Engine {
                 };
                 let path = rounded_rectangle(zero_bounds, fill_border_radius);
 
-                quad_mask.fill_path(
-                    &path,
-                    tiny_skia::FillRule::EvenOdd,
-                    true,
-                    transform,
-                );
+                // PanDa: [patch] Skip degenerate masks instead of crashing.
+                if let Some(path) = path {
+                    quad_mask.fill_path(
+                        &path,
+                        tiny_skia::FillRule::EvenOdd,
+                        true,
+                        transform,
+                    );
+                }
                 let path_bounds = Rectangle {
                     x: border_width / 2.0,
                     y: border_width / 2.0,
@@ -297,22 +315,24 @@ impl Engine {
                 let border_radius_path =
                     rounded_rectangle(path_bounds, border_radius);
 
-                temp_pixmap.stroke_path(
-                    &border_radius_path,
-                    &tiny_skia::Paint {
-                        shader: tiny_skia::Shader::SolidColor(into_color(
-                            quad.border.color,
-                        )),
-                        anti_alias: true,
-                        ..tiny_skia::Paint::default()
-                    },
-                    &tiny_skia::Stroke {
-                        width: border_width,
-                        ..tiny_skia::Stroke::default()
-                    },
-                    transform,
-                    Some(&quad_mask),
-                );
+                if let Some(border_radius_path) = border_radius_path {
+                    temp_pixmap.stroke_path(
+                        &border_radius_path,
+                        &tiny_skia::Paint {
+                            shader: tiny_skia::Shader::SolidColor(into_color(
+                                quad.border.color,
+                            )),
+                            anti_alias: true,
+                            ..tiny_skia::Paint::default()
+                        },
+                        &tiny_skia::Stroke {
+                            width: border_width,
+                            ..tiny_skia::Stroke::default()
+                        },
+                        transform,
+                        Some(&quad_mask),
+                    );
+                }
 
                 pixels.draw_pixmap(
                     quad.bounds.x as i32,
@@ -666,10 +686,26 @@ fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
     }
 }
 
+/// Builds the outline of a rounded rectangle.
+///
+/// PanDa: [patch] Returns `None` instead of panicking on degenerate input.
+///
+/// The upstream version calls `expect` on three different `tiny-skia`
+/// constructors. All of them return `None` when the geometry is empty or
+/// contains a non-finite coordinate, so a single bogus `Quad` used to abort
+/// the process. Because `PanDaPE-Maker` is built as a Windows GUI subsystem
+/// binary there is no console to print the panic to, which made the app
+/// vanish without a trace (the "ISO 页闪退" bug).
+///
+/// Callers now simply skip drawing when this returns `None`.
 fn rounded_rectangle(
     bounds: Rectangle,
     border_radius: [f32; 4],
-) -> tiny_skia::Path {
+) -> Option<tiny_skia::Path> {
+    if !is_drawable(bounds) {
+        return None;
+    }
+
     let [top_left, top_right, bottom_right, bottom_left] = border_radius;
 
     if top_left == 0.0
@@ -677,15 +713,14 @@ fn rounded_rectangle(
         && bottom_right == 0.0
         && bottom_left == 0.0
     {
-        return tiny_skia::PathBuilder::from_rect(
+        return Some(tiny_skia::PathBuilder::from_rect(
             tiny_skia::Rect::from_xywh(
                 bounds.x,
                 bounds.y,
                 bounds.width,
                 bounds.height,
-            )
-            .expect("Build quad rectangle"),
-        );
+            )?,
+        ));
     }
 
     if top_left == top_right
@@ -693,13 +728,13 @@ fn rounded_rectangle(
         && top_left == bottom_left
         && top_left == bounds.width / 2.0
         && top_left == bounds.height / 2.0
+        && top_left > 0.0
     {
         return tiny_skia::PathBuilder::from_circle(
             bounds.x + bounds.width / 2.0,
             bounds.y + bounds.height / 2.0,
             top_left,
-        )
-        .expect("Build circle path");
+        );
     }
 
     let mut builder = tiny_skia::PathBuilder::new();
@@ -765,7 +800,21 @@ fn rounded_rectangle(
         );
     }
 
-    builder.finish().expect("Build rounded rectangle path")
+    builder.finish()
+}
+
+/// PanDa: [patch] Whether a rectangle can be turned into a `tiny-skia` path.
+///
+/// `tiny_skia::Rect::from_xywh` rejects empty rectangles and `PathBuilder`
+/// silently drops non-finite points, so anything that fails this check has to
+/// be skipped rather than handed to the path builders.
+fn is_drawable(bounds: Rectangle) -> bool {
+    bounds.x.is_finite()
+        && bounds.y.is_finite()
+        && bounds.width.is_finite()
+        && bounds.height.is_finite()
+        && bounds.width > 0.0
+        && bounds.height > 0.0
 }
 
 fn maybe_line_to(path: &mut tiny_skia::PathBuilder, x: f32, y: f32) {

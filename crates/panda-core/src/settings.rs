@@ -743,8 +743,8 @@ mod tests {
         assert_eq!(prefs.log_level, LogLevel::Info);
         assert_eq!(prefs.log_limit, LogLimitMb::Mb10);
         assert!(prefs.sidebar_folded, "the rail opens folded");
-        assert_eq!(prefs.window_width, 1180.0);
-        assert_eq!(prefs.window_height, 832.0);
+        assert_eq!(prefs.window_width, 1020.0);
+        assert_eq!(prefs.window_height, 716.0);
     }
 
     #[test]

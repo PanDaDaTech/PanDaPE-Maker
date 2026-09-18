@@ -11,7 +11,7 @@ use panda_core::brand;
 use panda_core::device::DriveInfo;
 use panda_core::model::{
     BootType, CertPlan, ChecksumAlgorithm, FsType, JobKind, PartitionMode, Section,
-    SidebarStyle, ThemeMode,
+    SettingsGroup, SidebarStyle, ThemeMode,
 };
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::tokens::metrics;
@@ -30,22 +30,30 @@ fn msg(message: Core) -> App {
 // --- the workspace ----------------------------------------------------------
 
 /// Whatever the content area should show.
-pub fn workspace<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+pub fn workspace<'a>(
+    session: &'a Session,
+    skin: Skin,
+    settings: SettingsGroup,
+) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(session, skin),
+        Screen::Idle => page(session, skin, settings),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
     }
 }
 
-fn page<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+fn page<'a>(
+    session: &'a Session,
+    skin: Skin,
+    settings: SettingsGroup,
+) -> Element<'a, App> {
     match session.section {
         Section::Home => home(session, skin),
         Section::Usb => usb(session, skin),
         Section::Iso => iso(session, skin),
         Section::Local => local(session, skin),
-        Section::Settings => settings(session, skin),
+        Section::Settings => settings_page(session, skin, settings),
         Section::About => about(session, skin),
     }
 }
@@ -977,15 +985,52 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
 // --- settings ---------------------------------------------------------------
 
-fn settings<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
-    let prefs = &session.prefs;
-
+/// The settings page: four tabs over four cards.
+///
+/// One card per tab rather than one long column, because the eight settings on
+/// this page are about four unrelated things — how the window looks, how it
+/// behaves, which drives it offers, and what it writes to disk. Scrolled
+/// together they made the product look longer-winded than it is.
+///
+/// The strip is pinned with the page header instead of scrolling with the card:
+/// it is how the other three groups are reached, so it has to stay reachable.
+fn settings_page<'a>(
+    session: &'a Session,
+    skin: Skin,
+    group: SettingsGroup,
+) -> Element<'a, App> {
     let header = widgets::page_header(Glyph::Gear, Section::Settings.label(), None, skin);
 
-    let appearance = widgets::card(
-        Column::with_children(vec![
-            widgets::section("外观", skin),
-            widgets::field(
+    let options: Vec<(&'static str, SettingsGroup)> = SettingsGroup::ALL
+        .iter()
+        .map(|value| (value.label(), *value))
+        .collect();
+
+    let strip = widgets::tabs(&options, group, skin, App::SettingsGroup);
+
+    let head = Column::with_children(vec![header, strip])
+        .spacing(14.0)
+        .width(Length::Fill);
+
+    shell(
+        head.into(),
+        vec![settings_group(session, group, skin)],
+        no_bar(),
+    )
+}
+
+/// The card behind one tab.
+fn settings_group<'a>(
+    session: &'a Session,
+    group: SettingsGroup,
+    skin: Skin,
+) -> Element<'a, App> {
+    let prefs = &session.prefs;
+
+    let rows: Vec<Element<'a, App>> = match group {
+        SettingsGroup::Appearance => vec![
+            widgets::setting(
+                Glyph::Contrast,
                 "明暗",
                 widgets::segmented(
                     &[("浅色", ThemeMode::Light), ("深色", ThemeMode::Dark)],
@@ -995,167 +1040,228 @@ fn settings<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
                 ),
                 skin,
             ),
-            widgets::field(
-                "主色色相",
-                row![
-                    slider(0.0..=360.0, prefs.hue, |value| msg(Core::SetHue(value)))
-                        .step(1.0)
-                        .width(Length::Fixed(280.0)),
-                    text(format!("{:.0}°", prefs.hue))
-                        .size(13)
-                        .font(skin.mono_font())
-                        .color(skin.t60())
-                ]
-                .spacing(12.0)
-                .align_y(Alignment::Center)
-                .into(),
+            widgets::setting(
+                Glyph::Palette,
+                "主题色相",
+                setting_control(
+                    row![
+                        slider(0.0..=360.0, prefs.hue, |value| msg(Core::SetHue(value)))
+                            .step(1.0)
+                            .width(Length::Fixed(250.0)),
+                        setting_number(format!("{:.0}°", prefs.hue), skin)
+                    ]
+                    .spacing(12.0)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    None,
+                    skin,
+                ),
                 skin,
             ),
-            widgets::field(
+            widgets::setting(
+                Glyph::Radius,
                 "圆角",
-                row![
-                    slider(0.0..=2.0, prefs.corner_scale, |value| msg(
-                        Core::SetCornerScale(value)
-                    ))
-                    .step(0.05)
-                    .width(Length::Fixed(280.0)),
-                    text(format!("{:.2}×", prefs.corner_scale))
-                        .size(13)
-                        .font(skin.mono_font())
-                        .color(skin.t60())
-                ]
-                .spacing(12.0)
-                .align_y(Alignment::Center)
-                .into(),
+                setting_control(
+                    row![
+                        slider(0.0..=2.0, prefs.corner_scale, |value| msg(
+                            Core::SetCornerScale(value)
+                        ))
+                        .step(0.05)
+                        .width(Length::Fixed(250.0)),
+                        setting_number(format!("{:.2}×", prefs.corner_scale), skin)
+                    ]
+                    .spacing(12.0)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    None,
+                    skin,
+                ),
                 skin,
             ),
-        ])
-        .spacing(14.0)
-        .into(),
-        skin,
-        16.0,
-    );
+        ],
 
-    let interface = widgets::card(
-        Column::with_children(vec![
-            widgets::section("界面", skin),
-            widgets::field(
+        SettingsGroup::Interface => vec![
+            widgets::setting(
+                Glyph::Panel,
                 "侧栏样式",
-                widgets::segmented(
-                    &[("卡片", SidebarStyle::Card), ("通栏", SidebarStyle::Plain)],
-                    prefs.sidebar,
+                setting_control(
+                    widgets::segmented(
+                        &[("卡片", SidebarStyle::Card), ("通栏", SidebarStyle::Plain)],
+                        prefs.sidebar,
+                        skin,
+                        |value| msg(Core::SetSidebarStyle(value)),
+                    ),
+                    Some("卡片式与内容区分开，通栏式更省空间"),
                     skin,
-                    |value| msg(Core::SetSidebarStyle(value)),
                 ),
                 skin,
             ),
-            widgets::field(
+            widgets::setting(
+                Glyph::FoldBack,
                 "折叠后文本",
-                widgets::segmented(
-                    &[
-                        ("显示", panda_core::model::FoldText::Show),
-                        ("隐藏", panda_core::model::FoldText::Hide),
-                    ],
-                    prefs.fold_text,
+                setting_control(
+                    widgets::segmented(
+                        &[
+                            ("显示", panda_core::model::FoldText::Show),
+                            ("隐藏", panda_core::model::FoldText::Hide),
+                        ],
+                        prefs.fold_text,
+                        skin,
+                        |value| msg(Core::SetFoldText(value)),
+                    ),
+                    Some("「隐藏」只留居中图标，当前页名称落到侧栏底部"),
                     skin,
-                    |value| msg(Core::SetFoldText(value)),
                 ),
                 skin,
             ),
-            row_right(
+            widgets::setting(
+                Glyph::FoldForward,
                 "启动时折叠侧栏",
-                widgets::switch(
-                    prefs.sidebar_folded,
+                setting_control(
+                    widgets::switch(
+                        prefs.sidebar_folded,
+                        skin,
+                        msg(Core::ToggleSidebarFold),
+                    ),
+                    None,
                     skin,
-                    msg(Core::ToggleSidebarFold),
                 ),
                 skin,
             ),
-            row_right(
-                "界面动画",
-                widgets::switch(prefs.animate, skin, msg(Core::SetAnimate(!prefs.animate))),
+            widgets::setting(
+                Glyph::Bolt,
+                "动画效果",
+                setting_control(
+                    widgets::switch(
+                        prefs.animate,
+                        skin,
+                        msg(Core::SetAnimate(!prefs.animate)),
+                    ),
+                    Some("低配机 / 远程桌面建议关闭"),
+                    skin,
+                ),
                 skin,
             ),
-        ])
-        .spacing(14.0)
-        .into(),
-        skin,
-        16.0,
-    );
+        ],
 
-    let device = widgets::card(
-        Column::with_children(vec![
-            widgets::section("设备", skin),
-            row_right(
-                "显示所有设备",
+        SettingsGroup::Device => vec![widgets::setting(
+            Glyph::Usb,
+            "显示所有设备",
+            setting_control(
                 widgets::switch(
                     prefs.show_all_devices,
                     skin,
                     msg(Core::SetShowAllDevices(!prefs.show_all_devices)),
                 ),
+                Some("关闭时只列出容量不超过 256 GB 的可移动设备。"),
                 skin,
             ),
-            widgets::hint("关闭时只列出容量不超过 256 GB 的可移动设备。", skin),
-        ])
-        .spacing(14.0)
-        .into(),
-        skin,
-        16.0,
-    );
+            skin,
+        )],
 
-    let levels: Vec<(&'static str, panda_core::model::LogLevel)> =
-        panda_core::model::LogLevel::ALL
-            .iter()
-            .map(|value| (value.label(), *value))
-            .collect();
-
-    let limits: Vec<(&'static str, panda_core::model::LogLimitMb)> =
-        panda_core::model::LogLimitMb::ALL
-            .iter()
-            .map(|value| (value.label(), *value))
-            .collect();
-
-    let logging = widgets::card(
-        Column::with_children(vec![
-            widgets::section("日志", skin),
-            widgets::field(
-                "级别",
-                widgets::segmented(&levels, prefs.log_level, skin, |value| {
-                    msg(Core::SetLogLevel(value))
-                }),
+        SettingsGroup::Logging => vec![
+            widgets::setting(
+                Glyph::Doc,
+                "日志级别",
+                setting_control(
+                    widgets::segmented(&levels(), prefs.log_level, skin, |value| {
+                        msg(Core::SetLogLevel(value))
+                    }),
+                    None,
+                    skin,
+                ),
                 skin,
             ),
-            widgets::field(
+            widgets::setting(
+                Glyph::Doc,
                 "单文件上限",
-                widgets::segmented(&limits, prefs.log_limit, skin, |value| {
-                    msg(Core::SetLogLimit(value))
-                }),
+                setting_control(
+                    widgets::segmented(&limits(), prefs.log_limit, skin, |value| {
+                        msg(Core::SetLogLimit(value))
+                    }),
+                    None,
+                    skin,
+                ),
                 skin,
             ),
-            widgets::action(
-                "导出日志",
-                Some(Glyph::Export),
-                Kind::Regular,
-                Length::Shrink,
+            widgets::setting(
+                Glyph::Export,
+                "日志文件",
+                widgets::action(
+                    "导出日志",
+                    Some(Glyph::Export),
+                    Kind::Regular,
+                    Length::Shrink,
+                    skin,
+                    Some(msg(Core::ExportLog)),
+                ),
                 skin,
-                Some(msg(Core::ExportLog)),
             ),
-        ])
-        .spacing(14.0)
-        .into(),
-        skin,
-        16.0,
-    );
+        ],
+    };
 
-    // No action bar. The design has none on this page, and the two links that
-    // used to sit down here — 反馈问题 and 访问官网 — are not part of it at
-    // all: 关于 owns the 相关链接 list.
-    shell(
-        header,
-        vec![appearance, interface, device, logging],
-        no_bar(),
-    )
+    widgets::settings_card(rows, skin)
 }
+
+/// The log level options, in the order the core lists them.
+fn levels() -> Vec<(&'static str, panda_core::model::LogLevel)> {
+    panda_core::model::LogLevel::ALL
+        .iter()
+        .map(|value| (value.label(), *value))
+        .collect()
+}
+
+/// The size cap options.
+fn limits() -> Vec<(&'static str, panda_core::model::LogLimitMb)> {
+    panda_core::model::LogLimitMb::ALL
+        .iter()
+        .map(|value| (value.label(), *value))
+        .collect()
+}
+
+/// The body of a settings row: the control, then its hint beside it.
+fn setting_control<'a>(
+    control: Element<'a, App>,
+    hint: Option<&'static str>,
+    skin: Skin,
+) -> Element<'a, App> {
+    let value = setting_value(control);
+
+    match hint {
+        Some(hint) => row![value, widgets::hint(hint, skin)]
+            .spacing(12.0)
+            .align_y(Alignment::Start)
+            .width(Length::Fill)
+            .into(),
+        None => value,
+    }
+}
+
+/// Aligns a control with the label beside it.
+///
+/// The label column carries a 6px top padding — the design puts it on the
+/// label's first line rather than centring it — so the control needs the same
+/// nudge to sit on the same baseline.
+fn setting_value<'a>(control: Element<'a, App>) -> Element<'a, App> {
+    container(control)
+        .padding(Padding {
+            top: 6.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into()
+}
+
+/// The read-out beside a slider: the current value, in figures.
+fn setting_number<'a>(text_value: String, skin: Skin) -> Element<'a, App> {
+    text(text_value)
+        .size(13)
+        .font(skin.mono_font())
+        .color(skin.t60())
+        .into()
+}
+
 
 // --- about ------------------------------------------------------------------
 
@@ -1870,13 +1976,20 @@ fn job_glyph(job: JobKind) -> Glyph {
 // --- small layout helpers ---------------------------------------------------
 
 /// A form row whose control sits hard against the right edge.
+///
+/// The spacer between the label and the control is `Fill` across but `Shrink`
+/// down, which matters more than it looks: a spacer that claims the full height
+/// of whatever row it lands in asks the renderer for a rectangle whose height
+/// comes from a parent that may not have decided one yet, and a `Quad` with a
+/// non-finite extent is a `tiny-skia` path that cannot be built. Nothing in the
+/// row is taller than the control, so there is nothing to fill.
 fn row_right<'a>(label: &str, control: Element<'a, App>, skin: Skin) -> Element<'a, App> {
     row![
         text(label.to_owned())
             .size(14)
             .font(skin.ui_font())
             .color(skin.t90()),
-        Space::new(Length::Fill, Length::Fill),
+        Space::new(Length::Fill, Length::Shrink),
         control
     ]
     .spacing(12.0)

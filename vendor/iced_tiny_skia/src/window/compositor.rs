@@ -188,8 +188,24 @@ pub fn present<T: AsRef<str>>(
     surface.layer_stack.push_front(renderer.layers().to_vec());
     surface.background_color = background_color;
 
-    let damage =
-        damage::group(damage, Rectangle::with_size(viewport.logical_size()));
+    // PanDa: [patch] Repaint the whole viewport whenever anything changed.
+    //
+    // iced's incremental damage tracking is not reliable with the tiny-skia
+    // backend: `damage::diff` compares the current layer stack against a
+    // snapshot kept in `Surface::layer_stack`, and when the two disagree the
+    // regions that were not marked as damaged keep the pixels of the
+    // *previous* frame. On screen that shows up as sidebars drawn at the
+    // wrong offset, leftover action bars floating over the home page
+    // ("悬浮按钮") and pages that are half old and half new.
+    //
+    // A full repaint costs a couple of milliseconds at this window size and
+    // removes that entire class of artifacts. The early return above still
+    // skips the frame completely while nothing is happening, so the idle
+    // power draw is unchanged.
+    let damage = damage::group(
+        vec![Rectangle::with_size(viewport.logical_size())],
+        Rectangle::with_size(viewport.logical_size()),
+    );
 
     let mut pixels = tiny_skia::PixmapMut::from_bytes(
         bytemuck::cast_slice_mut(&mut buffer),

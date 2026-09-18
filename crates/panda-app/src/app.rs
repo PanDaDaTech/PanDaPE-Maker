@@ -4,6 +4,7 @@
 //! things a front end must do — translate core messages into core effects,
 //! execute the effects that are not state changes, and paint the result.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use iced::time::Instant;
@@ -14,7 +15,8 @@ use iced::{
 };
 
 use panda_core::brand;
-use panda_core::model::{FoldText, Section};
+use panda_core::chrome;
+use panda_core::model::{FoldText, Section, SettingsGroup};
 use panda_core::os;
 use panda_core::paths;
 use panda_core::process;
@@ -29,7 +31,7 @@ use crate::icons::{self, Glyph};
 use crate::pages;
 use crate::runner;
 use crate::style::{self, Kind};
-use crate::theme::Skin;
+use crate::theme::{self, Skin};
 
 /// Everything the window can be told.
 #[derive(Debug, Clone)]
@@ -51,6 +53,34 @@ pub enum App {
     IsoOutput(Option<PathBuf>),
     /// One frame has been presented. The only message the animation needs.
     Tick(Instant),
+    /// A settings tab was picked.
+    ///
+    /// It is a message of its own rather than a core one: which tab is open is
+    /// a view of the page, not a fact about the product, so nothing about it
+    /// belongs in the session or in the saved preferences.
+    SettingsGroup(SettingsGroup),
+}
+
+/// What the content area is showing.
+///
+/// Only the *identity* of the view is recorded — never its contents — so that
+/// the fade can be restarted when the page changes and left alone when
+/// something on the page does. Typing a path or dragging the hue slider must
+/// not restart an animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ViewKey {
+    section: Section,
+    screen: ScreenKind,
+    settings: SettingsGroup,
+}
+
+/// The four screens, without their contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenKind {
+    Idle,
+    Running,
+    Done,
+    Failed,
 }
 
 // --- the one animated value -------------------------------------------------
@@ -60,7 +90,7 @@ pub enum App {
 /// iced has no transitions: a `Length::Fixed` is simply whatever it is on the
 /// current frame. So the rail's 210⇄92px move is interpolated by hand, against
 /// the frame clock, which is what the design's `transition: width .18s` does in
-/// the browser.
+/// the browser. The page fade rides on the same clock.
 ///
 /// The approach is exponential rather than a fixed curve: each frame closes a
 /// fixed *fraction of the remaining distance* that depends on how long the frame
@@ -70,6 +100,11 @@ pub enum App {
 struct Ease {
     current: f32,
     target: f32,
+    /// How close is close enough to stop, in the units of `current`. The two
+    /// animated quantities are measured on scales three hundred times apart —
+    /// 210px of rail against a fade amount of 0..1 — so one threshold cannot
+    /// serve both.
+    settled: f32,
 }
 
 /// Seconds for the gap to close by roughly 95%. Three of these is the design's
@@ -78,18 +113,37 @@ const EASE_TAU: f32 = 0.055;
 
 /// Below this many pixels the difference is invisible; snapping avoids an
 /// animation that ticks forever asymptotically.
-const EASE_SETTLED: f32 = 0.4;
+const EASE_SETTLED_PIXELS: f32 = 0.4;
+
+/// The same, for the fade: half a percent of the interface is not visible.
+const EASE_SETTLED_AMOUNT: f32 = 0.005;
 
 impl Ease {
-    fn settled(at: f32) -> Self {
+    /// A rail width, settled at `at` pixels.
+    fn pixels(at: f32) -> Self {
         Self {
             current: at,
             target: at,
+            settled: EASE_SETTLED_PIXELS,
+        }
+    }
+
+    /// A fade that has not started: nothing visible, on its way to all of it.
+    const fn fade_in() -> Self {
+        Self {
+            current: 0.0,
+            target: 1.0,
+            settled: EASE_SETTLED_AMOUNT,
         }
     }
 
     fn running(&self) -> bool {
-        (self.target - self.current).abs() > EASE_SETTLED
+        (self.target - self.current).abs() > self.settled
+    }
+
+    /// Starts over from nothing, easing back up to `target`.
+    fn restart(&mut self) {
+        self.current = 0.0;
     }
 
     fn step(&mut self, elapsed: f32) {
@@ -108,8 +162,25 @@ pub struct Boot {
     id: Option<window::Id>,
     /// The sidebar width, in flight.
     rail: Ease,
+    /// How much of the page is visible, in flight. `1.0` when settled.
+    fade: Ease,
+    /// Which settings tab is open. Not persisted: see [`App::SettingsGroup`].
+    settings_group: SettingsGroup,
+    /// The view the fade currently belongs to, so a change can be noticed.
+    view: ViewKey,
     /// The previous frame's timestamp, for the step above.
     frame: Option<Instant>,
+    /// What the native window chrome ended up as.
+    ///
+    /// `None` until it has been arranged. Removing the maximise box needs the
+    /// window to exist, and the earliest the handle can be used is the message
+    /// that carries it — but if the window is not on screen yet the attempt is
+    /// repeated on the next frame, which is why this is an `Option` rather than
+    /// a flag.
+    chrome: Option<chrome::Applied>,
+    /// Frames spent trying, so a window that never appears cannot keep the
+    /// clock running forever.
+    chrome_tries: u8,
 }
 
 pub fn run() -> iced::Result {
@@ -117,7 +188,13 @@ pub fn run() -> iced::Result {
         .theme(Boot::theme)
         .subscription(Boot::subscription)
         .settings(iced::Settings {
-            default_font: Font::with_name(crate::theme::UI_FONT),
+            // MiSans travels inside the executable instead of being looked up
+            // on the machine. iced hands these bytes to its font database
+            // before the first frame, so the interface is the same typeface on
+            // Windows 7 and Windows 11 alike, and no text falls back to a
+            // system face because the user happens not to have it installed.
+            fonts: vec![Cow::Borrowed(theme::INTERFACE_FONT)],
+            default_font: Font::with_name(theme::UI_FONT),
             default_text_size: 15.0.into(),
             ..iced::Settings::default()
         })
@@ -129,6 +206,11 @@ pub fn run() -> iced::Result {
             // that bar is the only place the product name and the two buttons
             // appear. Leaving the platform decoration on would put a second,
             // differently-proportioned title bar directly above it.
+            //
+            // Removing the caption is only half of it: Windows keeps
+            // `WS_MAXIMIZEBOX` in the style regardless, which is what lets it
+            // maximise a window that has one size. `chrome::adopt` takes that
+            // away once the window exists — see the note there.
             decorations: false,
             ..window::Settings::default()
         })
@@ -144,15 +226,32 @@ impl Boot {
         let folded = session.prefs.sidebar_folded;
         let icon_only = folded && session.prefs.fold_text == FoldText::Hide;
 
+        // Both are read out before `session` is moved into the struct below.
+        // The initial view is the section the session opens on, and the tab is
+        // the default group, so `view` and `settings_group` agree from the
+        // first frame rather than only after the first message.
+        let section = session.section;
+        let group = SettingsGroup::default();
+
         (
             Boot {
                 session,
                 id: None,
                 // The rail starts settled at whatever the saved preference asks
                 // for, so a restart does not animate a fold that already
-                // happened last session.
-                rail: Ease::settled(rail_width(folded, icon_only)),
+                // happened last session. The first page fades in like any
+                // other, which is what makes the window feel like it opened.
+                rail: Ease::pixels(rail_width(folded, icon_only)),
+                fade: Ease::fade_in(),
+                settings_group: group,
+                view: ViewKey {
+                    section,
+                    screen: ScreenKind::Idle,
+                    settings: group,
+                },
                 frame: None,
+                chrome: None,
+                chrome_tries: 0,
             },
             window::get_oldest().map(App::Window),
         )
@@ -172,12 +271,36 @@ impl Boot {
 
     /// Frames are only requested while something is actually moving, so an idle
     /// window costs nothing and a still picture is not repainted 60 times a
-    /// second.
+    /// second. Start-up is the exception: the native window chrome can only be
+    /// arranged once the window exists, and until then this clock is what
+    /// retries it.
     pub fn subscription(&self) -> Subscription<App> {
-        if self.rail.running() {
+        if self.rail.running() || self.fade.running() || self.chrome.is_none() {
             window::frames().map(App::Tick)
         } else {
             Subscription::none()
+        }
+    }
+
+    /// Asks for the maximise box to go and the frame to be rounded, once.
+    ///
+    /// Attempted from the frame clock rather than from the message that carries
+    /// the window handle, so a window that is not on screen yet is simply
+    /// retried on the next frame. After [`CHROME_TRIES`] frames the attempt is
+    /// recorded as finished regardless, so a machine where the lookup fails
+    /// does not keep the clock alive.
+    fn settle_chrome(&mut self) {
+        /// Roughly one second of frames.
+        const CHROME_TRIES: u8 = 60;
+
+        if self.chrome.is_some() || self.chrome_tries >= CHROME_TRIES {
+            return;
+        }
+
+        self.chrome_tries += 1;
+        let applied = chrome::adopt();
+        if applied.window_found || self.chrome_tries >= CHROME_TRIES {
+            self.chrome = Some(applied);
         }
     }
 
@@ -192,18 +315,47 @@ impl Boot {
             self.icon_only(),
         );
 
+        // A page that has just come to the front fades in. This is checked
+        // after every message rather than at each of the nine places that can
+        // change pages, because "did the content change" is one question with
+        // one answer, and the dispatch sites would each have to answer it.
+        let view = self.view_key();
+        if view != self.view {
+            self.view = view;
+            self.fade.restart();
+        }
+
         if !self.session.prefs.animate {
             self.rail.current = self.rail.target;
+            self.fade.current = self.fade.target;
             self.frame = None;
         }
 
         task
     }
 
+    /// Which view the content area is showing.
+    fn view_key(&self) -> ViewKey {
+        ViewKey {
+            section: self.session.section,
+            // Matched by reference: `Screen` carries the running job's state
+            // and is not `Copy`, so a match on the value would be a move out of
+            // the session.
+            screen: match &self.session.screen {
+                Screen::Idle => ScreenKind::Idle,
+                Screen::Running(_) => ScreenKind::Running,
+                Screen::Done(_) => ScreenKind::Done,
+                Screen::Failed(_) => ScreenKind::Failed,
+            },
+            settings: self.settings_group,
+        }
+    }
+
     fn dispatch(&mut self, message: App) -> Task<App> {
         match message {
             App::Window(id) => {
                 self.id = id;
+                self.settle_chrome();
                 Task::none()
             }
 
@@ -211,6 +363,13 @@ impl Boot {
                 let elapsed = self.frame.map_or(1.0 / 60.0, |last| last.elapsed().as_secs_f32());
                 self.frame = Some(at);
                 self.rail.step(elapsed);
+                self.fade.step(elapsed);
+                self.settle_chrome();
+                Task::none()
+            }
+
+            App::SettingsGroup(group) => {
+                self.settings_group = group;
                 Task::none()
             }
 
@@ -406,7 +565,6 @@ impl Boot {
         .height(Length::Fill)
         .style(style::page(skin))
         .into();
-
         let mut stack = Stack::new().push(base);
 
         if self.session.dialog.is_some() {
@@ -471,6 +629,12 @@ impl Boot {
     }
 
     fn workspace(&self, skin: Skin) -> Element<'_, App> {
+        // The page fades in over the page background while the rail and the
+        // title bar stay put: those two are the window, and only the content
+        // is what changes when the user navigates. `faded` is a no-op once the
+        // animation has settled, so this costs nothing at rest.
+        let page = skin.faded(self.fade.current);
+
         // While a job runs, and while its result is on screen, the design takes
         // the navigation away entirely. Mid-write there is no "leave this task"
         // to offer — interrupting a format would leave the drive unusable — and
@@ -478,7 +642,7 @@ impl Boot {
         // with the buttons they carry, not navigated away from. So the content
         // column gets the whole window.
         if !matches!(self.session.screen, Screen::Idle) {
-            return container(pages::workspace(&self.session, skin))
+            return container(pages::workspace(&self.session, page, self.settings_group))
                 .padding(Padding {
                     top: 0.0,
                     right: metrics::BODY_PADDING,
@@ -490,17 +654,20 @@ impl Boot {
                 .into();
         }
 
-        row![self.rail(skin), pages::workspace(&self.session, skin)]
-            .spacing(metrics::BODY_GAP)
-            .padding(Padding {
-                top: 0.0,
-                right: metrics::BODY_PADDING,
-                bottom: metrics::BODY_PADDING,
-                left: metrics::BODY_PADDING,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        row![
+            self.rail(skin),
+            pages::workspace(&self.session, page, self.settings_group)
+        ]
+        .spacing(metrics::BODY_GAP)
+        .padding(Padding {
+            top: 0.0,
+            right: metrics::BODY_PADDING,
+            bottom: metrics::BODY_PADDING,
+            left: metrics::BODY_PADDING,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     // --- sidebar ------------------------------------------------------------

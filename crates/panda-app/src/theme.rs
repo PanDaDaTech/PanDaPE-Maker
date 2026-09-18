@@ -14,13 +14,29 @@ use panda_core::tokens::Tokens;
 
 /// The interface font.
 ///
-/// "Microsoft YaHei" ships with every Windows from Vista onwards — including
-/// Windows 7, which does not have the "Microsoft YaHei UI" variant — so one
-/// name covers the whole supported range and the Chinese text never falls back
-/// to a bitmap face.
-pub const UI_FONT: &str = "Microsoft YaHei";
+/// MiSans is compiled into the executable (see [`INTERFACE_FONT`]) rather than
+/// looked up on the system, so the interface is the same typeface on Windows 7
+/// and on Windows 11, in every language, whatever fonts the user happens to
+/// have installed. It is also the first face the design was reviewed as.
+///
+/// The name has to match the family the font file declares: `MiSans` is its
+/// typographic family, "MiSans Medium" its regular family. Either resolves;
+/// the typographic one is the stable choice, because it does not change when a
+/// second weight is added to the family.
+pub const UI_FONT: &str = "MiSans";
+
+/// The bytes of [`UI_FONT`], handed to iced at start-up.
+///
+/// Not subsetted on purpose: the full face keeps every CJK glyph the interface
+/// can ever be asked to show available, including the ones that only appear in
+/// paths, device labels and log lines produced at run time.
+pub const INTERFACE_FONT: &[u8] = include_bytes!("../assets/MiSans-Medium.ttf");
 
 /// Used for error codes, checksums and the log tail, where digits must line up.
+///
+/// Deliberately still a system face: MiSans has no monospaced companion, and a
+/// column of hex offsets that does not line up is worse than a second family
+/// in the window.
 pub const MONO_FONT: &str = "Consolas";
 
 fn rgb(value: Rgb) -> Color {
@@ -59,6 +75,22 @@ impl Skin {
 
     pub fn tokens(&self) -> &Tokens {
         &self.tokens
+    }
+
+    /// The same skin, blended towards the page background.
+    ///
+    /// This is the whole of the page-transition animation. iced cannot dim a
+    /// drawing once it exists — there is no opacity anywhere in the renderer —
+    /// so instead of fading the frame, the colours the frame is *made of* are
+    /// handed over already blended. It works because nothing in the interface
+    /// invents a colour: every one of them is read out of this skin.
+    ///
+    /// `amount` is how much of the interface is visible, `1.0` being all of it.
+    pub fn faded(&self, amount: f32) -> Self {
+        Self {
+            tokens: self.tokens.faded(amount),
+            corner: self.corner,
+        }
     }
 
     pub fn is_dark(&self) -> bool {

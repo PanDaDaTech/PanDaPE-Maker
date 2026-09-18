@@ -4,7 +4,7 @@
 //! action-bar rhythm lands everywhere at once instead of being retyped per
 //! screen.
 
-use iced::widget::{button, container, mouse_area, row, text, Row, Space};
+use iced::widget::{button, container, mouse_area, row, text, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::icons::{self, Glyph};
@@ -59,43 +59,6 @@ pub fn field<'a, M: 'a>(
 
     row![label, control]
         .spacing(18)
-        .align_y(Alignment::Start)
-        .width(Length::Fill)
-        .into()
-}
-
-/// A form row with a 30px icon tile in front of the label, for the settings
-/// panes. The tile reuses the sidebar's tile tokens, so a settings row and a
-/// navigation row read as the same family of control.
-pub fn field_with_icon<'a, M: 'a>(
-    glyph: Glyph,
-    label: &str,
-    control: Element<'a, M>,
-    skin: Skin,
-) -> Element<'a, M> {
-    let tile = container(icons::icon(glyph, 17.0, skin.content()))
-        .width(Length::Fixed(30.0))
-        .height(Length::Fixed(30.0))
-        .center_x(Length::Fixed(30.0))
-        .center_y(Length::Fixed(30.0))
-        .style(style::icon_tile(true, skin));
-
-    let label = container(
-        text(label.to_owned())
-            .size(14)
-            .font(skin.ui_font())
-            .color(skin.t90()),
-    )
-    .width(Length::Fixed(110.0))
-    .padding(Padding {
-        top: 6.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    });
-
-    row![tile, label, control]
-        .spacing(14)
         .align_y(Alignment::Start)
         .width(Length::Fill)
         .into()
@@ -233,6 +196,152 @@ where
         .padding(3)
         .style(style::segment_track(skin))
         .into()
+}
+
+/// A tab strip: text tabs with the accent rule under the selected one.
+///
+/// Used inside a page rather than for navigation between pages, which is why it
+/// is not the segmented control: a segment is a value the user is picking, a tab
+/// is a view they are opening. The two would otherwise read as the same control
+/// in the same card.
+pub fn tabs<'a, M, T>(
+    options: &[(&'static str, T)],
+    selected: T,
+    skin: Skin,
+    on_select: impl Fn(T) -> M + 'a,
+) -> Element<'a, M>
+where
+    T: Copy + PartialEq,
+    M: Clone + 'a,
+{
+    let mut items: Vec<Element<'a, M>> = Vec::new();
+
+    for (label, value) in options {
+        let chosen = *value == selected;
+
+        // The rule is laid out whether or not the tab is selected — an
+        // unfilled space of the same height when it is not — so the strip does
+        // not jump by three pixels as the selection moves across it. The space
+        // above it pushes both to the bottom of the tab, which is where the
+        // strip's own hairline runs.
+        let rule: Element<'a, M> = if chosen {
+            container(Space::new(Length::Fill, Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fixed(TAB_RULE))
+                .style(style::underline(skin))
+                .into()
+        } else {
+            Space::new(Length::Fill, Length::Fixed(TAB_RULE)).into()
+        };
+
+        let mut parts: Vec<Element<'a, M>> = Vec::new();
+        parts.push(
+            text(label.to_owned())
+                .size(14)
+                .font(skin.ui_font())
+                .into(),
+        );
+        parts.push(Space::new(Length::Fill, Length::Fill).into());
+        parts.push(rule);
+
+        let tab = Column::with_children(parts)
+            .spacing(0.0)
+            .height(Length::Fixed(TAB_HEIGHT));
+
+        items.push(
+            button(tab)
+                .height(Length::Fixed(TAB_HEIGHT))
+                .padding(Padding::from([0.0, 2.0]))
+                .style(style::tab(chosen, skin))
+                .on_press(on_select(*value))
+                .into(),
+        );
+    }
+
+    // The hairline runs under the whole strip, tabs and empty space alike,
+    // which is what makes the strip read as a shelf the tabs sit on — and the
+    // selected tab's rule sits directly on top of it.
+    let strip = Column::with_children(vec![
+        Row::with_children(items)
+            .spacing(TAB_GAP)
+            .align_y(Alignment::End)
+            .into(),
+        divider(skin),
+    ])
+    .width(Length::Fill);
+
+    strip.into()
+}
+
+/// A tab's height, matching `.set-tabs button` in the mock-up.
+const TAB_HEIGHT: f32 = 42.0;
+
+/// The gap between two tabs.
+const TAB_GAP: f32 = 28.0;
+
+/// How thick the rule under the selected tab is.
+const TAB_RULE: f32 = 3.0;
+
+/// One settings row: a 30px icon tile, a fixed label column, then the control.
+///
+/// The tile is the same one the sidebar uses, so a settings row and a
+/// navigation row read as the same family of control.
+pub fn setting<'a, M: 'a>(
+    glyph: Glyph,
+    label: &str,
+    control: Element<'a, M>,
+    skin: Skin,
+) -> Element<'a, M> {
+    let tile = container(icons::icon(glyph, 17.0, skin.content()))
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .center_x(Length::Fixed(30.0))
+        .center_y(Length::Fixed(30.0))
+        .style(style::icon_tile(true, skin));
+
+    let label = container(
+        text(label.to_owned())
+            .size(14)
+            .font(skin.ui_font())
+            .color(skin.t90()),
+    )
+    .width(Length::Fixed(110.0))
+    .padding(Padding {
+        top: 6.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    container(
+        row![tile, label, control]
+            .spacing(18.0)
+            .align_y(Alignment::Start)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([12.0, 0.0]))
+    .into()
+}
+
+/// Stacks settings rows with the design's hairline between them.
+///
+/// The rule belongs *between* rows and never after the last one, which is why
+/// this takes the whole list rather than a flag on each row.
+pub fn settings_card<'a, M: 'a>(
+    rows: Vec<Element<'a, M>>,
+    skin: Skin,
+) -> Element<'a, M> {
+    let mut items: Vec<Element<'a, M>> = Vec::new();
+
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            items.push(divider(skin));
+        }
+        items.push(row);
+    }
+
+    card(Column::with_children(items).into(), skin, 16.0)
 }
 
 /// The colour a button paints its label and icon in.

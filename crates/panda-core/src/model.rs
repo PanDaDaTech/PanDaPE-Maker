@@ -374,15 +374,49 @@ impl Section {
     }
 }
 
+/// The groups the settings page is divided into.
+///
+/// The page is a tab strip over four cards rather than one long column: the
+/// eight settings on it are about four unrelated things, and a single scroll
+/// made the page look longer than the product is complicated.
+///
+/// The order here is the tab order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum SettingsGroup {
+    #[default]
+    Appearance,
+    Interface,
+    Device,
+    Logging,
+}
+
+impl SettingsGroup {
+    /// Every group, in tab order.
+    pub const ALL: [SettingsGroup; 4] = [
+        SettingsGroup::Appearance,
+        SettingsGroup::Interface,
+        SettingsGroup::Device,
+        SettingsGroup::Logging,
+    ];
+
+    /// Tab title.
+    pub const fn label(self) -> &'static str {
+        match self {
+            SettingsGroup::Appearance => "外观",
+            SettingsGroup::Interface => "界面",
+            SettingsGroup::Device => "设备",
+            SettingsGroup::Logging => "日志",
+        }
+    }
+}
+
 /// Light or dark appearance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
     #[default]
     Light,
     Dark,
-}
-
-/// Log verbosity written to the rotating log file.
+}/// Log verbosity written to the rotating log file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogLevel {
     Error,

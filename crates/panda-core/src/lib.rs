@@ -34,6 +34,7 @@ pub mod wide;
 // --- Windows-facing modules ------------------------------------------------
 
 pub mod archive;
+pub mod chrome;
 pub mod device;
 pub mod elevation;
 pub mod os;

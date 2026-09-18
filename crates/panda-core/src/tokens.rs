@@ -103,9 +103,18 @@ pub mod metrics {
     pub const PAGE_TITLE: f32 = 26.0;
     pub const PAGE_SUBTITLE: f32 = 13.0;
 
-    /// Default window size, matching the approved mock-up.
-    pub const WINDOW_W: f32 = 1180.0;
-    pub const WINDOW_H: f32 = 832.0;
+    /// Default window size.
+    ///
+    /// The design's original skeleton was 1180×832, which reads as oversized on
+    /// a desktop display. This is the smallest frame that still holds the
+    /// interface without a scrollbar: 1020 − 2×12 (body padding) − 12 (gap) −
+    /// 210 (sidebar) leaves 774px for the content column, which has to fit a
+    /// four-button action bar (4×150 + 3×10 + 24 padding = 678) and three
+    /// quick-start cards side by side. The height matters more than the width:
+    /// 716 + a 40px taskbar still fits a 1366×768 laptop, which is the screen
+    /// this tool most often runs on.
+    pub const WINDOW_W: f32 = 1020.0;
+    pub const WINDOW_H: f32 = 716.0;
     /// Minimum window size.
     pub const WINDOW_MIN_W: f32 = 960.0;
     pub const WINDOW_MIN_H: f32 = 640.0;
@@ -183,6 +192,68 @@ impl Tokens {
     /// Whether this is the dark appearance.
     pub fn is_dark(&self) -> bool {
         self.mode == ThemeMode::Dark
+    }
+
+    /// The same palette, faded towards the page background.
+    ///
+    /// This is how the interface fades. iced has no opacity, so a transition
+    /// cannot dim a finished drawing after the fact; what it *can* do is have
+    /// every colour arrive already faded, which works only because nothing in
+    /// the interface invents a colour — every surface, glyph and glyph stroke
+    /// comes from this table.
+    ///
+    /// `amount` is how much of the original colour survives: `1.0` is the
+    /// palette unchanged, `0.0` is the page background. Both ends are exact, so
+    /// a settled animation leaves no trace.
+    ///
+    /// The two kinds of colour fade differently, on purpose:
+    ///
+    /// * An **opaque** colour is blended towards the page background. It is
+    ///   only ever painted as a filled quad, so its channels are free to move.
+    /// * A **translucent** colour keeps its channels and loses alpha. These are
+    ///   the text tones, and the glyph cache is keyed on red, green and blue —
+    ///   blending them would re-rasterise every glyph on every frame of the
+    ///   fade, while thinning them costs nothing.
+    pub fn faded(&self, amount: f32) -> Tokens {
+        let amount = amount.clamp(0.0, 1.0);
+
+        let rgb = |value: Rgb| self.page_bg.mix(value, amount);
+        let alpha = |value: Rgba| value.with_alpha(value.a * amount);
+
+        Tokens {
+            mode: self.mode,
+            hue: self.hue,
+
+            primary: rgb(self.primary),
+            // The page itself is the background everything fades into.
+            page_bg: self.page_bg,
+            card_bg: rgb(self.card_bg),
+
+            btn_content: rgb(self.btn_content),
+            btn_regular_bg: rgb(self.btn_regular_bg),
+            btn_regular_bg_hover: rgb(self.btn_regular_bg_hover),
+            btn_regular_bg_active: rgb(self.btn_regular_bg_active),
+            btn_plain_bg_hover: rgb(self.btn_plain_bg_hover),
+            btn_plain_bg_active: rgb(self.btn_plain_bg_active),
+            btn_card_bg_hover: rgb(self.btn_card_bg_hover),
+            btn_card_bg_active: rgb(self.btn_card_bg_active),
+
+            deep_text: rgb(self.deep_text),
+            title_active: rgb(self.title_active),
+            t90: alpha(self.t90),
+            t75: alpha(self.t75),
+            t60: alpha(self.t60),
+            t50: alpha(self.t50),
+            t40: alpha(self.t40),
+
+            line_divider: alpha(self.line_divider),
+            line_color: alpha(self.line_color),
+            meta_divider: alpha(self.meta_divider),
+
+            caution: rgb(self.caution),
+            success: rgb(self.success),
+            primary_fg: alpha(self.primary_fg),
+        }
     }
 }
 
@@ -400,9 +471,40 @@ mod tests {
     }
 
     #[test]
+    fn fading_blends_every_colour_into_the_page_and_back() {
+        let tokens = Tokens::new(ThemeMode::Light);
+
+        // Both ends of the animation have to be exact, or a settled fade would
+        // leave the whole interface slightly off.
+        let untouched = tokens.faded(1.0);
+        assert_eq!(untouched.primary, tokens.primary);
+        assert_eq!(untouched.card_bg, tokens.card_bg);
+        assert_eq!(untouched.t90, tokens.t90);
+        assert_eq!(untouched.primary_fg, tokens.primary_fg);
+
+        let gone = tokens.faded(0.0);
+        assert_eq!(gone.card_bg, tokens.page_bg);
+        assert_eq!(gone.primary, tokens.page_bg);
+        assert_eq!(gone.caution, tokens.page_bg);
+        assert_eq!(gone.t90.a, 0.0, "text has to disappear, not turn black");
+
+        // Halfway is strictly between the two, never on top of either.
+        let half = tokens.faded(0.5);
+        assert_ne!(half.primary, tokens.primary);
+        assert_ne!(half.primary, tokens.page_bg);
+        assert!(half.t90.a > 0.0 && half.t90.a < tokens.t90.a);
+
+        // The page background is the colour everything fades into, so it must
+        // not move — including in dark mode, where it fades to near-black.
+        let dark = Tokens::new(ThemeMode::Dark);
+        assert_eq!(dark.faded(0.0).page_bg, dark.page_bg);
+        assert_eq!(dark.faded(0.0).card_bg, dark.page_bg);
+    }
+
+    #[test]
     fn metrics_match_the_approved_mockup() {
-        assert_eq!(metrics::WINDOW_W, 1180.0);
-        assert_eq!(metrics::WINDOW_H, 832.0);
+        assert_eq!(metrics::WINDOW_W, 1020.0);
+        assert_eq!(metrics::WINDOW_H, 716.0);
         assert_eq!(metrics::WINDOW_MIN_W, 960.0);
         assert_eq!(metrics::WINDOW_MIN_H, 640.0);
         assert_eq!(metrics::TITLEBAR_HEIGHT, 52.0);
