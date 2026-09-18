@@ -1082,6 +1082,11 @@ fn settings_group<'a>(
                 Glyph::Palette,
                 "主题色相",
                 setting_control(
+                    // `Column::with_children` takes `Item = Element` *exactly* —
+                    // there is no `Into` on the item, unlike `row!`/`column!`,
+                    // which convert each child themselves. So the two rows need
+                    // their own `.into()` here. The target is pinned by the
+                    // `Vec`'s equality bound, so `.into()` cannot be ambiguous.
                     Column::with_children(vec![
                         // The chips are the design's control: five named hues,
                         // one of which is the colour the product ships in. The
@@ -1098,7 +1103,8 @@ fn settings_group<'a>(
                         ]
                         .spacing(12.0)
                         .align_y(Alignment::Center)
-                        .width(Length::Shrink),
+                        .width(Length::Shrink)
+                        .into(),
                         row![
                             slider(0.0..=360.0, prefs.hue, |value| msg(Core::SetHue(value)))
                                 .step(1.0)
@@ -1107,7 +1113,8 @@ fn settings_group<'a>(
                         ]
                         .spacing(12.0)
                         .align_y(Alignment::Center)
-                        .width(Length::Shrink),
+                        .width(Length::Shrink)
+                        .into(),
                     ])
                     .spacing(10.0)
                     .width(Length::Shrink)
