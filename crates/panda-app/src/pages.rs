@@ -14,7 +14,10 @@ use panda_core::model::{
     SettingsGroup, SidebarStyle, ThemeMode,
 };
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
-use panda_core::tokens::{metrics, MAX_CORNER_SCALE, RADIUS_LARGE};
+use panda_core::settings::Preferences;
+use panda_core::tokens::{
+    hue_caption, metrics, MAX_CORNER_SCALE, PRESET_HUES, RADIUS_LARGE,
+};
 
 use crate::app::App;
 use crate::icons::{self, Glyph};
@@ -506,12 +509,12 @@ fn usb<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
         header,
         vec![
             widgets::section("目标设备", skin),
-            widgets::card(device_picker(session, skin), skin, 16.0),
+            widgets::card(device_picker(session, skin), skin, widgets::CARD_PAD),
             widgets::section("制作参数", skin),
             widgets::card(
                 Column::with_children(rows).spacing(14.0).into(),
                 skin,
-                16.0,
+                widgets::CARD_PAD,
             ),
         ],
         bar,
@@ -732,7 +735,7 @@ fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
         .spacing(14.0)
         .into(),
         skin,
-        16.0,
+        widgets::CARD_PAD,
     );
 
     let algorithms: Vec<(&'static str, ChecksumAlgorithm)> = ChecksumAlgorithm::ALL
@@ -797,7 +800,7 @@ fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
         .spacing(14.0)
         .into(),
         skin,
-        16.0,
+        widgets::CARD_PAD,
     );
 
     let bar = action_bar(
@@ -952,7 +955,7 @@ fn local<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a,
         .spacing(14.0)
         .into(),
         skin,
-        16.0,
+        widgets::CARD_PAD,
     );
 
     // The four operations the design lists, in its order: least to most
@@ -1079,14 +1082,35 @@ fn settings_group<'a>(
                 Glyph::Palette,
                 "主题色相",
                 setting_control(
-                    row![
-                        slider(0.0..=360.0, prefs.hue, |value| msg(Core::SetHue(value)))
-                            .step(1.0)
-                            .width(Length::Fixed(250.0)),
-                        setting_number(format!("{:.0}°", prefs.hue), skin)
-                    ]
-                    .spacing(12.0)
-                    .align_y(Alignment::Center)
+                    Column::with_children(vec![
+                        // The chips are the design's control: five named hues,
+                        // one of which is the colour the product ships in. The
+                        // slider under them is the way to everything between
+                        // them, so the picker is not limited to five colours.
+                        row![
+                            widgets::swatches(&PRESET_HUES, prefs.hue, skin, |value| msg(
+                                Core::SetHue(value)
+                            )),
+                            text(hue_caption(prefs.hue))
+                                .size(12)
+                                .font(skin.ui_font())
+                                .color(skin.t50())
+                        ]
+                        .spacing(12.0)
+                        .align_y(Alignment::Center)
+                        .width(Length::Shrink),
+                        row![
+                            slider(0.0..=360.0, prefs.hue, |value| msg(Core::SetHue(value)))
+                                .step(1.0)
+                                .width(Length::Fixed(250.0)),
+                            setting_number(format!("{:.0}°", prefs.hue), skin)
+                        ]
+                        .spacing(12.0)
+                        .align_y(Alignment::Center)
+                        .width(Length::Shrink),
+                    ])
+                    .spacing(10.0)
+                    .width(Length::Shrink)
                     .into(),
                     None,
                     skin,
@@ -1207,40 +1231,129 @@ fn settings_group<'a>(
                     widgets::segmented(&levels(), prefs.log_level, skin, |value| {
                         msg(Core::SetLogLevel(value))
                     }),
-                    None,
+                    Some("默认「详细」，出问题时便于定位；日志不会包含设备内容"),
                     skin,
                 ),
                 skin,
             ),
-            widgets::setting(
-                Glyph::Doc,
-                "单文件上限",
-                setting_control(
-                    widgets::segmented(&limits(), prefs.log_limit, skin, |value| {
-                        msg(Core::SetLogLimit(value))
-                    }),
-                    None,
-                    skin,
-                ),
-                skin,
-            ),
-            widgets::setting(
-                Glyph::Export,
-                "日志文件",
-                widgets::action_inline(
-                    "导出日志",
-                    Some(Glyph::Export),
-                    Kind::Regular,
-                    Length::Shrink,
-                    skin,
-                    Some(msg(Core::ExportLog)),
-                ),
-                skin,
-            ),
+            log_block(prefs, skin),
         ],
     };
 
+    // The log tab is the one group whose second half is a panel rather than a
+    // field, and the mock-up runs no hairline above it — the panel's own
+    // tinted surface is the separation.
+    if group == SettingsGroup::Logging {
+        return widgets::card(
+            Column::with_children(rows).spacing(2.0).into(),
+            skin,
+            widgets::CARD_PAD,
+        );
+    }
+
     widgets::settings_card(rows, skin)
+}
+
+/// The log tab's export panel.
+///
+/// A panel rather than three more fields because it is one subject — what
+/// exporting produces, how big the log is allowed to get, and the two things
+/// that can be done with it. As fields it would have been the longest tab on
+/// the page while saying the least.
+///
+/// The figures are the settings themselves rather than a file count: this
+/// build writes a report on demand instead of appending to a log directory, so
+/// a "4 files, 564 KB" line here would be a number nothing produces.
+fn log_block<'a>(prefs: &Preferences, skin: Skin) -> Element<'a, App> {
+    let heading = |size: u16| {
+        text("导出日志")
+            .size(size)
+            .font(skin.ui_font())
+            .color(skin.t90())
+    };
+
+    let head = Column::with_children(vec![
+        heading(14).into(),
+        text("导出运行日志，方便提交反馈时附带")
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .into(),
+    ])
+    .spacing(3.0);
+
+    let facts = widgets::meta_line(
+        &[
+            format!("日志级别 {}", prefs.log_level.label()),
+            format!("单文件上限 {}", prefs.log_limit.label()),
+        ],
+        skin,
+    );
+
+    // `.log-limit` — the cap and the control that sets it, ruled off from the
+    // status lines above.
+    let limit = Column::with_children(vec![
+        heading(13).into(),
+        text("超出上限时自动从最早的日志开始清理，上限最高 50 MB")
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .width(Length::Fill)
+            .into(),
+    ])
+    .spacing(2.0)
+    .width(Length::Fill);
+
+    let limit_row = row![
+        limit,
+        widgets::segmented(&limits(), prefs.log_limit, skin, |value| msg(
+            Core::SetLogLimit(value)
+        ))
+    ]
+    .spacing(16.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    // `.log-acts` — both are `.btn-sm`: they sit inside a panel rather than on
+    // the action bar, and a full-height button would out-weigh the control
+    // above it.
+    let acts = row![
+        widgets::action_inline(
+            "导出日志",
+            Some(Glyph::Export),
+            Kind::Regular,
+            Length::Shrink,
+            skin,
+            Some(msg(Core::ExportLog)),
+        ),
+        widgets::action_inline(
+            "打开配置目录",
+            None,
+            Kind::Regular,
+            Length::Shrink,
+            skin,
+            Some(msg(Core::OpenStoreFolder)),
+        ),
+    ]
+    .spacing(10.0)
+    .align_y(Alignment::Center)
+    .width(Length::Shrink);
+
+    let body = Column::with_children(vec![
+        head.into(),
+        facts,
+        widgets::divider(skin),
+        limit_row.into(),
+        acts.into(),
+    ])
+    .spacing(14.0)
+    .width(Length::Fill);
+
+    container(body)
+        .width(Length::Fill)
+        .padding(Padding::from([16.0, 18.0]))
+        .style(style::log_block(skin))
+        .into()
 }
 
 /// The log level options, in the order the core lists them.
@@ -1340,7 +1453,7 @@ fn about<'a>(_session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a
         .width(Length::Fill)
         .into(),
         skin,
-        20.0,
+        widgets::CARD_PAD,
     );
 
     let links = widgets::card(
@@ -1352,7 +1465,7 @@ fn about<'a>(_session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a
         .spacing(14.0)
         .into(),
         skin,
-        16.0,
+        widgets::CARD_PAD,
     );
 
     shell(

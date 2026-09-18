@@ -11,11 +11,18 @@ use crate::icons::{self, Glyph};
 use crate::style::{self, Kind};
 use crate::theme::Skin;
 
+/// The design's `.card-pad` — `padding:16px 20px`.
+///
+/// The two axes differ on purpose: the extra 4px sideways keep a label's first
+/// character off the card's edge, which is the whole reason [`card`] takes a
+/// `Padding` rather than a single number.
+pub const CARD_PAD: [f32; 2] = [16.0, 20.0];
+
 /// A card at the standard radius.
 pub fn card<'a, M: 'a>(
     content: Element<'a, M>,
     skin: Skin,
-    padding: f32,
+    padding: impl Into<Padding>,
 ) -> Element<'a, M> {
     container(content)
         .width(Length::Fill)
@@ -101,12 +108,13 @@ pub fn input<'a, M: 'a>(
 
 /// A control with its explanation beside it.
 ///
-/// The design's `.field-body` is a wrapping flex row of `gap:10px`, so a short
-/// `.hint` sits on the control's own line and only the `.hint.block` variant
-/// drops to a line of its own. Reading the explanation next to the control it
-/// describes is the whole point of the layout: a form whose labels are two
-/// words and whose rules are two clauses needs somewhere to put the clauses, and
-/// the settings page was the only page that had been given them.
+/// The design's `.field-body` is a wrapping flex row of `align-items:center`, so
+/// a short `.hint` sits *centred on* the control's own line and only the
+/// `.hint.block` variant drops to a line of its own. Reading the explanation
+/// next to the control it describes is the whole point of the layout: a form
+/// whose labels are two words and whose rules are two clauses needs somewhere to
+/// put the clauses, and the settings page was the only page that had been given
+/// them.
 pub fn with_hint<'a, M: 'a>(
     control: Element<'a, M>,
     hint: &str,
@@ -114,7 +122,7 @@ pub fn with_hint<'a, M: 'a>(
 ) -> Element<'a, M> {
     row![control, hint(hint, skin)]
         .spacing(12.0)
-        .align_y(Alignment::Start)
+        .align_y(Alignment::Center)
         .width(Length::Fill)
         .into()
 }
@@ -437,7 +445,7 @@ pub fn settings_card<'a, M: 'a>(
         items.push(row);
     }
 
-    card(Column::with_children(items).into(), skin, 16.0)
+    card(Column::with_children(items).into(), skin, CARD_PAD)
 }
 
 /// The colour a button paints its label and icon in.
@@ -682,6 +690,78 @@ pub fn progress<'a, M: 'a>(percent: f32, skin: Skin) -> Element<'a, M> {
 
     track.into()
 }
+
+/// A row of accent chips, for picking the theme hue.
+///
+/// The design's `.sws` is an inline flex row of 26px squares with an 8px gap,
+/// packed to the left; the row is as wide as the chips in it, so it takes
+/// `Length::Shrink` and lets the caption beside it sit right after the last one.
+///
+/// Matching is done on the hue itself rather than on a "preset" identity: the
+/// slider next to this row can land anywhere in 0–360, and once it has been
+/// moved a preset is no longer what is selected — the value is. A half-degree
+/// tolerance is there because the value arrives as a float from a slider.
+pub fn swatches<'a, M: Clone + 'a>(
+    hues: &[f32],
+    selected: f32,
+    skin: Skin,
+    on_select: impl Fn(f32) -> M + 'a,
+) -> Element<'a, M> {
+    let mut items: Vec<Element<'a, M>> = Vec::new();
+
+    for hue in hues {
+        let chosen = (*hue - selected).abs() < 0.5;
+
+        items.push(swatch(*hue, chosen, skin, on_select(*hue)));
+    }
+
+    Row::with_children(items)
+        .spacing(SWATCH_GAP)
+        .align_y(Alignment::Center)
+        .width(Length::Shrink)
+        .into()
+}
+
+/// One chip: the coloured square, the card-coloured ring the selection mark
+/// sits in, and the accent ring outside that.
+///
+/// Every chip is the same size whether or not it is selected, which is why the
+/// rings are laid out as nested padding rather than as a border that appears on
+/// selection — a border would have widened the chosen chip by 8px and shifted
+/// the four chips after it.
+fn swatch<'a, M: Clone + 'a>(hue: f32, chosen: bool, skin: Skin, message: M) -> Element<'a, M> {
+    let chip = container(Space::new(Length::Fill, Length::Fill))
+        .width(Length::Fixed(SWATCH_SIZE))
+        .height(Length::Fixed(SWATCH_SIZE))
+        .style(style::swatch(skin.primary_at(hue), skin));
+
+    let ring = container(chip)
+        .width(Length::Fixed(SWATCH_SIZE + SWATCH_RING * 2.0))
+        .height(Length::Fixed(SWATCH_SIZE + SWATCH_RING * 2.0))
+        .padding(Padding::from([SWATCH_RING, SWATCH_RING]))
+        .style(style::swatch_ring(chosen, skin));
+
+    // `Button` adds no padding of its own here, and the content is a fixed
+    // square rather than a row of text, so the usual "content sticks to the
+    // padding origin" trap cannot bite: the numbers already add up to the
+    // button's own width and height.
+    button(ring)
+        .width(Length::Fixed(SWATCH_SIZE + SWATCH_RING * 4.0))
+        .height(Length::Fixed(SWATCH_SIZE + SWATCH_RING * 4.0))
+        .padding(Padding::from([SWATCH_RING, SWATCH_RING]))
+        .style(style::swatch_button(chosen, skin))
+        .on_press(message)
+        .into()
+}
+
+/// One chip, from `.swatch{width:26px;height:26px}`.
+const SWATCH_SIZE: f32 = 26.0;
+
+/// One spread step of the selection mark, from `box-shadow:0 0 0 2px …`.
+const SWATCH_RING: f32 = 2.0;
+
+/// The gap between two chips, from `.sws{gap:8px}`.
+const SWATCH_GAP: f32 = 8.0;
 
 /// A 40px tile, the size the design gives a list row's leading icon.
 pub fn row_tile<'a, M: 'a>(glyph: Glyph, skin: Skin) -> Element<'a, M> {

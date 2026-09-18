@@ -60,8 +60,58 @@ pub struct Tokens {
     pub primary_fg: Rgba,
 }
 
-/// Default accent hue. Matches the web theme's `--hue: 250`.
-pub const DEFAULT_HUE: f32 = 250.0;
+/// Default accent hue.
+///
+/// The design document's own token panel defaults to the blue at 250°, and the
+/// approved effect images are all drawn in it — but the user overrode that when
+/// the colour picker was specified: the swatch they ticked is the purple, and
+/// **both the interface and the application icon ship purple**. 300° is that
+/// swatch's hue as the design's own preset list defines it
+/// (`HUES = [250, 210, 180, 300, 30]`, rendered `oklch(0.7 0.14 H)`), which
+/// converts to `#AC89E8` in the light palette.
+///
+/// Every neutral in both palettes carries the hue, so this one number retints
+/// the whole product — which is exactly why the picker is worth having.
+pub const DEFAULT_HUE: f32 = 300.0;
+
+/// The accent hues the settings page offers as swatches.
+///
+/// Taken verbatim from the design's picker, in the design's order. The default
+/// is not the first entry — the row is a set of choices, not a ranking — so the
+/// control marks the selected one with a ring and the line beside it says which
+/// hue is the shipped default.
+pub const PRESET_HUES: [f32; 5] = [250.0, 210.0, 180.0, 300.0, 30.0];
+
+/// How close to a preset a hue has to be to count as that preset.
+///
+/// The picker is a slider as well as a row of chips, so the stored value is a
+/// float: "is the purple chip the selected one" and "is the value the purple"
+/// have to answer the same question. Half a degree is well below what the
+/// slider's one-degree step can produce and well above the error of a `f32`
+/// round trip through the settings file.
+pub const HUE_TOLERANCE: f32 = 0.5;
+
+/// Whether `hue` is close enough to one of [`PRESET_HUES`] to be drawn as it.
+pub fn is_preset_hue(hue: f32) -> bool {
+    PRESET_HUES
+        .iter()
+        .any(|preset| (preset - hue).abs() < HUE_TOLERANCE)
+}
+
+/// The line beside the swatch row: the current hue, marked when it is the one
+/// the application ships with.
+///
+/// The marker is not "the value equals the first chip" — the row is a set of
+/// choices rather than a ranking, and [`DEFAULT_HUE`] is not its first entry.
+/// It is "the product is on the colour it was designed around", which is the
+/// question a user who has been moving the slider actually has.
+pub fn hue_caption(hue: f32) -> String {
+    if (hue - DEFAULT_HUE).abs() < HUE_TOLERANCE {
+        format!("当前 {:.0}°（主题默认）", hue)
+    } else {
+        format!("当前 {:.0}°", hue)
+    }
+}
 
 /// Large corner radius, `--radius-large: 1rem`.
 pub const RADIUS_LARGE: f32 = 16.0;
@@ -416,9 +466,17 @@ fn dark(hue: f32) -> Tokens {
 mod tests {
     use super::*;
 
+    /// The hue the reference hexes below were converted at.
+    ///
+    /// These two tests exist to catch a broken oklch conversion — a bad matrix
+    /// entry, a clamped channel — and for that they need to be compared against
+    /// hexes that do not move. They therefore pin the hue rather than follow
+    /// [`DEFAULT_HUE`], which is a product decision that may change again.
+    const REFERENCE_HUE: f32 = 250.0;
+
     #[test]
     fn light_palette_matches_the_reference_conversion() {
-        let tokens = Tokens::new(ThemeMode::Light);
+        let tokens = Tokens::with_hue(ThemeMode::Light, REFERENCE_HUE);
         assert_eq!(tokens.primary.to_hex(), "#53A3F2");
         assert_eq!(tokens.page_bg.to_hex(), "#EAEFF5");
         assert_eq!(tokens.card_bg, Rgb::WHITE);
@@ -437,7 +495,7 @@ mod tests {
 
     #[test]
     fn dark_palette_matches_the_reference_conversion() {
-        let tokens = Tokens::new(ThemeMode::Dark);
+        let tokens = Tokens::with_hue(ThemeMode::Dark, REFERENCE_HUE);
         assert_eq!(tokens.primary.to_hex(), "#63B3FF");
         assert_eq!(tokens.page_bg.to_hex(), "#090E13");
         assert_eq!(tokens.card_bg.to_hex(), "#181E24");
@@ -631,6 +689,69 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_accent_is_the_designed_purple() {
+        // The picker's ticked swatch, and the colour the application icon is
+        // generated from. Changing this number retints every neutral in the
+        // product, so it is worth an assertion rather than a comment.
+        assert_eq!(DEFAULT_HUE, 300.0);
+
+        let light = Tokens::new(ThemeMode::Light);
+        assert_eq!(light.hue, DEFAULT_HUE);
+        assert_eq!(light.primary.to_hex(), "#AC89E8");
+
+        let dark = Tokens::new(ThemeMode::Dark);
+        assert_eq!(dark.primary.to_hex(), "#BC98F9");
+
+        // Both ends of the surface range carry the hue too, which is what makes
+        // one number enough to restyle the whole window.
+        assert_eq!(light.page_bg.to_hex(), "#EFEDF4");
+        assert_eq!(dark.page_bg.to_hex(), "#0E0C12");
+        assert_eq!(light.title_active.to_hex(), "#8972B3");
+    }
+
+    #[test]
+    fn the_preset_swatches_are_the_designs_five_hues() {
+        assert_eq!(PRESET_HUES, [250.0, 210.0, 180.0, 300.0, 30.0]);
+
+        // The default has to be one of them, or the picker would open with
+        // nothing ticked and no way to get back to the shipped colour.
+        assert!(
+            PRESET_HUES.contains(&DEFAULT_HUE),
+            "the default hue must be selectable from the swatch row"
+        );
+
+        // Five distinct hues, all in range: a duplicate or an out-of-range entry
+        // would render as two identical chips.
+        for (index, hue) in PRESET_HUES.iter().enumerate() {
+            assert!((0.0..360.0).contains(hue), "hue {hue} out of range");
+            for other in &PRESET_HUES[index + 1..] {
+                assert_ne!(hue, other);
+            }
+        }
+    }
+
+    #[test]
+    fn the_caption_marks_the_shipped_hue_and_nothing_else() {
+        assert_eq!(hue_caption(DEFAULT_HUE), "当前 300°（主题默认）");
+
+        // A preset that is *not* the default reads as a plain selection, which
+        // is the whole reason the caption exists: the row cannot say which chip
+        // is the product's own colour.
+        assert_eq!(hue_caption(250.0), "当前 250°");
+        assert_eq!(hue_caption(137.0), "当前 137°");
+
+        // The tolerance is what keeps the slider and the chips agreeing. A
+        // value a slider step can never produce still has to be classified.
+        assert!(is_preset_hue(300.0 + HUE_TOLERANCE / 2.0));
+        assert!(!is_preset_hue(300.0 + HUE_TOLERANCE * 2.0));
+
+        // Every chip the row draws is one an exact hue would light up.
+        for hue in PRESET_HUES {
+            assert!(is_preset_hue(hue), "{hue}° is drawn but never selected");
+        }
+    }
+
+    #[test]
     fn metrics_match_the_approved_mockup() {
         assert_eq!(metrics::WINDOW_W, 1020.0);
         assert_eq!(metrics::WINDOW_H, 716.0);
@@ -648,6 +769,6 @@ mod tests {
         assert_eq!(metrics::FAIL_RING, 72.0);
         assert_eq!(metrics::DONE_RING, 88.0);
         assert_eq!(RADIUS_LARGE, 16.0);
-        assert_eq!(DEFAULT_HUE, 250.0);
+        assert_eq!(DEFAULT_HUE, 300.0);
     }
 }

@@ -108,7 +108,22 @@ impl Skin {
         &self.tokens
     }
 
-    /// The same skin, blended towards the page background.
+    /// The accent as it would look at a different hue, in this skin's
+    /// appearance.
+    ///
+    /// Used by the settings page's swatch row, where each chip has to *be* the
+    /// colour it selects. Building a whole `Skin` per chip would work but would
+    /// convert two dozen oklch triples to draw five squares.
+    pub fn primary_at(&self, hue: f32) -> Color {
+        let mode = if self.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        rgb(Tokens::with_hue(mode, hue).primary)
+    }
+
+    /// The same skin, faded towards the page background.
     ///
     /// This is the whole of the page-transition animation. iced cannot dim a
     /// drawing once it exists — there is no opacity anywhere in the renderer —

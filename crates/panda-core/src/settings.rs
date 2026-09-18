@@ -740,7 +740,9 @@ mod tests {
         // The design has 跟随系统 selected out of the box, and so does the web
         // theme this follows (`DEFAULT_THEME = AUTO_MODE`).
         assert_eq!(prefs.theme, ThemeMode::Auto);
-        assert_eq!(prefs.hue, 250.0);
+        // The purple the picker's ticked swatch defines; see `DEFAULT_HUE`.
+        assert_eq!(prefs.hue, crate::tokens::DEFAULT_HUE);
+        assert_eq!(prefs.hue, 300.0);
         assert_eq!(prefs.partition_mode, PartitionMode::Double);
         assert_eq!(prefs.cert_plan, CertPlan::DefaultPca2011);
         assert_eq!(prefs.boot_type, BootType::UsbHdd);

@@ -581,6 +581,82 @@ pub fn halo(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+// --- the accent picker ------------------------------------------------------
+
+/// One colour chip in the accent picker: a plain filled square.
+///
+/// The colour is passed in rather than read off the skin, because the whole
+/// point of the row is that the chips are *not* the current accent — each one
+/// is what the accent would become.
+pub fn swatch(color: Color, skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: border(skin.radius(SWATCH_RADIUS)),
+        ..container::Style::default()
+    }
+}
+
+/// The inner ring of the selection mark.
+///
+/// The design draws it with a two-stop `box-shadow` —
+/// `0 0 0 2px var(--card-bg), 0 0 0 4px var(--primary)` — which is a card-coloured
+/// gap between the chip and the accent ring. iced has no shadows on quads, so
+/// the spans are built as nested containers: chip 26, this ring 30, the button
+/// around it 34. Kept as a ring rather than a border so the chip's own colour
+/// reaches all four edges of its square.
+pub fn swatch_ring(chosen: bool, skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(if chosen {
+            skin.card()
+        } else {
+            Color::TRANSPARENT
+        })),
+        border: border(skin.radius(SWATCH_RADIUS_WIDE)),
+        ..container::Style::default()
+    }
+}
+
+/// The pressable halo around a chip.
+///
+/// Only the hover colour lives here: the chosen state is the ring above, which
+/// this cannot paint because a button's background goes on before its content.
+/// An unchosen chip therefore shows the accent *before* it is picked, which is
+/// what the mock-up's `transform:scale(1.08)` hover is doing in spirit — the row
+/// has no room to grow a chip by 8% without nudging its neighbours.
+pub fn swatch_button(chosen: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
+    move |_theme, status| button_widget::Style {
+        background: Some(Background::Color(match status {
+            button_widget::Status::Hovered if !chosen => skin.primary_alpha(0.22),
+            _ if chosen => skin.primary(),
+            _ => Color::TRANSPARENT,
+        })),
+        text_color: Color::TRANSPARENT,
+        border: border(skin.radius(SWATCH_RADIUS_OUTER)),
+        shadow: Shadow::default(),
+    }
+}
+
+/// The chip's own radius, from `.swatch` in the mock-up.
+const SWATCH_RADIUS: f32 = 8.0;
+/// The radius of the card-coloured ring, one spread step out.
+const SWATCH_RADIUS_WIDE: f32 = 10.0;
+/// The radius of the accent ring, two spread steps out.
+const SWATCH_RADIUS_OUTER: f32 = 12.0;
+
+/// The tinted panel the log tab's export block sits in.
+///
+/// `.log-block` in the mock-up: `background: var(--btn-card-bg-hover)`, which is
+/// the same wash a card row turns under the pointer. That is deliberately a
+/// *neutral* — everything around it is a white card, so one tinted panel reads
+/// as an aside without having to be outlined.
+pub fn log_block(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.card_hover())),
+        border: border(skin.radius(panda_core::tokens::RADIUS_LARGE)),
+        ..container::Style::default()
+    }
+}
+
 /// The panel that carries the error reasons and the suggested fixes. It is a
 /// tinted neutral rather than an accent wash: a failure screen should not
 /// borrow the colour that means "this is the thing to press".

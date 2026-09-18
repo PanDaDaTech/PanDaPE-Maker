@@ -316,6 +316,8 @@ pub enum Message {
     SetShowAllDevices(bool),
     SetLogLevel(LogLevel),
     SetLogLimit(LogLimitMb),
+    /// Reveal the directory the log report and the settings file are written to.
+    OpenStoreFolder,
     OpenOfficialSite,
     OpenIssues,
     OpenLicense,
@@ -947,6 +949,7 @@ impl Session {
                 self.prefs.log_limit = limit;
                 vec![Effect::SavePreferences]
             }
+            Message::OpenStoreFolder => vec![Effect::Reveal(crate::paths::store_dir())],
             Message::OpenOfficialSite => vec![Effect::OpenUrl(crate::brand::WEBSITE_URL)],
             Message::OpenIssues => vec![Effect::OpenUrl(crate::brand::ISSUES_URL)],
             Message::OpenLicense => vec![Effect::OpenUrl(crate::brand::LICENSE_URL)],
@@ -1826,6 +1829,20 @@ mod tests {
         assert_eq!(
             session.update(Message::OpenOutputFolder),
             vec![Effect::Reveal(PathBuf::from(r"D:\输出"))]
+        );
+    }
+
+    #[test]
+    fn opening_the_store_folder_reveals_where_the_log_went() {
+        // The log tab's second button. The store is portable-first, so the path
+        // is whatever `store_dir` resolves to on this machine — the assertion
+        // is that the message reveals *that* path and nothing else, because a
+        // hard-coded `Bin\logs` would send the user to a folder that never
+        // receives the report.
+        let mut session = session("store-folder");
+        assert_eq!(
+            session.update(Message::OpenStoreFolder),
+            vec![Effect::Reveal(crate::paths::store_dir())]
         );
     }
 
