@@ -89,7 +89,7 @@ pub fn hint<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> {
 /// Every field in the design is 40px tall with 14px of side padding, so the
 /// inner padding lives here rather than being retyped at each call site where
 /// it had already drifted between 12 and 14.
-pub fn input<'a, M: 'a>(
+pub fn input<'a, M: Clone + 'a>(
     placeholder: &str,
     value: &str,
     on_input: impl Fn(String) -> M + 'a,
@@ -115,12 +115,17 @@ pub fn input<'a, M: 'a>(
 /// whose labels are two words and whose rules are two clauses needs somewhere to
 /// put the clauses, and the settings page was the only page that had been given
 /// them.
+///
+/// The parameter is called `body` rather than `hint` for a reason that cost a
+/// CI round: naming it `hint` shadows the [`hint`] function inside this
+/// scope, and `hint(hint, skin)` then reads as "call this `&str`" — `E0618:
+/// expected function, found &str`.
 pub fn with_hint<'a, M: 'a>(
     control: Element<'a, M>,
-    hint: &str,
+    body: &str,
     skin: Skin,
 ) -> Element<'a, M> {
-    row![control, hint(hint, skin)]
+    row![control, hint(body, skin)]
         .spacing(12.0)
         .align_y(Alignment::Center)
         .width(Length::Fill)
@@ -173,7 +178,7 @@ pub fn page_header<'a, M: Clone + 'a>(
         items.push(back_button(message, skin));
     }
 
-    items.push(tile);
+    items.push(tile.into());
     items.push(iced::widget::Column::with_children(titles).spacing(2.0).into());
 
     Row::with_children(items)
