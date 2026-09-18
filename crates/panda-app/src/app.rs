@@ -16,7 +16,7 @@ use iced::{
 
 use panda_core::brand;
 use panda_core::chrome;
-use panda_core::model::{FoldText, Section, SettingsGroup};
+use panda_core::model::{FoldText, Section, SettingsGroup, ThemeMode};
 use panda_core::os;
 use panda_core::paths;
 use panda_core::process;
@@ -59,6 +59,20 @@ pub enum App {
     /// a view of the page, not a fact about the product, so nothing about it
     /// belongs in the session or in the saved preferences.
     SettingsGroup(SettingsGroup),
+    /// Return to the page the user came from.
+    ///
+    /// Offered by the page header rather than the sidebar, and only when there
+    /// really is an earlier page: the window opens on home, so home never shows
+    /// it, and neither does a page reached straight from the sidebar in a
+    /// session that has only ever been there.
+    Back,
+    /// The desktop's own light/dark setting, as last read.
+    ///
+    /// Only consulted while the appearance is set to 跟随系统, and carrying the
+    /// answer as a message is what lets the window notice the user flipping that
+    /// switch in another window and crossfade to match, without a second source
+    /// of truth for what is on screen.
+    SystemTheme(bool),
 }
 
 /// What the content area is showing.
@@ -88,7 +102,7 @@ enum ScreenKind {
 /// A quantity easing towards a target.
 ///
 /// iced has no transitions: a `Length::Fixed` is simply whatever it is on the
-/// current frame. So the rail's 210⇄92px move is interpolated by hand, against
+/// current frame. So the rail's 190⇄84px move is interpolated by hand, against
 /// the frame clock, which is what the design's `transition: width .18s` does in
 /// the browser. The page fade rides on the same clock.
 ///
@@ -100,16 +114,30 @@ enum ScreenKind {
 struct Ease {
     current: f32,
     target: f32,
-    /// How close is close enough to stop, in the units of `current`. The two
+    /// How close is close enough to stop, in the units of `current`. The
     /// animated quantities are measured on scales three hundred times apart —
     /// 210px of rail against a fade amount of 0..1 — so one threshold cannot
     /// serve both.
     settled: f32,
+    /// Seconds for the gap to close by roughly 95%, /3.
+    ///
+    /// Per-instance rather than a constant because the palette crossfade is
+    /// deliberately slower than the rail: the design moves furniture in 0.18s,
+    /// but a whole window changing colour in under a fifth of a second reads as
+    /// a flash rather than as a transition.
+    tau: f32,
 }
 
 /// Seconds for the gap to close by roughly 95%. Three of these is the design's
 /// 0.18s, which is where the 0.055 comes from.
 const EASE_TAU: f32 = 0.055;
+
+/// The same figure for the light/dark crossfade: about 0.4s end to end.
+///
+/// The web theme this follows reveals a snapshot of the old page over the new
+/// one in 0.3–0.5s; a colour blend has to be given at least as long, because
+/// unlike a wipe it has no edge to read the speed from.
+const THEME_TAU: f32 = 0.13;
 
 /// Below this many pixels the difference is invisible; snapping avoids an
 /// animation that ticks forever asymptotically.
@@ -125,6 +153,7 @@ impl Ease {
             current: at,
             target: at,
             settled: EASE_SETTLED_PIXELS,
+            tau: EASE_TAU,
         }
     }
 
@@ -134,6 +163,7 @@ impl Ease {
             current: 0.0,
             target: 1.0,
             settled: EASE_SETTLED_AMOUNT,
+            tau: EASE_TAU,
         }
     }
 
@@ -148,6 +178,21 @@ impl Ease {
             current: 1.0,
             target: 1.0,
             settled: EASE_SETTLED_AMOUNT,
+            tau: EASE_TAU,
+        }
+    }
+
+    /// The palette crossfade, resting at the destination.
+    ///
+    /// `current` is how much of the *new* palette is on screen: `1.0` means the
+    /// interface is not blending at all, which is the state it sits in for all
+    /// but the third of a second after an appearance change.
+    const fn crossfaded() -> Self {
+        Self {
+            current: 1.0,
+            target: 1.0,
+            settled: EASE_SETTLED_AMOUNT,
+            tau: THEME_TAU,
         }
     }
 
@@ -166,7 +211,7 @@ impl Ease {
             return;
         }
 
-        let fraction = 1.0 - (-elapsed.max(0.0) / EASE_TAU).exp();
+        let fraction = 1.0 - (-elapsed.max(0.0) / self.tau).exp();
         self.current += (self.target - self.current) * fraction;
     }
 }
@@ -228,6 +273,39 @@ fn next_tick() -> Task<App> {
     )
 }
 
+/// How often the desktop is asked whether it has changed its mind, while the
+/// theme is set to follow it.
+///
+/// There is no notification to subscribe to. Windows broadcasts
+/// `WM_SETTINGCHANGE` with `"ImmersiveColorSet"`, but iced owns the window
+/// procedure and does not surface it, and the alternative — subclassing the
+/// window from `chrome.rs` and passing the flag back through a static — would
+/// buy a latency nobody can perceive, since the only thing being watched is a
+/// switch the user flips in another window. A second is well under the time it
+/// takes to look back at this one. The read is a single registry value.
+///
+/// The cost is one repaint per poll, because a completed task always produces a
+/// message and a message always repaints. It is paid **only** while 跟随系统 is
+/// selected — the poll is armed from [`Boot::watch_system`], which declines to
+/// re-arm it for the two fixed modes — so a window that has been told what to
+/// look like goes back to being completely idle.
+const SYSTEM_POLL: Duration = Duration::from_millis(1_000);
+
+/// Schedules the next desktop-appearance check.
+///
+/// A one-shot that re-arms from [`Boot::update`], for the same reason
+/// [`next_tick`] does: the clock here is always something this program asks
+/// for, never something the window hands it.
+fn next_system_check() -> Task<App> {
+    Task::perform(
+        async {
+            std::thread::sleep(SYSTEM_POLL);
+            os::system_prefers_dark()
+        },
+        App::SystemTheme,
+    )
+}
+
 pub struct Boot {
     session: Session,
     id: Option<window::Id>,
@@ -241,6 +319,13 @@ pub struct Boot {
     view: ViewKey,
     /// The previous frame's timestamp, for the step above.
     frame: Option<Instant>,
+    /// The pages walked through this session, oldest first; the last entry is
+    /// what the header's back button returns to.
+    ///
+    /// It is a path rather than a log — see [`Boot::remember`] — and it belongs
+    /// to the window rather than to the product, so it is neither saved nor
+    /// part of the session.
+    history: Vec<Section>,
     /// What the native window chrome ended up as.
     ///
     /// `None` until it has been arranged. Removing the maximise box needs the
@@ -252,6 +337,27 @@ pub struct Boot {
     /// Frames spent trying, so a window that never appears cannot keep the
     /// clock running forever.
     chrome_tries: u8,
+    /// How much of the *new* palette is on screen, in flight. `1.0` when
+    /// settled, which is the state it is in for all but a third of a second
+    /// after an appearance change.
+    theme: Ease,
+    /// The palette the crossfade is leaving, captured at the moment the mode
+    /// changed.
+    ///
+    /// Recomputing it from the current settings would not do: by the time the
+    /// blend is asked for a colour the settings already hold the *new* mode, so
+    /// there would be nothing left to blend from.
+    theme_from: Skin,
+    /// The appearance actually being painted — [`ThemeMode::Auto`] after it has
+    /// been answered against the desktop. Held rather than recomputed so a
+    /// change can be *noticed*, which is what starts the crossfade.
+    rendered: ThemeMode,
+    /// What the desktop last said about its own appearance.
+    system_dark: bool,
+    /// Whether a system-theme poll is in flight. The poll is a one-shot task
+    /// that re-arms itself, and this keeps it from being double-armed by a
+    /// message that arrives while one is already waiting.
+    watching: bool,
 }
 
 pub fn run() -> iced::Result {
@@ -304,6 +410,17 @@ impl Boot {
         let group = SettingsGroup::default();
         let animate = session.prefs.animate;
 
+        // The appearance is resolved once, before the first frame, so the window
+        // opens on the palette it will keep rather than crossfading into it on
+        // startup. Asking the desktop costs one registry read.
+        let system_dark = os::system_prefers_dark();
+        let rendered = session.prefs.theme.resolve(system_dark);
+        let skin = Skin::new(
+            rendered,
+            session.prefs.hue,
+            session.prefs.corner_scale,
+        );
+
         (
             Boot {
                 session,
@@ -327,34 +444,99 @@ impl Boot {
                     settings: group,
                 },
                 frame: None,
+                history: Vec::new(),
                 chrome: None,
                 chrome_tries: 0,
+                theme: Ease::crossfaded(),
+                theme_from: skin,
+                rendered,
+                system_dark,
+                watching: false,
             },
             window::get_oldest().map(App::Window),
         )
     }
 
     pub fn skin(&self) -> Skin {
-        Skin::new(
-            self.session.prefs.theme,
+        let target = Skin::new(
+            self.rendered,
             self.session.prefs.hue,
             self.session.prefs.corner_scale,
-        )
+        );
+
+        // While the crossfade is in flight the interface is painted from a
+        // palette that exists in neither mode. That is the transition: iced has
+        // no opacity to animate, so the only way to show one palette becoming
+        // another is to hand every colour a value between the two until the
+        // blend is done — at which point this returns `target` untouched.
+        if self.theme.running() {
+            Skin::blend(&self.theme_from, &target, self.theme.current)
+        } else {
+            target
+        }
+    }
+
+    /// Starts the crossfade if the appearance being painted is out of date.
+    ///
+    /// Called after every message rather than from `SetTheme` alone, so the
+    /// transition also runs when the *desktop* changes underneath a window set
+    /// to follow it — which is the case the option exists for, and the one no
+    /// single message can be hooked to.
+    fn sync_theme(&mut self) {
+        let wanted = self.session.prefs.theme.resolve(self.system_dark);
+        if wanted == self.rendered {
+            return;
+        }
+
+        // Read what is on screen *before* `rendered` moves, so the blend has a
+        // starting palette rather than two copies of the destination.
+        self.theme_from = self.skin();
+        self.rendered = wanted;
+
+        if self.session.prefs.animate {
+            self.theme.restart();
+        } else {
+            self.theme.current = self.theme.target;
+        }
+    }
+
+    /// Keeps a desktop-appearance poll in flight while the theme follows the
+    /// system, and lets it lapse when it does not.
+    ///
+    /// Returning `Task::none` in the second case is the point: a window set to a
+    /// fixed appearance should not be waking a thread every second to ask a
+    /// question whose answer it has decided to ignore.
+    fn watch_system(&mut self) -> Task<App> {
+        if self.session.prefs.theme != ThemeMode::Auto {
+            self.watching = false;
+            return Task::none();
+        }
+
+        if self.watching {
+            return Task::none();
+        }
+
+        self.watching = true;
+        next_system_check()
     }
 
     fn theme(&self) -> Theme {
         self.skin().iced_theme()
     }
 
-    /// Whether anything is still in flight: the rail, the page fade, or the
-    /// start-up retry that arranges the native window chrome.
+    /// Whether anything is still in flight: the rail, the page fade, the
+    /// light/dark crossfade, or the start-up retry that arranges the native
+    /// window chrome.
     ///
     /// While this is false no tick is scheduled at all, so an idle window is
     /// never repainted sixty times a second. Start-up is the exception,
     /// because the chrome can only be arranged once the window exists and until
     /// then the clock is what retries it.
     fn animating(&self) -> bool {
-        self.rail.running() || self.fade.running() || self.chrome.is_none()
+        self.rail.running()
+            || self.fade.running()
+            || self.theme.running()
+            || self.chrome.is_none()
     }
 
     /// Asks for the maximise box to go and the frame to be rounded, once.
@@ -400,20 +582,31 @@ impl Boot {
             self.fade.restart();
         }
 
+        // The appearance is re-resolved from the same place, and for the same
+        // reason: three things can move it — the settings, the desktop, and the
+        // preference file being reloaded — and only one of them has a message of
+        // its own.
+        self.sync_theme();
+
         if !self.session.prefs.animate {
             self.rail.current = self.rail.target;
             self.fade.current = self.fade.target;
+            self.theme.current = self.theme.target;
             self.frame = None;
         }
+
+        // The desktop poll re-arms itself while it is wanted, and stops when the
+        // appearance is pinned to one mode.
+        let watch = self.watch_system();
 
         // Whatever the message was, the clock is re-armed from here if there is
         // still something to move. Doing it after the two updates above means a
         // message that *ends* the motion — the fold settling, animations being
         // switched off — does not schedule a tick that has nothing to do.
         if self.animating() {
-            Task::batch([task, next_tick()])
+            Task::batch([task, watch, next_tick()])
         } else {
-            task
+            Task::batch([task, watch])
         }
     }
 
@@ -456,7 +649,15 @@ impl Boot {
                 self.frame = Some(at);
                 self.rail.step(elapsed);
                 self.fade.step(elapsed);
+                self.theme.step(elapsed);
                 self.settle_chrome();
+                Task::none()
+            }
+
+            App::SystemTheme(dark) => {
+                // The poll has landed, so the next one is armed from `update`.
+                self.watching = false;
+                self.system_dark = dark;
                 Task::none()
             }
 
@@ -500,9 +701,27 @@ impl Boot {
             },
 
             App::Session(message) => {
+                // Read before the session moves: the page being left is what the
+                // header should offer to return to.
+                if let Core::Navigate(to) = &message {
+                    self.remember(*to);
+                }
+
                 let effects = self.session.update(message);
                 self.apply(effects)
             }
+
+            App::Back => match self.history.pop() {
+                Some(previous) => {
+                    // Straight into the session: the step was already recorded
+                    // when the user walked it forwards, so running `remember`
+                    // again here would push the page being left and turn the two
+                    // into a ping-pong.
+                    let effects = self.session.update(Core::Navigate(previous));
+                    self.apply(effects)
+                }
+                None => Task::none(),
+            },
         }
     }
 
@@ -510,6 +729,44 @@ impl Boot {
     fn icon_only(&self) -> bool {
         self.session.prefs.sidebar_folded
             && self.session.prefs.fold_text == FoldText::Hide
+    }
+
+    /// Whether the page header should offer a way back.
+    ///
+    /// Home never does. The window opens there, so "back" would have nowhere to
+    /// go, and arriving at home from another page is a destination rather than
+    /// a step.
+    fn can_go_back(&self) -> bool {
+        self.session.section != Section::Home && !self.history.is_empty()
+    }
+
+    /// Records the page being left, so the header can offer a way back to it.
+    ///
+    /// Going *back* must not push the page being left behind it: `A → B → A`
+    /// would otherwise leave `[A, B]` on the stack, and the header would offer
+    /// to return to B — the page the user has just come from. Truncating at the
+    /// destination instead makes the history a path rather than a log of every
+    /// click.
+    fn remember(&mut self, to: Section) {
+        let from = self.session.section;
+
+        if from == to {
+            return;
+        }
+
+        if let Some(position) = self.history.iter().position(|page| *page == to) {
+            self.history.truncate(position);
+        }
+
+        self.history.push(from);
+
+        /// Deeper than any real walk through six pages; the cap only stops a
+        /// stuck pointer from growing the vector without bound.
+        const HISTORY_LIMIT: usize = 16;
+
+        if self.history.len() > HISTORY_LIMIT {
+            self.history.remove(0);
+        }
     }
 
     /// Carries out everything the session asked for that is not a state change.
@@ -734,8 +991,16 @@ impl Boot {
         // with the buttons they carry, not navigated away from. So the content
         // column gets the whole window.
         if !matches!(self.session.screen, Screen::Idle) {
-            return container(pages::workspace(&self.session, page, self.settings_group))
-                .padding(Padding {
+            // A job in flight takes the navigation away, so there is nothing to
+            // go back to either — and leaving mid-write is not an offer the
+            // running screen makes.
+            return container(pages::workspace(
+                &self.session,
+                page,
+                self.settings_group,
+                None,
+            ))
+            .padding(Padding {
                     top: 0.0,
                     right: metrics::BODY_PADDING,
                     bottom: metrics::BODY_PADDING,
@@ -746,9 +1011,11 @@ impl Boot {
                 .into();
         }
 
+        let back = self.can_go_back().then_some(App::Back);
+
         row![
             self.rail(skin),
-            pages::workspace(&self.session, page, self.settings_group)
+            pages::workspace(&self.session, page, self.settings_group, back)
         ]
         .spacing(metrics::BODY_GAP)
         .padding(Padding {
@@ -878,7 +1145,11 @@ impl Boot {
         } else {
             metrics::NAV_ICON_TILE
         };
-        let glyph_size = if folded { 22.0 } else { 18.0 };
+        let glyph_size = if folded {
+            metrics::NAV_GLYPH_FOLDED
+        } else {
+            metrics::NAV_GLYPH
+        };
 
         // A chosen row fills its tile with the accent and turns the glyph to the
         // accent's foreground — the same treatment the design gives a selected

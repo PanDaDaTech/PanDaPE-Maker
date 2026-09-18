@@ -66,6 +66,14 @@ pub const DEFAULT_HUE: f32 = 250.0;
 /// Large corner radius, `--radius-large: 1rem`.
 pub const RADIUS_LARGE: f32 = 16.0;
 
+/// Largest corner scale the settings page offers.
+///
+/// The design's corner control runs 0–24px against the 16px base above, so the
+/// scale tops out at `24 / 16`. Anything the page can set has to survive a save
+/// and a reload unchanged, which is why the loader clamps to *this* rather than
+/// to a range of its own.
+pub const MAX_CORNER_SCALE: f32 = 1.5;
+
 /// Window chrome measurements, in logical pixels.
 pub mod metrics {
     /// Height of the custom title bar.
@@ -83,20 +91,29 @@ pub mod metrics {
     pub const WINDOW_BUTTON_H: f32 = 34.0;
 
     /// Expanded and collapsed sidebar widths.
-    pub const SIDEBAR_WIDTH: f32 = 210.0;
-    pub const SIDEBAR_FOLDED: f32 = 92.0;
+    ///
+    /// Narrower than the mock-up's 210/92/72 by roughly a tenth: at the shipped
+    /// window size the rail read as a panel competing with the content rather
+    /// than as a strip beside it, and every one of these is a *width*, so the
+    /// content column gains the difference on all three states. The logo tile is
+    /// deliberately not part of the trim — it is the one square the design gives
+    /// a fixed size at the top of the window, and it has to stay legible.
+    pub const SIDEBAR_WIDTH: f32 = 190.0;
+    pub const SIDEBAR_FOLDED: f32 = 84.0;
     /// Folded width when the labels are hidden entirely.
-    pub const SIDEBAR_FOLDED_ICON_ONLY: f32 = 72.0;
+    pub const SIDEBAR_FOLDED_ICON_ONLY: f32 = 66.0;
     /// Gap between the sidebar and the content column.
     pub const BODY_GAP: f32 = 12.0;
     pub const BODY_PADDING: f32 = 12.0;
 
-    /// Navigation row.
-    pub const NAV_ROW_HEIGHT: f32 = 46.0;
-    pub const NAV_ICON_TILE: f32 = 32.0;
+    /// Navigation row, trimmed together with the rail's width. The glyphs come
+    /// down with the tiles so an icon keeps the same share of its square.
+    pub const NAV_ROW_HEIGHT: f32 = 44.0;
+    pub const NAV_ICON_TILE: f32 = 30.0;
+    pub const NAV_GLYPH: f32 = 17.0;
     /// Icon tile in the folded rail.
-    pub const NAV_ICON_TILE_FOLDED: f32 = 44.0;
-    pub const NAV_GLYPH_FOLDED: f32 = 22.0;
+    pub const NAV_ICON_TILE_FOLDED: f32 = 40.0;
+    pub const NAV_GLYPH_FOLDED: f32 = 20.0;
 
     /// Page header.
     pub const PAGE_ICON_TILE: f32 = 38.0;
@@ -108,7 +125,7 @@ pub mod metrics {
     /// The design's original skeleton was 1180×832, which reads as oversized on
     /// a desktop display. This is the smallest frame that still holds the
     /// interface without a scrollbar: 1020 − 2×12 (body padding) − 12 (gap) −
-    /// 210 (sidebar) leaves 774px for the content column, which has to fit a
+    /// 190 (sidebar) leaves 794px for the content column, which has to fit a
     /// four-button action bar (4×150 + 3×10 + 24 padding = 678) and three
     /// quick-start cards side by side. The height matters more than the width:
     /// 716 + a 40px taskbar still fits a 1366×768 laptop, which is the screen
@@ -149,11 +166,75 @@ impl Tokens {
     }
 
     /// Palette for `mode` with a custom accent hue.
+    ///
+    /// A palette is only ever built from a *resolved* mode: [`ThemeMode::Auto`]
+    /// is the user's intent and has to be answered against the desktop before it
+    /// reaches here. Resolving it to light is what the machine does when it has
+    /// no answer of its own.
     pub fn with_hue(mode: ThemeMode, hue: f32) -> Self {
         let hue = hue.rem_euclid(360.0);
         match mode {
-            ThemeMode::Light => light(hue),
             ThemeMode::Dark => dark(hue),
+            ThemeMode::Auto | ThemeMode::Light => light(hue),
+        }
+    }
+
+    /// The palette `t` of the way from `from` to `to`.
+    ///
+    /// This is what lets a light/dark switch cross-fade instead of cutting. The
+    /// interface has no opacity to animate — iced cannot dim a finished drawing —
+    /// and a fade towards a *single* colour (what [`Tokens::faded`] does) cannot
+    /// show one palette becoming another. What can: hand every colour the value
+    /// halfway between the two palettes for the length of the transition. That
+    /// works only because nothing in the interface invents a colour.
+    ///
+    /// Unlike [`Tokens::faded`], the text tones move their *channels* and not
+    /// only their alpha, because the palettes disagree about them — light text
+    /// is dark and dark text is light. Glyphs are therefore rasterised afresh on
+    /// every frame of the crossfade, which is the price of the effect and lasts
+    /// exactly as long as the animation does. Alpha moves as well, since
+    /// `primary_fg` and the hairlines differ between the two.
+    ///
+    /// `mode` and `hue` follow whichever end is closer, so anything that
+    /// branches on them does not flip a whole transition early.
+    pub fn blend(from: &Tokens, to: &Tokens, t: f32) -> Tokens {
+        let t = t.clamp(0.0, 1.0);
+        let rgb = |a: Rgb, b: Rgb| a.mix(b, t);
+        let rgba = |a: Rgba, b: Rgba| a.mix(b, t);
+        let nearer = if t < 0.5 { from } else { to };
+
+        Tokens {
+            mode: nearer.mode,
+            hue: nearer.hue,
+
+            primary: rgb(from.primary, to.primary),
+            page_bg: rgb(from.page_bg, to.page_bg),
+            card_bg: rgb(from.card_bg, to.card_bg),
+
+            btn_content: rgb(from.btn_content, to.btn_content),
+            btn_regular_bg: rgb(from.btn_regular_bg, to.btn_regular_bg),
+            btn_regular_bg_hover: rgb(from.btn_regular_bg_hover, to.btn_regular_bg_hover),
+            btn_regular_bg_active: rgb(from.btn_regular_bg_active, to.btn_regular_bg_active),
+            btn_plain_bg_hover: rgb(from.btn_plain_bg_hover, to.btn_plain_bg_hover),
+            btn_plain_bg_active: rgb(from.btn_plain_bg_active, to.btn_plain_bg_active),
+            btn_card_bg_hover: rgb(from.btn_card_bg_hover, to.btn_card_bg_hover),
+            btn_card_bg_active: rgb(from.btn_card_bg_active, to.btn_card_bg_active),
+
+            deep_text: rgb(from.deep_text, to.deep_text),
+            title_active: rgb(from.title_active, to.title_active),
+            t90: rgba(from.t90, to.t90),
+            t75: rgba(from.t75, to.t75),
+            t60: rgba(from.t60, to.t60),
+            t50: rgba(from.t50, to.t50),
+            t40: rgba(from.t40, to.t40),
+
+            line_divider: rgba(from.line_divider, to.line_divider),
+            line_color: rgba(from.line_color, to.line_color),
+            meta_divider: rgba(from.meta_divider, to.meta_divider),
+
+            caution: rgb(from.caution, to.caution),
+            success: rgb(from.success, to.success),
+            primary_fg: rgba(from.primary_fg, to.primary_fg),
         }
     }
 
@@ -502,6 +583,54 @@ mod tests {
     }
 
     #[test]
+    fn blending_crossfades_one_palette_into_the_other() {
+        let light = Tokens::new(ThemeMode::Light);
+        let dark = Tokens::new(ThemeMode::Dark);
+
+        // Both ends have to be exact, or a settled crossfade leaves the
+        // interface one step short of the palette it was heading for.
+        let start = Tokens::blend(&light, &dark, 0.0);
+        assert_eq!(start.page_bg, light.page_bg);
+        assert_eq!(start.t90, light.t90);
+
+        let end = Tokens::blend(&light, &dark, 1.0);
+        assert_eq!(end.page_bg, dark.page_bg);
+        assert_eq!(end.card_bg, dark.card_bg);
+        assert_eq!(end.t90, dark.t90);
+
+        // Out-of-range progress is clamped rather than extrapolated: a late
+        // frame must not overshoot into colours neither palette contains.
+        assert_eq!(Tokens::blend(&light, &dark, -1.0).page_bg, light.page_bg);
+        assert_eq!(Tokens::blend(&light, &dark, 2.0).page_bg, dark.page_bg);
+
+        // Midway is strictly between the two, on the surfaces *and* on the text.
+        // The text half is the reason this cannot reuse `faded`: light text is
+        // black and dark text is white, so a crossfade that only moved alpha
+        // would leave every glyph the wrong colour for the whole transition.
+        assert_ne!(light.t90.r, dark.t90.r, "the palettes must disagree");
+        let half = Tokens::blend(&light, &dark, 0.5);
+        assert_ne!(half.page_bg, light.page_bg);
+        assert_ne!(half.page_bg, dark.page_bg);
+        assert_ne!(half.t90.r, light.t90.r);
+        assert_ne!(half.t90.r, dark.t90.r);
+
+        // `primary_fg` differs in alpha as well as channels, so the crossfade
+        // has to move both there too.
+        assert_eq!(light.primary_fg.a, 1.0);
+        assert!(dark.primary_fg.a < 1.0);
+        let quarter = Tokens::blend(&light, &dark, 0.25);
+        assert!(quarter.primary_fg.a < light.primary_fg.a);
+        assert!(quarter.primary_fg.a > dark.primary_fg.a);
+
+        // The metadata follows whichever end is nearer, so nothing branching on
+        // it flips a whole transition early.
+        assert_eq!(start.mode, ThemeMode::Light);
+        assert_eq!(Tokens::blend(&light, &dark, 0.4).mode, ThemeMode::Light);
+        assert_eq!(half.mode, ThemeMode::Dark);
+        assert_eq!(end.mode, ThemeMode::Dark);
+    }
+
+    #[test]
     fn metrics_match_the_approved_mockup() {
         assert_eq!(metrics::WINDOW_W, 1020.0);
         assert_eq!(metrics::WINDOW_H, 716.0);
@@ -512,9 +641,9 @@ mod tests {
         assert_eq!(metrics::LOGO_GLYPH, 17.0);
         assert_eq!(metrics::ABOUT_TILE, 56.0);
         assert_eq!(metrics::ABOUT_GLYPH, 32.0);
-        assert_eq!(metrics::SIDEBAR_WIDTH, 210.0);
-        assert_eq!(metrics::SIDEBAR_FOLDED, 92.0);
-        assert_eq!(metrics::SIDEBAR_FOLDED_ICON_ONLY, 72.0);
+        assert_eq!(metrics::SIDEBAR_WIDTH, 190.0);
+        assert_eq!(metrics::SIDEBAR_FOLDED, 84.0);
+        assert_eq!(metrics::SIDEBAR_FOLDED_ICON_ONLY, 66.0);
         assert_eq!(metrics::DIALOG_ICON, 54.0);
         assert_eq!(metrics::FAIL_RING, 72.0);
         assert_eq!(metrics::DONE_RING, 88.0);

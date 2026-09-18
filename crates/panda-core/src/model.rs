@@ -410,13 +410,49 @@ impl SettingsGroup {
     }
 }
 
-/// Light or dark appearance.
+/// Which appearance the interface is drawn in.
+///
+/// [`ThemeMode::Auto`] is an *intent*, never a palette: the window always paints
+/// one of the other two, and `Auto` means "whichever the desktop is currently
+/// asking for". Storing the intent rather than the answer is what lets the
+/// preference keep working after the system theme changes, which is the whole
+/// point of the option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
+    /// Follow the desktop, and keep following it.
     #[default]
+    Auto,
     Light,
     Dark,
-}/// Log verbosity written to the rotating log file.
+}
+
+impl ThemeMode {
+    /// Every mode, in the order the design lists them.
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::Auto, ThemeMode::Light, ThemeMode::Dark];
+
+    /// Segmented-control label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Auto => "跟随系统",
+            ThemeMode::Light => "浅色",
+            ThemeMode::Dark => "深色",
+        }
+    }
+
+    /// Which palette to paint `system_prefers_dark` under this intent.
+    ///
+    /// The desktop's answer is passed in rather than read here so the core needs
+    /// no registry to be tested — the front end is the only place with one.
+    pub fn resolve(self, system_prefers_dark: bool) -> ThemeMode {
+        match self {
+            ThemeMode::Auto if system_prefers_dark => ThemeMode::Dark,
+            ThemeMode::Auto => ThemeMode::Light,
+            fixed => fixed,
+        }
+    }
+}
+
+/// Log verbosity written to the rotating log file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogLevel {
     Error,
@@ -557,10 +593,7 @@ displayed_as_label!(
 
 impl std::fmt::Display for ThemeMode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            ThemeMode::Light => "浅色",
-            ThemeMode::Dark => "深色",
-        })
+        formatter.write_str(self.label())
     }
 }
 
@@ -585,5 +618,44 @@ impl std::fmt::Display for FoldText {
 impl std::fmt::Display for JobKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.confirm_title())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mirrored_theme_modes_ignore_the_desktop() {
+        // Choosing 浅色 or 深色 has to stay put even when the desktop disagrees;
+        // that is what distinguishes the two fixed modes from 跟随系统.
+        for system_dark in [false, true] {
+            assert_eq!(ThemeMode::Light.resolve(system_dark), ThemeMode::Light);
+            assert_eq!(ThemeMode::Dark.resolve(system_dark), ThemeMode::Dark);
+        }
+    }
+
+    #[test]
+    fn auto_follows_the_desktop_both_ways() {
+        assert_eq!(ThemeMode::Auto.resolve(true), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Auto.resolve(false), ThemeMode::Light);
+
+        // `Auto` is never the answer, only the question: a resolved mode is the
+        // only thing the palette table is ever built from.
+        for system_dark in [false, true] {
+            assert_ne!(ThemeMode::Auto.resolve(system_dark), ThemeMode::Auto);
+        }
+    }
+
+    #[test]
+    fn every_theme_mode_is_reachable_from_the_settings_strip() {
+        // The tab is built from `ALL`, so a mode missing from it would be a
+        // stored value the page could never get back to.
+        assert_eq!(ThemeMode::default(), ThemeMode::Auto);
+        assert!(ThemeMode::ALL.contains(&ThemeMode::default()));
+        assert_eq!(
+            ThemeMode::ALL.map(ThemeMode::label),
+            ["跟随系统", "浅色", "深色"]
+        );
     }
 }

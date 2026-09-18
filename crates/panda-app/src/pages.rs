@@ -4,7 +4,7 @@
 //! completion copy are all defined next to the logic that produces them, so the
 //! interface never keeps a second copy of the wording.
 
-use iced::widget::{container, row, scrollable, slider, text, text_input, Column, Space};
+use iced::widget::{container, row, scrollable, slider, text, Column, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use panda_core::brand;
@@ -14,7 +14,7 @@ use panda_core::model::{
     SettingsGroup, SidebarStyle, ThemeMode,
 };
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
-use panda_core::tokens::metrics;
+use panda_core::tokens::{metrics, MAX_CORNER_SCALE, RADIUS_LARGE};
 
 use crate::app::App;
 use crate::icons::{self, Glyph};
@@ -34,9 +34,10 @@ pub fn workspace<'a>(
     session: &'a Session,
     skin: Skin,
     settings: SettingsGroup,
+    back: Option<App>,
 ) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(session, skin, settings),
+        Screen::Idle => page(session, skin, settings, back),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
@@ -47,14 +48,15 @@ fn page<'a>(
     session: &'a Session,
     skin: Skin,
     settings: SettingsGroup,
+    back: Option<App>,
 ) -> Element<'a, App> {
     match session.section {
         Section::Home => home(session, skin),
-        Section::Usb => usb(session, skin),
-        Section::Iso => iso(session, skin),
-        Section::Local => local(session, skin),
-        Section::Settings => settings_page(session, skin, settings),
-        Section::About => about(session, skin),
+        Section::Usb => usb(session, skin, back),
+        Section::Iso => iso(session, skin, back),
+        Section::Local => local(session, skin, back),
+        Section::Settings => settings_page(session, skin, settings, back),
+        Section::About => about(session, skin, back),
     }
 }
 
@@ -91,7 +93,9 @@ fn blocks_column<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
 // --- home -------------------------------------------------------------------
 
 fn home<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
-    let header = widgets::page_header(greeting_glyph(), &session.greeting(), None, skin);
+    // Home never carries a back button: it is where the application opens, so
+    // there is no earlier page to offer.
+    let header = widgets::page_header(greeting_glyph(), &session.greeting(), None, None, skin);
 
     let mut items: Vec<Element<'a, App>> = Vec::new();
 
@@ -418,13 +422,14 @@ fn completed<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
 // --- usb --------------------------------------------------------------------
 
-fn usb<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+fn usb<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, App> {
     let prefs = &session.prefs;
 
     let header = widgets::page_header(
         Glyph::Usb,
         Section::Usb.label(),
         Some(Section::Usb.subtitle()),
+        back,
         skin,
     );
 
@@ -445,14 +450,17 @@ fn usb<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
     rows.push(widgets::field(
         "U 盘卷标",
-        text_input("PanDaPE-USB", &prefs.usb_label)
-            .on_input(|value| msg(Core::SetUsbLabel(value)))
-            .size(14)
-            .font(skin.ui_font())
-            .padding(Padding::from([9.0, 12.0]))
-            .style(style::input(skin))
-            .width(Length::Fixed(320.0))
-            .into(),
+        widgets::with_hint(
+            widgets::input(
+                "PanDaPE-USB",
+                &prefs.usb_label,
+                |value| msg(Core::SetUsbLabel(value)),
+                Length::Fixed(160.0),
+                skin,
+            ),
+            "写入后 U 盘在资源管理器中显示的名称",
+            skin,
+        ),
         skin,
     ));
 
@@ -573,7 +581,7 @@ fn device_row<'a>(
         // No icon on this one: the design keeps the three inline buttons
         // (更换设备 / 刷新 / 浏览) bare so they stay quiet next to the
         // navigation rows above them.
-        trailing.push(widgets::action(
+        trailing.push(widgets::action_inline(
             "更换设备",
             None,
             Kind::Regular,
@@ -680,13 +688,14 @@ fn fs_row<'a>(
 
 // --- iso --------------------------------------------------------------------
 
-fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, App> {
     let prefs = &session.prefs;
 
     let header = widgets::page_header(
         Glyph::Disc,
         Section::Iso.label(),
         Some(Section::Iso.subtitle()),
+        back,
         skin,
     );
 
@@ -695,14 +704,14 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
             widgets::field(
                 "输出位置",
                 row![
-                    text_input("D:\\输出\\PanDaPE.iso", &prefs.iso_output)
-                        .on_input(|value| msg(Core::SetIsoOutput(value)))
-                        .size(14)
-                        .font(skin.ui_font())
-                        .padding(Padding::from([9.0, 12.0]))
-                        .style(style::input(skin))
-                        .width(Length::Fill),
-                    widgets::action(
+                    widgets::input(
+                        "D:\\输出\\PanDaPE.iso",
+                        &prefs.iso_output,
+                        |value| msg(Core::SetIsoOutput(value)),
+                        Length::Fill,
+                        skin,
+                    ),
+                    widgets::action_inline(
                         "浏览",
                         None,
                         Kind::Regular,
@@ -735,31 +744,45 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         Column::with_children(vec![
             widgets::field(
                 "ISO 卷标",
-                text_input("PanDaPE-ISO", &prefs.iso_label)
-                    .on_input(|value| msg(Core::SetIsoLabel(value)))
-                    .size(14)
-                    .font(skin.ui_font())
-                    .padding(Padding::from([9.0, 12.0]))
-                    .style(style::input(skin))
-                    .width(Length::Fixed(320.0))
-                    .into(),
-                skin,
-            ),
-            row_right(
-                "2023 证书",
-                widgets::switch(
-                    prefs.iso_cert_2023,
+                widgets::with_hint(
+                    widgets::input(
+                        "PanDaPE-ISO",
+                        &prefs.iso_label,
+                        |value| msg(Core::SetIsoLabel(value)),
+                        // The design's `input.short`: a volume label is twelve
+                        // characters, so a full-width field would be a runway
+                        // with nowhere for the hint to go.
+                        Length::Fixed(160.0),
+                        skin,
+                    ),
+                    "写入 ISO 卷标，也是启动菜单里显示的名称",
                     skin,
-                    msg(Core::SetIsoCert2023(!prefs.iso_cert_2023)),
                 ),
                 skin,
             ),
-            row_right(
-                "生成校验文件",
-                widgets::switch(
-                    prefs.iso_write_checksum,
+            widgets::field(
+                "2023 证书",
+                widgets::with_hint(
+                    widgets::switch(
+                        prefs.iso_cert_2023,
+                        skin,
+                        msg(Core::SetIsoCert2023(!prefs.iso_cert_2023)),
+                    ),
+                    "默认关闭：只写入 2011 证书。开启后额外写入 2023 证书，兼容较新的主板",
                     skin,
-                    msg(Core::SetIsoWriteChecksum(!prefs.iso_write_checksum)),
+                ),
+                skin,
+            ),
+            widgets::field(
+                "生成校验文件",
+                widgets::with_hint(
+                    widgets::switch(
+                        prefs.iso_write_checksum,
+                        skin,
+                        msg(Core::SetIsoWriteChecksum(!prefs.iso_write_checksum)),
+                    ),
+                    "在 ISO 同目录生成同名 .sha256 文件",
+                    skin,
                 ),
                 skin,
             ),
@@ -821,13 +844,14 @@ fn iso<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
 // --- local mode -------------------------------------------------------------
 
-fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
+fn local<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, App> {
     let prefs = &session.prefs;
 
     let header = widgets::page_header(
         Glyph::Drive,
         Section::Local.label(),
         Some(Section::Local.subtitle()),
+        back,
         skin,
     );
 
@@ -861,7 +885,7 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         skin,
     )];
 
-    trailing.push(widgets::action(
+    trailing.push(widgets::action_inline(
         "查询签名状态",
         None,
         Kind::Regular,
@@ -887,34 +911,41 @@ fn local<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         Column::with_children(vec![
             widgets::field(
                 "菜单名称",
-                text_input("PanDa PE", &prefs.local_menu_name)
-                    .on_input(|value| msg(Core::SetLocalMenuName(value)))
-                    .size(14)
-                    .font(skin.ui_font())
-                    .padding(Padding::from([9.0, 12.0]))
-                    .style(style::input(skin))
-                    .width(Length::Fixed(320.0))
-                    .into(),
+                widgets::with_hint(
+                    widgets::input(
+                        "PanDa PE",
+                        &prefs.local_menu_name,
+                        |value| msg(Core::SetLocalMenuName(value)),
+                        Length::Fixed(320.0),
+                        skin,
+                    ),
+                    "写入启动菜单后显示的名称",
+                    skin,
+                ),
                 skin,
             ),
             widgets::field(
                 "等待时间",
-                row![
-                    slider(
-                        0.0..=30.0,
-                        prefs.local_wait_seconds as f32,
-                        |value| msg(Core::SetLocalWait(value.round() as u32)),
-                    )
-                    .step(1.0)
-                    .width(Length::Fixed(260.0)),
-                    text(format!("{} 秒", prefs.local_wait_seconds))
-                        .size(13)
-                        .font(skin.ui_font())
-                        .color(skin.t60())
-                ]
-                .spacing(12.0)
-                .align_y(Alignment::Center)
-                .into(),
+                widgets::with_hint(
+                    row![
+                        slider(
+                            0.0..=30.0,
+                            prefs.local_wait_seconds as f32,
+                            |value| msg(Core::SetLocalWait(value.round() as u32)),
+                        )
+                        .step(1.0)
+                        .width(Length::Fixed(260.0)),
+                        text(format!("{} 秒", prefs.local_wait_seconds))
+                            .size(13)
+                            .font(skin.ui_font())
+                            .color(skin.t60())
+                    ]
+                    .spacing(12.0)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    "启动菜单停留时长，到 0 自动进入默认项",
+                    skin,
+                ),
                 skin,
             ),
         ])
@@ -998,8 +1029,9 @@ fn settings_page<'a>(
     session: &'a Session,
     skin: Skin,
     group: SettingsGroup,
+    back: Option<App>,
 ) -> Element<'a, App> {
-    let header = widgets::page_header(Glyph::Gear, Section::Settings.label(), None, skin);
+    let header = widgets::page_header(Glyph::Gear, Section::Settings.label(), None, back, skin);
 
     let options: Vec<(&'static str, SettingsGroup)> = SettingsGroup::ALL
         .iter()
@@ -1031,9 +1063,12 @@ fn settings_group<'a>(
         SettingsGroup::Appearance => vec![
             widgets::setting(
                 Glyph::Contrast,
-                "明暗",
+                "明暗模式",
+                // Built from `ThemeMode::ALL` so the control and the stored
+                // values cannot drift: a mode the page cannot show would be a
+                // setting the user could never get back to.
                 widgets::segmented(
-                    &[("浅色", ThemeMode::Light), ("深色", ThemeMode::Dark)],
+                    &ThemeMode::ALL.map(|mode| (mode.label(), mode)),
                     prefs.theme,
                     skin,
                     |value| msg(Core::SetTheme(value)),
@@ -1063,12 +1098,17 @@ fn settings_group<'a>(
                 "圆角",
                 setting_control(
                     row![
-                        slider(0.0..=2.0, prefs.corner_scale, |value| msg(
+                        // The design's corner control runs 0–24px against the
+                        // 16px base radius, so the scale tops out at 1.5.
+                        slider(0.0..=MAX_CORNER_SCALE, prefs.corner_scale, |value| msg(
                             Core::SetCornerScale(value)
                         ))
                         .step(0.05)
                         .width(Length::Fixed(250.0)),
-                        setting_number(format!("{:.2}×", prefs.corner_scale), skin)
+                        setting_number(
+                            format!("{:.0} px", RADIUS_LARGE * prefs.corner_scale),
+                            skin,
+                        )
                     ]
                     .spacing(12.0)
                     .align_y(Alignment::Center)
@@ -1187,7 +1227,7 @@ fn settings_group<'a>(
             widgets::setting(
                 Glyph::Export,
                 "日志文件",
-                widgets::action(
+                widgets::action_inline(
                     "导出日志",
                     Some(Glyph::Export),
                     Kind::Regular,
@@ -1228,11 +1268,7 @@ fn setting_control<'a>(
     let value = setting_value(control);
 
     match hint {
-        Some(hint) => row![value, widgets::hint(hint, skin)]
-            .spacing(12.0)
-            .align_y(Alignment::Start)
-            .width(Length::Fill)
-            .into(),
+        Some(hint) => widgets::with_hint(value, hint, skin),
         None => value,
     }
 }
@@ -1265,8 +1301,8 @@ fn setting_number<'a>(text_value: String, skin: Skin) -> Element<'a, App> {
 
 // --- about ------------------------------------------------------------------
 
-fn about<'a>(_session: &'a Session, skin: Skin) -> Element<'a, App> {
-    let header = widgets::page_header(Glyph::Info, Section::About.label(), None, skin);
+fn about<'a>(_session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, App> {
+    let header = widgets::page_header(Glyph::Info, Section::About.label(), None, back, skin);
 
     // The one place besides the title bar where the mark stands on its own
     // accent tile. That is also the only background the two-tone panda is drawn
@@ -1336,7 +1372,7 @@ fn link_row<'a>(label: &str, value: &str, message: Core, skin: Skin) -> Element<
                 .font(skin.ui_font())
                 .color(skin.primary()),
             Space::new(Length::Fill, Length::Fixed(0.0)),
-            widgets::action(
+            widgets::action_inline(
                 "打开",
                 None,
                 Kind::Regular,

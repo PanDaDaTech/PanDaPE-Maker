@@ -187,6 +187,22 @@ extern "system" {
 #[link(name = "advapi32")]
 extern "system" {
     fn GetUserNameW(buffer: *mut u16, size: *mut u32) -> i32;
+    fn RegOpenKeyExW(
+        key: *mut core::ffi::c_void,
+        sub_key: *const u16,
+        options: u32,
+        desired: u32,
+        result: *mut *mut core::ffi::c_void,
+    ) -> i32;
+    fn RegQueryValueExW(
+        key: *mut core::ffi::c_void,
+        value_name: *const u16,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
+        size: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(key: *mut core::ffi::c_void) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -296,6 +312,20 @@ pub fn timestamp_compact() -> String {
     )
 }
 
+/// Local date formatted as `YYYYMMDD`, for generated file names that only need
+/// to be unique within a folder.
+///
+/// The clock time is deliberately dropped here. Appended to a default output
+/// name it reads as a random suffix rather than as a time —
+/// `PanDaPE_ISO_20260919-000653.iso` looks like two unrelated numbers glued
+/// together, and the second one was mistaken for one. A date is all a default
+/// name needs; a second build on the same day is meant to land on the same
+/// file.
+pub fn timestamp_date() -> String {
+    let t = local_time();
+    format!("{:04}{:02}{:02}", t.year, t.month, t.day)
+}
+
 /// Whether the current process is allowed to open a window.
 ///
 /// The UI layer uses this to decide between a message box and a console line.
@@ -318,6 +348,65 @@ pub fn user_display_name() -> String {
     } else {
         name
     }
+}
+
+/// Whether the desktop is currently set to a dark appearance.
+///
+/// Reads `AppsUseLightTheme` from
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, which is
+/// what the Settings app's "Choose your default app mode" switch writes: `1` for
+/// light, `0` for dark.
+///
+/// **Absence means light, and on Windows 7 that is not a fallback but the
+/// truth** — the key does not exist there because the shell has no dark
+/// appearance to opt into. On Windows 8 the key is present but only tracks the
+/// *app* mode from 10 onwards; a machine that reports nothing is treated as
+/// light, which is the same answer every earlier version would have given.
+pub fn system_prefers_dark() -> bool {
+    /// `HKEY_CURRENT_USER`, sign-extended the way a 64-bit `HKEY` is.
+    const HKEY_CURRENT_USER: *mut core::ffi::c_void =
+        -2147483647isize as *mut core::ffi::c_void;
+    const KEY_READ: u32 = 0x2_0019;
+    const REG_DWORD: u32 = 4;
+    const PERSONALIZE: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    let path = to_wide(PERSONALIZE);
+    let mut key: *mut core::ffi::c_void = core::ptr::null_mut();
+
+    // SAFETY: `path` is a live NUL terminated buffer for the duration of the
+    // call and `key` is a valid out-parameter.
+    let opened =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+    if opened != 0 {
+        return false;
+    }
+
+    let name = to_wide("AppsUseLightTheme");
+    // Starting at light means a query that fails or returns a short value leaves
+    // the desktop's default in place rather than reading uninitialised memory.
+    let mut raw: u32 = 1;
+    let mut size = core::mem::size_of::<u32>() as u32;
+    let mut kind: u32 = 0;
+
+    // SAFETY: the key is open, `name` is NUL terminated, and `raw`/`size`/`kind`
+    // are a correct DWORD-sized out-buffer and its length.
+    let queried = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            core::ptr::null_mut(),
+            &mut kind,
+            &mut raw as *mut u32 as *mut u8,
+            &mut size,
+        )
+    };
+
+    // SAFETY: the handle came from a successful `RegOpenKeyExW` and is closed
+    // exactly once, before any early return above could leak it.
+    unsafe { RegCloseKey(key) };
+
+    queried == 0 && kind == REG_DWORD && raw == 0
 }
 
 /// Greeting used by the home page, chosen from the hour of the day.
@@ -513,10 +602,27 @@ mod tests {
 
         let compact = timestamp_compact();
         assert_eq!(compact.len(), 15, "unexpected compact stamp: {compact}");
+
+        let dated = timestamp_date();
+        assert_eq!(dated.len(), 8, "unexpected date stamp: {dated}");
+        assert!(dated.starts_with("20"), "unexpected date stamp: {dated}");
     }
 
     #[test]
     fn user_name_is_never_empty() {
         assert!(!user_display_name().is_empty());
+    }
+
+    #[test]
+    fn reading_the_desktop_preference_is_stable() {
+        // This one talks to the real registry, so the *answer* is whatever the
+        // machine says and cannot be asserted. What can: that the answer is
+        // repeatable. The call opens and closes a key and reads into a DWORD
+        // sized buffer, and either a leaked handle or a mis-sized out-buffer
+        // would show up as the value wandering between calls.
+        let first = system_prefers_dark();
+        for _ in 0..64 {
+            assert_eq!(system_prefers_dark(), first);
+        }
     }
 }

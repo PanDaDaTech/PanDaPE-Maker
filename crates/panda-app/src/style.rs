@@ -596,18 +596,28 @@ pub fn detail(skin: Skin) -> impl Fn(&Theme) -> container::Style {
 
 pub fn input(skin: Skin) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |_theme, status| {
-        let (background, border_color) = match status {
-            text_input::Status::Focused => (skin.card(), skin.primary()),
-            text_input::Status::Hovered => (skin.card(), skin.primary_alpha(0.45)),
-            _ => (skin.card(), skin.line()),
+        // The design tints the resting field with the accent rather than
+        // outlining it in the hairline grey the cards use:
+        //
+        //     border: 1.5px solid color-mix(in oklab, var(--primary) 18%, transparent)
+        //     background: color-mix(in oklab, var(--primary) 4%, transparent)
+        //
+        // Read against the card that means a real, if faint, accent border and
+        // a barely-there wash. A grey 1px outline on white reads as a gap in the
+        // card instead of as something you can type into, which is what the
+        // first pass looked like.
+        let (background, border_color, width) = match status {
+            text_input::Status::Focused => (skin.card(), skin.primary(), 1.5),
+            text_input::Status::Hovered => (skin.on_card(0.04), skin.primary_alpha(0.35), 1.5),
+            _ => (skin.on_card(0.04), skin.primary_alpha(0.18), 1.5),
         };
 
         text_input::Style {
             background: Background::Color(background),
             border: Border {
                 color: border_color,
-                width: 1.0,
-                radius: skin.radius(10.0).into(),
+                width,
+                radius: skin.radius(12.0).into(),
             },
             icon: skin.t60(),
             placeholder: skin.t40(),

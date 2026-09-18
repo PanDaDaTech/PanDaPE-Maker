@@ -18,7 +18,7 @@ use crate::model::{
     BootType, CertPlan, ChecksumAlgorithm, FoldText, FsType, JobKind, LogLevel, LogLimitMb,
     PartitionMode, SidebarStyle, ThemeMode,
 };
-use crate::tokens::DEFAULT_HUE;
+use crate::tokens::{DEFAULT_HUE, MAX_CORNER_SCALE};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Light,
+            theme: ThemeMode::Auto,
             hue: DEFAULT_HUE,
             corner_scale: 1.0,
 
@@ -136,12 +136,17 @@ impl Preferences {
     }
 
     /// Default output path for a generated image.
+    ///
+    /// `D:\输出\PanDaPE-ISO-20260919.iso` — the label, the date, nothing else.
+    /// It used to be `PanDaPE_ISO_20260919-000653.iso`, where the trailing
+    /// clock time read as a random suffix; the underscores are gone with it, so
+    /// the file name now matches the ISO label the interface shows in the very
+    /// next field instead of a mangled variant of it.
     pub fn default_iso_output(&self) -> String {
-        let stamp = crate::os::timestamp_compact();
         format!(
-            r"D:\输出\{}_{}.iso",
-            crate::brand::DEFAULT_ISO_LABEL.replace('-', "_"),
-            stamp
+            r"D:\输出\{}-{}.iso",
+            crate::brand::DEFAULT_ISO_LABEL,
+            crate::os::timestamp_date()
         )
     }
 
@@ -221,6 +226,7 @@ impl Preferences {
 
         if let Some(value) = text("theme") {
             prefs.theme = match value {
+                "auto" => ThemeMode::Auto,
                 "dark" => ThemeMode::Dark,
                 "light" => ThemeMode::Light,
                 _ => prefs.theme,
@@ -230,7 +236,10 @@ impl Preferences {
             prefs.hue = value.rem_euclid(360.0);
         }
         if let Some(value) = object.get("cornerScale").and_then(Value::as_f32) {
-            prefs.corner_scale = value.clamp(0.5, 1.5);
+            // The design's corner range is 0–24px against a 16px base, so the
+            // scale runs 0–1.5. Clamping to a *narrower* range than the slider
+            // offers would silently rewrite a setting the page had just accepted.
+            prefs.corner_scale = value.clamp(0.0, MAX_CORNER_SCALE);
         }
         if let Some(value) = text("sidebarStyle") {
             prefs.sidebar = match value {
@@ -604,6 +613,7 @@ pub fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
 
 fn mode_name(mode: ThemeMode) -> &'static str {
     match mode {
+        ThemeMode::Auto => "auto",
         ThemeMode::Light => "light",
         ThemeMode::Dark => "dark",
     }
@@ -727,7 +737,9 @@ mod tests {
     #[test]
     fn defaults_match_the_approved_design() {
         let prefs = Preferences::default();
-        assert_eq!(prefs.theme, ThemeMode::Light);
+        // The design has 跟随系统 selected out of the box, and so does the web
+        // theme this follows (`DEFAULT_THEME = AUTO_MODE`).
+        assert_eq!(prefs.theme, ThemeMode::Auto);
         assert_eq!(prefs.hue, 250.0);
         assert_eq!(prefs.partition_mode, PartitionMode::Double);
         assert_eq!(prefs.cert_plan, CertPlan::DefaultPca2011);
@@ -767,6 +779,20 @@ mod tests {
     }
 
     #[test]
+    fn every_appearance_mode_survives_a_save() {
+        // 跟随系统 is the default and the only mode that is an intent rather
+        // than a palette, so it is the one a serialiser written for the two
+        // fixed modes would silently drop.
+        for theme in ThemeMode::ALL {
+            let prefs = Preferences {
+                theme,
+                ..Preferences::default()
+            };
+            assert_eq!(Preferences::from_json(&prefs.to_json()).theme, theme);
+        }
+    }
+
+    #[test]
     fn state_round_trips_through_json() {
         let state = AppState {
             prepared: true,
@@ -802,9 +828,17 @@ mod tests {
         let prefs = Preferences::from_json(
             r#"{"cornerScale": 99, "localWaitSeconds": 100000, "windowWidth": 10}"#,
         );
-        assert_eq!(prefs.corner_scale, 1.5);
+        assert_eq!(prefs.corner_scale, crate::tokens::MAX_CORNER_SCALE);
         assert_eq!(prefs.local_wait_seconds, 300);
         assert_eq!(prefs.window_width, crate::tokens::metrics::WINDOW_MIN_W);
+
+        // The loader must not clamp more tightly than the slider on the settings
+        // page can set, or the page would accept a value and quietly change it
+        // back on the next launch. The slider reaches square corners.
+        assert_eq!(
+            Preferences::from_json(r#"{"cornerScale": 0}"#).corner_scale,
+            0.0
+        );
     }
 
     #[test]
@@ -942,9 +976,19 @@ mod tests {
     fn default_iso_output_uses_the_dated_naming_scheme() {
         let prefs = Preferences::default();
         let path = prefs.default_iso_output();
-        assert!(path.starts_with(r"D:\输出\PanDaPE_ISO_"), "got {path}");
+        assert!(path.starts_with(r"D:\输出\PanDaPE-ISO-"), "got {path}");
         assert!(path.ends_with(".iso"));
-        // `PanDaPE_ISO` plus the underscore before the timestamp.
-        assert_eq!(path.matches('_').count(), 2, "got {path}");
+        // `PanDaPE` `-` `ISO` `-` the date: two hyphens and no underscore. The
+        // old scheme had two underscores and a clock time after the date.
+        assert_eq!(path.matches('-').count(), 2, "got {path}");
+        assert!(!path.contains('_'), "got {path}");
+
+        let date = path
+            .rsplit('-')
+            .next()
+            .and_then(|tail| tail.strip_suffix(".iso"))
+            .expect("a date before the extension");
+        assert_eq!(date.len(), 8, "got {path}");
+        assert!(date.chars().all(|c| c.is_ascii_digit()), "got {path}");
     }
 }

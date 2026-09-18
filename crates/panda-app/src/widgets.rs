@@ -4,7 +4,7 @@
 //! action-bar rhythm lands everywhere at once instead of being retyped per
 //! screen.
 
-use iced::widget::{button, container, mouse_area, row, text, Column, Row, Space};
+use iced::widget::{button, container, mouse_area, row, text, text_input, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::icons::{self, Glyph};
@@ -77,15 +77,63 @@ pub fn hint<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> {
     .into()
 }
 
-/// The page header: the navigation icon enlarged, then the title.
+/// A single-line text field, styled once for the whole application.
+///
+/// Every field in the design is 40px tall with 14px of side padding, so the
+/// inner padding lives here rather than being retyped at each call site where
+/// it had already drifted between 12 and 14.
+pub fn input<'a, M: 'a>(
+    placeholder: &str,
+    value: &str,
+    on_input: impl Fn(String) -> M + 'a,
+    width: Length,
+    skin: Skin,
+) -> Element<'a, M> {
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .size(14)
+        .font(skin.ui_font())
+        .padding(Padding::from([10.0, 14.0]))
+        .style(style::input(skin))
+        .width(width)
+        .into()
+}
+
+/// A control with its explanation beside it.
+///
+/// The design's `.field-body` is a wrapping flex row of `gap:10px`, so a short
+/// `.hint` sits on the control's own line and only the `.hint.block` variant
+/// drops to a line of its own. Reading the explanation next to the control it
+/// describes is the whole point of the layout: a form whose labels are two
+/// words and whose rules are two clauses needs somewhere to put the clauses, and
+/// the settings page was the only page that had been given them.
+pub fn with_hint<'a, M: 'a>(
+    control: Element<'a, M>,
+    hint: &str,
+    skin: Skin,
+) -> Element<'a, M> {
+    row![control, hint(hint, skin)]
+        .spacing(12.0)
+        .align_y(Alignment::Start)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The page header: an optional way back, the navigation icon enlarged, then
+/// the title.
 ///
 /// The tile keeps the *unselected* navigation treatment — `btn-regular-bg`
 /// behind `btn-content` — rather than the accent. The page header is not a
 /// control and must not compete with the one primary button on the screen.
-pub fn page_header<'a, M: 'a>(
+///
+/// `back` is `None` on the page the application opens on and on any page the
+/// user has not arrived at from somewhere else; when it is `Some` the message
+/// returns to the page they came from.
+pub fn page_header<'a, M: Clone + 'a>(
     glyph: Glyph,
     title: &str,
     subtitle: Option<&str>,
+    back: Option<M>,
     skin: Skin,
 ) -> Element<'a, M> {
     let tile = container(icons::icon(glyph, 20.0, skin.content()))
@@ -111,10 +159,42 @@ pub fn page_header<'a, M: 'a>(
         );
     }
 
-    row![tile, iced::widget::Column::with_children(titles).spacing(2.0)]
+    let mut items: Vec<Element<'a, M>> = Vec::new();
+
+    if let Some(message) = back {
+        items.push(back_button(message, skin));
+    }
+
+    items.push(tile);
+    items.push(iced::widget::Column::with_children(titles).spacing(2.0).into());
+
+    Row::with_children(items)
         .spacing(12)
         .align_y(Alignment::Center)
         .into()
+}
+
+/// The way back to the page the user came from.
+///
+/// It is deliberately quieter than the header tile it sits beside — a plain
+/// button at the neutral text colour — because stepping back is an offer, not
+/// the point of the page.
+fn back_button<'a, M: Clone + 'a>(message: M, skin: Skin) -> Element<'a, M> {
+    const SIZE: f32 = 32.0;
+
+    button(
+        container(icons::icon(Glyph::Back, 16.0, skin.t60()))
+            .width(Length::Fixed(SIZE))
+            .height(Length::Fixed(SIZE))
+            .center_x(Length::Fixed(SIZE))
+            .center_y(Length::Fixed(SIZE)),
+    )
+    .width(Length::Fixed(SIZE))
+    .height(Length::Fixed(SIZE))
+    .padding(Padding::from([0.0, 0.0]))
+    .style(style::button(Kind::Plain, skin.radius(9.0), skin))
+    .on_press(message)
+    .into()
 }
 
 /// The page header without the icon tile.
@@ -370,6 +450,29 @@ fn foreground(kind: Kind, skin: Skin) -> Color {
     }
 }
 
+/// The two button heights the design defines.
+///
+/// `.btn` is the action bar's 40px button; `.btn-sm` is the 32px one that sits
+/// inline beside a field, where a full-height button would stand taller than the
+/// input it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    /// `.btn` — 40px, 12px radius, 20px side padding.
+    Bar,
+    /// `.btn-sm` — 32px, 8px radius, 14px side padding.
+    Inline,
+}
+
+impl Weight {
+    /// Height, side padding, font size, corner radius.
+    fn metrics(self) -> (f32, f32, u16, f32) {
+        match self {
+            Weight::Bar => (40.0, 20.0, 14, 12.0),
+            Weight::Inline => (32.0, 14.0, 13, 8.0),
+        }
+    }
+}
+
 /// An action button.
 ///
 /// `glyph` is `None` for primary actions on purpose: the accent colour already
@@ -383,6 +486,32 @@ pub fn action<'a, M: Clone + 'a>(
     skin: Skin,
     on_press: Option<M>,
 ) -> Element<'a, M> {
+    action_weighted(label, glyph, kind, width, Weight::Bar, skin, on_press)
+}
+
+/// The same button one step down, for a control that sits beside a field
+/// rather than in the action bar.
+pub fn action_inline<'a, M: Clone + 'a>(
+    label: &str,
+    glyph: Option<Glyph>,
+    kind: Kind,
+    width: Length,
+    skin: Skin,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    action_weighted(label, glyph, kind, width, Weight::Inline, skin, on_press)
+}
+
+fn action_weighted<'a, M: Clone + 'a>(
+    label: &str,
+    glyph: Option<Glyph>,
+    kind: Kind,
+    width: Length,
+    weight: Weight,
+    skin: Skin,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let (height, padding, size, radius) = weight.metrics();
     let mut parts: Vec<Element<'a, M>> = Vec::new();
 
     if let Some(glyph) = glyph {
@@ -391,18 +520,35 @@ pub fn action<'a, M: Clone + 'a>(
 
     parts.push(
         text(label.to_owned())
-            .size(14)
+            .size(size)
             .font(skin.ui_font())
             .into(),
     );
 
-    let inner = Row::with_children(parts).spacing(7.0).align_y(Alignment::Center);
+    let inner = Row::with_children(parts)
+        .spacing(6.0)
+        .align_y(Alignment::Center);
 
-    button(inner)
+    // The row has to fill the button before it can be centred in it. `Button`
+    // performs no content alignment of its own — its `layout` is `padded`,
+    // which drops the child at the padding origin — so a shrinking row is
+    // pinned to the *left* of whatever width the button was given, and the
+    // wider the button the further off-centre the label ends up. On the ISO
+    // page the action bar hands each button 157px around a 78px label, which
+    // put the glyph and text 21px left of centre; the same trick the sidebar's
+    // icon-only row uses fixes it here, and it only ever bites rows that carry
+    // an icon, because a lone label was already close to the button's width.
+    let body = container(inner)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+    button(body)
         .width(width)
-        .height(Length::Fixed(40.0))
-        .padding(Padding::from([0.0, 18.0]))
-        .style(style::button(kind, skin.radius(10.0), skin))
+        .height(Length::Fixed(height))
+        .padding(Padding::from([0.0, padding]))
+        .style(style::button(kind, skin.radius(radius), skin))
         .on_press_maybe(on_press)
         .into()
 }

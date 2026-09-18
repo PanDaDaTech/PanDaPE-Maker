@@ -82,7 +82,25 @@ impl Skin {
     pub fn new(mode: ThemeMode, hue: f32, corner_scale: f32) -> Self {
         Self {
             tokens: Tokens::with_hue(mode, hue),
-            corner: corner_scale.clamp(0.0, 2.0),
+            corner: corner_scale.clamp(0.0, panda_core::tokens::MAX_CORNER_SCALE),
+        }
+    }
+
+    /// The skin `amount` of the way from `from` to `to`.
+    ///
+    /// The light/dark transition. Every page already reads its colours one at a
+    /// time through [`Skin`], so handing the whole interface an interpolated
+    /// token table is enough to cross-fade the entire window — including the
+    /// parts that are not redrawn, because there is no such thing here: the
+    /// palette *is* the drawing.
+    ///
+    /// The corner scale travels with the destination from the first frame: a
+    /// radius is a measurement rather than a colour, and animating it would make
+    /// the interface look like it was being resized.
+    pub fn blend(from: &Skin, to: &Skin, amount: f32) -> Self {
+        Self {
+            tokens: Tokens::blend(&from.tokens, &to.tokens, amount),
+            corner: to.corner,
         }
     }
 
@@ -167,10 +185,6 @@ impl Skin {
 
     pub fn divider(&self) -> Color {
         rgba(self.tokens.line_divider)
-    }
-
-    pub fn line(&self) -> Color {
-        rgba(self.tokens.line_color)
     }
 
     pub fn meta(&self) -> Color {

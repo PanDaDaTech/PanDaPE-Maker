@@ -123,6 +123,21 @@ impl Rgba {
         backdrop.mix(Rgb::new(self.r, self.g, self.b), self.a)
     }
 
+    /// Linear blend towards `other`, alpha included. `t` is clamped.
+    ///
+    /// [`Rgb::mix`] cannot serve the text tones: the two palettes disagree about
+    /// their channels *and* their alpha, so a theme crossfade has to move both.
+    pub fn mix(self, other: Rgba, t: f32) -> Rgba {
+        let t = t.clamp(0.0, 1.0);
+        let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Rgba {
+            r: blend(self.r, other.r),
+            g: blend(self.g, other.g),
+            b: blend(self.b, other.b),
+            a: self.a + (other.a - self.a) * t,
+        }
+    }
+
     /// Applies a different alpha to the same colour.
     pub fn with_alpha(self, alpha: f32) -> Self {
         Self { a: alpha, ..self }
