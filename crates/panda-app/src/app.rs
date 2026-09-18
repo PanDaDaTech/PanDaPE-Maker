@@ -827,7 +827,10 @@ impl Boot {
             .style(style::nav_tile(chosen, skin));
 
         let content: Element<'_, App> = if icon_only {
-            button(tile)
+            // The tile is a fixed square, so the button has to centre it: a plain
+            // `button(tile)` would pin it to the left edge for the same reason the
+            // folded branch needs `Length::Fill` above.
+            button(container(tile).width(Length::Fill).center_x(Length::Fill))
                 .width(Length::Fill)
                 .padding(Padding::from([0.0, 0.0]))
                 .style(style::nav(chosen, skin))
@@ -836,6 +839,15 @@ impl Boot {
         } else if folded {
             // Icon on top, name underneath, the pair centred — the rail reads as
             // a column of labelled tiles rather than a strip of anonymous ones.
+            // `Length::Fill` here is load-bearing, not decoration. `Button` has
+            // no content alignment of its own — its `layout` is `padded`, which
+            // drops the child at the padding origin. A shrinking column is
+            // therefore pinned to the *left* of the button, and `align_x(Center)`
+            // only centres the tile against the label inside that shrunken box.
+            // The tile ended up ~9px left of the rail's centre line, and the two
+            // groups disagreed by 2px, because 「U 盘制作」 is wider than the tile
+            // while 「设置」 is narrower. Filling makes the column span the button
+            // so the centre line is the button's own.
             let body = Column::with_children(vec![
                 tile.into(),
                 text(section.label())
@@ -845,7 +857,8 @@ impl Boot {
                     .into(),
             ])
             .spacing(5.0)
-            .align_x(Alignment::Center);
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
 
             button(body)
                 .width(Length::Fill)
@@ -897,7 +910,8 @@ impl Boot {
         let body: Element<'_, App> = if icon_only {
             button(
                 Column::with_children(vec![icon()])
-                    .align_x(Alignment::Center),
+                    .align_x(Alignment::Center)
+                    .width(Length::Fill),
             )
             .width(Length::Fill)
             .padding(Padding::from([9.0, 0.0]))
@@ -915,7 +929,8 @@ impl Boot {
                         .into(),
                 ])
                 .spacing(5.0)
-                .align_x(Alignment::Center),
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
             )
             .width(Length::Fill)
             .padding(Padding::from([9.0, 4.0]))

@@ -244,12 +244,24 @@ where
         parts.push(Space::new(Length::Fill, Length::Fill).into());
         parts.push(rule);
 
+        // Both of these have to be pinned to `Shrink`, and for a reason that is
+        // easy to miss: `Column::push` runs `width.enclose(child.width)`, and
+        // `Length::enclose(Shrink, Fill)` is `Fill`. The rule pushed above is
+        // `Fill` so that it can span whatever width it is handed, so it drags the
+        // column — and then `Button::new`'s `size.width.fluid()` drags the button,
+        // up to `Fill` as well. The row then splits its width equally between four
+        // stretched tabs: each label sat at the left of a 202px column and the
+        // accent rule ran three times wider than the word above it. The mock-up's
+        // tabs are exactly as wide as their label — `padding:0 2px` and no
+        // `flex-grow` — packed to the left with a 28px gap.
         let tab = Column::with_children(parts)
             .spacing(0.0)
+            .width(Length::Shrink)
             .height(Length::Fixed(TAB_HEIGHT));
 
         items.push(
             button(tab)
+                .width(Length::Shrink)
                 .height(Length::Fixed(TAB_HEIGHT))
                 .padding(Padding::from([0.0, 2.0]))
                 .style(style::tab(chosen, skin))
@@ -265,6 +277,7 @@ where
         Row::with_children(items)
             .spacing(TAB_GAP)
             .align_y(Alignment::End)
+            .padding(Padding::from([0.0, TAB_INSET]))
             .into(),
         divider(skin),
     ])
@@ -281,6 +294,9 @@ const TAB_GAP: f32 = 28.0;
 
 /// How thick the rule under the selected tab is.
 const TAB_RULE: f32 = 3.0;
+
+/// The strip's own left and right inset, matching `.set-tabs{padding:0 4px}`.
+const TAB_INSET: f32 = 4.0;
 
 /// One settings row: a 30px icon tile, a fixed label column, then the control.
 ///
