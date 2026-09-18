@@ -7,11 +7,11 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use iced::time::Instant;
+use iced::time::{Duration, Instant};
 use iced::widget::{button, container, mouse_area, row, text, Column, Space, Stack};
 use iced::window;
 use iced::{
-    Alignment, Element, Font, Length, Padding, Size, Subscription, Task, Theme,
+    Alignment, Element, Font, Length, Padding, Size, Task, Theme,
 };
 
 use panda_core::brand;
@@ -171,6 +171,63 @@ impl Ease {
     }
 }
 
+/// How often the clock above is asked for a new value, while it is running.
+///
+/// One frame at 60 Hz. The easing is exponential rather than a fixed curve, so
+/// a late tick simply closes more of the gap instead of stretching the motion.
+const TICK: Duration = Duration::from_millis(16);
+
+/// The longest step a single tick is allowed to take, in seconds.
+///
+/// The clock above can be late — by a stall, or by the window having been idle
+/// since before the current message — and `Ease::step` closes a fraction of the
+/// gap that grows with the time it is handed. Handed a whole idle second it
+/// hands back `fraction ≈ 1`, so the animation lands on its final value in one
+/// step, which is precisely what a snap looks like on screen. Clamping trades
+/// that for a motion that briefly runs slower than the design's 0.18s.
+const MAX_STEP: f32 = 0.05;
+
+/// Schedules the next [`App::Tick`] on a real timer.
+///
+/// This looks like it should be `iced::window::frames()` — iced documents it
+/// as producing items "at a rate equal to the refresh rate of the first
+/// application window", and that is how the animation was originally driven.
+/// It does not work, and the reason is worth recording because the symptom is
+/// invisible in a screenshot.
+///
+/// `frames()` is built on `event::listen_raw` for
+/// `core::Event::Window(window::Event::RedrawRequested)`: it *consumes* the
+/// window's repaints, it never produces one. A repaint only happens when
+/// something asks for it, and in iced 0.13 the only things that ask are:
+///
+///   * a fresh message reaching `Program::update` (`AboutToWait` →
+///     `request_redraw` in `iced_winit`), and
+///   * a focused text cursor blinking (`text_input.rs` / `text_editor.rs`,
+///     the sole callers of `Shell::request_redraw(NextFrame)`).
+///
+/// So the intended loop is: repaint → `frames()` yields → a tick message →
+/// repaint. It is circular, and it stops dead as soon as one turn is missed —
+/// there is no timer underneath to restart it. Measured on the real window,
+/// the rail sat at its old width 200ms after the fold was clicked and had
+/// snapped to the new one by 400ms, with byte-identical frames in between:
+/// the two ends of a `transition: width .18s` and nothing in the middle.
+///
+/// A task that completes produces a message, and a message always repaints, so
+/// scheduling the next tick from `update` drives both the animation and the
+/// drawing from one place. `iced_futures`' thread-pool backend has no timer of
+/// its own (`backend::native::thread_pool::time` is an empty module), so the
+/// wait is a plain thread sleep on a one-shot task. Only ever one of these is
+/// in flight, and only while something is moving.
+fn next_tick() -> Task<App> {
+    Task::perform(
+        async {
+            std::thread::sleep(TICK);
+            Instant::now()
+        },
+        App::Tick,
+    )
+}
+
 pub struct Boot {
     session: Session,
     id: Option<window::Id>,
@@ -200,7 +257,6 @@ pub struct Boot {
 pub fn run() -> iced::Result {
     iced::application(brand::PRODUCT_NAME, Boot::update, Boot::view)
         .theme(Boot::theme)
-        .subscription(Boot::subscription)
         .settings(iced::Settings {
             // MiSans travels inside the executable instead of being looked up
             // on the machine. iced hands these bytes to its font database
@@ -290,17 +346,15 @@ impl Boot {
         self.skin().iced_theme()
     }
 
-    /// Frames are only requested while something is actually moving, so an idle
-    /// window costs nothing and a still picture is not repainted 60 times a
-    /// second. Start-up is the exception: the native window chrome can only be
-    /// arranged once the window exists, and until then this clock is what
-    /// retries it.
-    pub fn subscription(&self) -> Subscription<App> {
-        if self.rail.running() || self.fade.running() || self.chrome.is_none() {
-            window::frames().map(App::Tick)
-        } else {
-            Subscription::none()
-        }
+    /// Whether anything is still in flight: the rail, the page fade, or the
+    /// start-up retry that arranges the native window chrome.
+    ///
+    /// While this is false no tick is scheduled at all, so an idle window is
+    /// never repainted sixty times a second. Start-up is the exception,
+    /// because the chrome can only be arranged once the window exists and until
+    /// then the clock is what retries it.
+    fn animating(&self) -> bool {
+        self.rail.running() || self.fade.running() || self.chrome.is_none()
     }
 
     /// Asks for the maximise box to go and the frame to be rounded, once.
@@ -352,7 +406,15 @@ impl Boot {
             self.frame = None;
         }
 
-        task
+        // Whatever the message was, the clock is re-armed from here if there is
+        // still something to move. Doing it after the two updates above means a
+        // message that *ends* the motion — the fold settling, animations being
+        // switched off — does not schedule a tick that has nothing to do.
+        if self.animating() {
+            Task::batch([task, next_tick()])
+        } else {
+            task
+        }
     }
 
     /// Which view the content area is showing.
@@ -381,7 +443,16 @@ impl Boot {
             }
 
             App::Tick(at) => {
-                let elapsed = self.frame.map_or(1.0 / 60.0, |last| last.elapsed().as_secs_f32());
+                // See [`MAX_STEP`]: a tick that arrives late must not be handed
+                // the whole gap, or the animation finishes in a single visible
+                // step and reads as an instant jump.
+                let elapsed = self
+                    .frame
+                    .map_or(TICK.as_secs_f32(), |last| {
+                        last.elapsed().as_secs_f32()
+                    })
+                    .min(MAX_STEP);
+
                 self.frame = Some(at);
                 self.rail.step(elapsed);
                 self.fade.step(elapsed);
