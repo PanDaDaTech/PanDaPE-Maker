@@ -1,6 +1,18 @@
 [workspace]
 resolver = "2"
 members = ["crates/panda-core", "crates/panda-app"]
+exclude = ["vendor/iced_tiny_skia"]
+
+# `iced_tiny_skia` 0.13.0 applies the window's DPI scale factor to SVG images
+# twice: `Layer::draw_svg` scales `bounds` on the way in, and `Engine::draw_image`
+# then hands the once-scaled `physical_bounds` to `Pipeline::draw` together with
+# another copy of the same transformation, which `tiny_skia`'s `draw_pixmap`
+# applies again. Every glyph therefore lands at `position × scale²` and is drawn
+# `scale²` too large — invisible at 100%, ruinous at 175%. There is no fixed
+# 0.13.x release (upstream issue #2825), so the crate is vendored under `vendor/`
+# with a one-line correction and patched in here.
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
 [workspace.package]
 version = "0.3.0"

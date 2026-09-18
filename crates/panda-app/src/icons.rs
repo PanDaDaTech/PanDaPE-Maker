@@ -25,7 +25,7 @@
 //!
 //! Glyphs are addressed by what they mean, not by what they look like.
 
-use iced::widget::svg;
+use iced::widget::{container, svg};
 use iced::{Color, Element, Length};
 
 /// What an icon stands for.
@@ -158,9 +158,26 @@ fn build<'a, Message: 'a>(
     let art = glyph.art();
     let document = render(art, size, ink, hole);
 
-    svg::Svg::new(svg::Handle::from_memory(document.into_bytes()))
+    let mark: Element<'a, Message> =
+        svg::Svg::new(svg::Handle::from_memory(document.into_bytes()))
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .into();
+
+    // The glyph is given a box of its own before it meets the outside world.
+    //
+    // A bare `Svg` inherits whatever limits its parent hands down, and a
+    // `Button` pins `min` to its own frame: `button::layout` goes through
+    // `layout::padded`, which — unlike `container::layout` — never calls
+    // `loose()`. So a 14px fold chevron inside a 24px button resolved to 24px,
+    // and the 12px window glyphs inside 40×34 buttons resolved to 40×34. A fixed
+    // container re-states the intended box and *does* loosen the limits it passes
+    // on, so the rasteriser is told the size the caller actually asked for.
+    container(mark)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
+        .center_x(Length::Fixed(size))
+        .center_y(Length::Fixed(size))
         .into()
 }
 
