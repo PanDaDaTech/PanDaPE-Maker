@@ -542,20 +542,46 @@ fn action_weighted<'a, M: Clone + 'a>(
         .spacing(6.0)
         .align_y(Alignment::Center);
 
-    // The row has to fill the button before it can be centred in it. `Button`
-    // performs no content alignment of its own — its `layout` is `padded`,
-    // which drops the child at the padding origin — so a shrinking row is
-    // pinned to the *left* of whatever width the button was given, and the
-    // wider the button the further off-centre the label ends up. On the ISO
-    // page the action bar hands each button 157px around a 78px label, which
-    // put the glyph and text 21px left of centre; the same trick the sidebar's
-    // icon-only row uses fixes it here, and it only ever bites rows that carry
-    // an icon, because a lone label was already close to the button's width.
-    let body = container(inner)
-        .width(Length::Fill)
+    // A button wider than its label has to be filled and centred by the
+    // content itself: `Button` performs no content alignment of its own — its
+    // `layout` is `padded`, which drops the child at the padding origin — so a
+    // shrinking row is pinned to the *left* of whatever width the button was
+    // given, and the wider the button the further off-centre the label ends up.
+    // On the ISO page the action bar hands each button 157px around a 78px
+    // label, which put the glyph and text 21px left of centre.
+    //
+    // ★ …but the fill-based centring is only correct when the button can
+    // actually be wider than its label. `padded` resolves a `Shrink` width to
+    // the *content* size, and `Container::size()` is that container's own
+    // `width` field — so a `Fill`/`Fill` wrapper turns a `Shrink` button into a
+    // full-width one, because `Fill` inside the content resolves against the
+    // parent's limit. That silently blew up the home banner: its two shrinking
+    // buttons each ate the whole row, squeezed the `Fill` copy column to zero,
+    // and the wrapped description pushed the card to ~586px tall, emptying the
+    // page. `Fixed` widths are immune (`limits.width(Fixed)` pins min = max),
+    // which is why only `Shrink` buttons regressed.
+    //
+    // A `Shrink` button also needs the height half of the same treatment: its
+    // width already equals the label, but `padded` still drops the row at the
+    // padding origin, so an 18px row in a 40px button sat ~10px above centre.
+    // Pinning the wrapper's own width to `Shrink` keeps the label-sized button,
+    // and the container then centres the row inside the fixed height for both.
+    let wide = !matches!(width, Length::Shrink);
+
+    let body: Element<'a, M> = container(inner)
+        .width(if wide {
+            Length::Fill
+        } else {
+            Length::Shrink
+        })
         .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center);
+        .align_x(if wide {
+            Alignment::Center
+        } else {
+            Alignment::Start
+        })
+        .align_y(Alignment::Center)
+        .into();
 
     button(body)
         .width(width)
