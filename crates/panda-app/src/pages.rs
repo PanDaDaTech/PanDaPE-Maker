@@ -511,11 +511,7 @@ fn usb<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
             widgets::section("目标设备", skin),
             widgets::card(device_picker(session, skin), skin, widgets::CARD_PAD),
             widgets::section("制作参数", skin),
-            widgets::card(
-                Column::with_children(rows).spacing(14.0).into(),
-                skin,
-                widgets::CARD_PAD,
-            ),
+            widgets::form_card(rows, skin),
         ],
         bar,
     )
@@ -702,8 +698,8 @@ fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
         skin,
     );
 
-    let output = widgets::card(
-        Column::with_children(vec![
+    let output = widgets::form_card(
+        vec![
             widgets::field(
                 "输出位置",
                 row![
@@ -731,11 +727,8 @@ fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
                 .into(),
                 skin,
             ),
-        ])
-        .spacing(14.0)
-        .into(),
+        ],
         skin,
-        widgets::CARD_PAD,
     );
 
     let algorithms: Vec<(&'static str, ChecksumAlgorithm)> = ChecksumAlgorithm::ALL
@@ -743,8 +736,8 @@ fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
         .map(|value| (value.label(), *value))
         .collect();
 
-    let params = widgets::card(
-        Column::with_children(vec![
+    let params = widgets::form_card(
+        vec![
             widgets::field(
                 "ISO 卷标",
                 widgets::with_hint(
@@ -796,11 +789,8 @@ fn iso<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
                 }),
                 skin,
             ),
-        ])
-        .spacing(14.0)
-        .into(),
+        ],
         skin,
-        widgets::CARD_PAD,
     );
 
     let bar = action_bar(
@@ -910,8 +900,8 @@ fn local<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a,
         None,
     );
 
-    let config = widgets::card(
-        Column::with_children(vec![
+    let config = widgets::form_card(
+        vec![
             widgets::field(
                 "菜单名称",
                 widgets::with_hint(
@@ -951,11 +941,8 @@ fn local<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a,
                 ),
                 skin,
             ),
-        ])
-        .spacing(14.0)
-        .into(),
+        ],
         skin,
-        widgets::CARD_PAD,
     );
 
     // The four operations the design lists, in its order: least to most
@@ -1249,16 +1236,22 @@ fn settings_group<'a>(
 
     // The log tab is the one group whose second half is a panel rather than a
     // field, and the mock-up runs no hairline above it — the panel's own
-    // tinted surface is the separation.
+    // tinted surface is the separation. Its one field is padded by hand because
+    // the padding normally comes from `form_card`, which this branch bypasses.
     if group == SettingsGroup::Logging {
+        let mut items: Vec<Element<'a, App>> = Vec::new();
+        for (index, row) in rows.into_iter().enumerate() {
+            items.push(if index == 0 { widgets::form_row(row) } else { row });
+        }
+
         return widgets::card(
-            Column::with_children(rows).spacing(2.0).into(),
+            Column::with_children(items).spacing(2.0).into(),
             skin,
             widgets::CARD_PAD,
         );
     }
 
-    widgets::settings_card(rows, skin)
+    widgets::form_card(rows, skin)
 }
 
 /// The log tab's export panel.
@@ -1463,16 +1456,13 @@ fn about<'a>(_session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a
         widgets::CARD_PAD,
     );
 
-    let links = widgets::card(
-        Column::with_children(vec![
+    let links = widgets::form_card(
+        vec![
             link_row("官网", brand::WEBSITE_URL, Core::OpenOfficialSite, skin),
             link_row("问题反馈", brand::ISSUES_URL, Core::OpenIssues, skin),
             link_row("开源许可", "GPL-3.0", Core::OpenLicense, skin),
-        ])
-        .spacing(14.0)
-        .into(),
+        ],
         skin,
-        widgets::CARD_PAD,
     );
 
     shell(

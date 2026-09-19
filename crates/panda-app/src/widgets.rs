@@ -51,6 +51,9 @@ pub fn section<'a, M: 'a>(label: &str, skin: Skin) -> Element<'a, M> {
 }
 
 /// A form row: a fixed-width label and the control beside it.
+///
+/// The vertical padding and the hairline that separates it from the row above
+/// come from [`form_card`], which sees the whole stack.
 pub fn field<'a, M: 'a>(
     label: &str,
     control: Element<'a, M>,
@@ -395,6 +398,10 @@ const TAB_INSET: f32 = 4.0;
 ///
 /// The tile is the same one the sidebar uses, so a settings row and a
 /// navigation row read as the same family of control.
+///
+/// The row carries no vertical padding of its own: [`form_card`] gives every
+/// row the design's 12px, which is what lets the last row be tightened without
+/// the row knowing it is last.
 pub fn setting<'a, M: 'a>(
     glyph: Glyph,
     label: &str,
@@ -422,35 +429,81 @@ pub fn setting<'a, M: 'a>(
         left: 0.0,
     });
 
-    container(
-        row![tile, label, control]
-            .spacing(18.0)
-            .align_y(Alignment::Start)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([12.0, 0.0]))
-    .into()
+    row![tile, label, control]
+        .spacing(18.0)
+        .align_y(Alignment::Start)
+        .width(Length::Fill)
+        .into()
 }
 
-/// Stacks settings rows with the design's hairline between them.
+/// The breathing room the design gives every form row: `.field{padding:12px 0}`.
+const FIELD_ROW_PAD: f32 = 12.0;
+
+/// What the last row gets instead: `.field:last-child{padding-bottom:2px}`.
 ///
-/// The rule belongs *between* rows and never after the last one, which is why
-/// this takes the whole list rather than a flag on each row.
-pub fn settings_card<'a, M: 'a>(
-    rows: Vec<Element<'a, M>>,
-    skin: Skin,
-) -> Element<'a, M> {
+/// The mock-up tightens the last row because the card's own padding already
+/// holds the bottom edge away; without this the card grows 10px of dead space
+/// under its last line on every page that stacks rows.
+const FIELD_LAST_PAD: f32 = 2.0;
+
+/// Stacks form rows into a card, with the design's hairline *between* them.
+///
+/// A row draws no rule of its own and carries no vertical padding — [`field`]
+/// and [`setting`] build the line only. Both the padding and the rule live here
+/// because the mock-up treats the whole stack as one element:
+/// `.field{padding:12px 0;border-bottom:1px solid var(--line-divider)}` together
+/// with `.field:last-child{border-bottom:0;padding-bottom:2px}`. Per-row padding
+/// would have to be retyped at every call site, and the `:last-child` exception
+/// could not be written at all: a row cannot know whether it is the last one.
+///
+/// The rule never follows the last row — a card whose final row is underlined
+/// reads as if something had been cut off.
+pub fn form_card<'a, M: 'a>(rows: Vec<Element<'a, M>>, skin: Skin) -> Element<'a, M> {
+    let count = rows.len();
     let mut items: Vec<Element<'a, M>> = Vec::new();
 
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
             items.push(divider(skin));
         }
-        items.push(row);
+
+        let bottom = if index + 1 == count {
+            FIELD_LAST_PAD
+        } else {
+            FIELD_ROW_PAD
+        };
+
+        items.push(
+            container(row)
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: FIELD_ROW_PAD,
+                    right: 0.0,
+                    bottom,
+                    left: 0.0,
+                })
+                .into(),
+        );
     }
 
     card(Column::with_children(items).into(), skin, CARD_PAD)
+}
+
+/// One form row on its own, for a card that is not a plain stack of rows.
+///
+/// The log group is the only such card: its second half is a panel rather than
+/// a field, so it cannot go through [`form_card`] and has to give its one row
+/// the same padding by hand.
+pub fn form_row<'a, M: 'a>(row: Element<'a, M>) -> Element<'a, M> {
+    container(row)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: FIELD_ROW_PAD,
+            right: 0.0,
+            bottom: FIELD_ROW_PAD,
+            left: 0.0,
+        })
+        .into()
 }
 
 /// The colour a button paints its label and icon in.
