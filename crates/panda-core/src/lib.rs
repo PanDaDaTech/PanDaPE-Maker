@@ -41,6 +41,7 @@ pub mod elevation;
 pub mod os;
 pub mod paths;
 pub mod process;
+pub mod signature;
 
 // --- Task builders (pure: they produce plans, they do not execute) ---------
 

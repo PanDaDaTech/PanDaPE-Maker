@@ -304,6 +304,14 @@ pub enum Message {
     SetLocalMenuName(String),
     SetLocalWait(u32),
     QuerySignature,
+    /// What the certificate tool said.
+    ///
+    /// A message rather than a state change because the answer comes from
+    /// `Bin\tools\efi_status.exe`, and only the front end runs processes; this
+    /// is where that answer comes back in. Boxed because a report is two
+    /// `String`s and a `Vec` and would otherwise set the size of every message
+    /// in the enum.
+    SignatureReported(Box<crate::signature::Report>),
     OpenExternalConfig,
 
     // settings
@@ -376,6 +384,12 @@ pub enum Effect {
     SaveState,
     /// Re-read the drive list from Windows.
     Rescan,
+    /// Ask the bundled certificate tool what this machine's EFI variables hold.
+    ///
+    /// An effect rather than a state change because the answer comes from a
+    /// process, and core does not run processes. The tool needs administrator
+    /// rights; see [`crate::signature`] for what it does when it has none.
+    QuerySignature,
     Minimize,
     Close,
 }
@@ -906,9 +920,26 @@ impl Session {
                 self.prefs.local_wait_seconds = seconds.min(300);
                 vec![Effect::SavePreferences]
             }
-            Message::QuerySignature => {
-                self.signature = Some("已安装 · 签名状态正常".to_string());
-                self.notify("签名状态查询完成", false);
+            Message::QuerySignature => vec![Effect::QuerySignature],
+            Message::SignatureReported(report) => {
+                // The card keeps whatever came back, including the reason it
+                // could not be read: "证书状态: 需要管理员权限" is a fact about
+                // this machine, and the alternative — leaving the line out —
+                // would make a refused query look like one that found nothing.
+                self.signature = Some(report.summary());
+
+                let is_error = report.needs_admin || report.problem.is_some();
+                let message = if report.needs_admin {
+                    "查询证书状态需要管理员权限"
+                } else if report.problem.is_some() {
+                    "未能获取证书状态"
+                } else if report.has_revoked() {
+                    "证书已被吊销，建议重新制作启动盘"
+                } else {
+                    "签名状态查询完成"
+                };
+
+                self.notify(message, is_error);
                 Vec::new()
             }
             Message::OpenExternalConfig => {

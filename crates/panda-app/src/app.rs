@@ -926,6 +926,16 @@ impl Boot {
                     self.session.rescan();
                 }
 
+                Effect::QuerySignature => {
+                    // The tool blocks — it starts a process and reads its
+                    // output — so it runs on iced's worker pool rather than
+                    // here, and the session hears about it as a message like
+                    // any other.
+                    tasks.push(Task::perform(query_signature(), |report| {
+                        App::Session(Core::SignatureReported(Box::new(report)))
+                    }));
+                }
+
                 Effect::Minimize => {
                     if let Some(id) = self.id {
                         let task: Task<App> = window::minimize(id, true);
@@ -1003,7 +1013,7 @@ impl Boot {
         }
 
         if let Some(toast) = &self.session.toast {
-            stack = stack.push(toast_bar(toast, skin));
+            stack = stack.push(toast_bar(toast, skin, self.rail.current));
         }
 
         stack.into()
@@ -1417,6 +1427,20 @@ impl Boot {
 
 /// How wide the rail wants to be. The animation moves `Ease::current` towards
 /// this; nothing else decides the width.
+/// Runs the certificate tool and returns what it said.
+///
+/// Blocking by nature — it starts `Bin\tools\efi_status.exe` and waits for it —
+/// which is exactly why this is a free function handed to `Task::perform`
+/// rather than a call made from `update`. Elevation is not arranged from here:
+/// the tool relaunches *itself* through `runas` when it needs to, and the
+/// answer from that copy goes to a console this side cannot read, so
+/// `panda_core::signature` reports the refusal instead.
+async fn query_signature() -> panda_core::signature::Report {
+    panda_core::signature::run()
+}
+
+/// How wide the rail wants to be. The animation moves `Ease::current` towards
+/// this; nothing else decides the width.
 fn rail_width(folded: bool, icon_only: bool) -> f32 {
     if !folded {
         metrics::SIDEBAR_WIDTH
@@ -1454,8 +1478,16 @@ fn chrome_button<'a>(
         .into()
 }
 
-/// The toast, pinned to the bottom centre of the window.
-fn toast_bar<'a>(toast: &'a Toast, skin: Skin) -> Element<'a, App> {
+/// The toast, pinned to the bottom left of the workspace.
+///
+/// It used to be centred in the window, which is exactly where the sticky
+/// action bar is not: the local-mode page's 卸载 / 升级 / 安装 row reaches back
+/// to the middle, and the two overlapped by eight pixels — the toast read as
+/// welded onto the buttons it was reporting about. The left edge of the
+/// workspace is the one part of the layout no action bar reaches, and taking
+/// the rail's *current* width rather than its target keeps the toast beside the
+/// rail while the rail is still animating.
+fn toast_bar<'a>(toast: &'a Toast, skin: Skin, rail: f32) -> Element<'a, App> {
     let text_colour = if toast.is_error {
         skin.caution()
     } else {
@@ -1489,17 +1521,23 @@ fn toast_bar<'a>(toast: &'a Toast, skin: Skin) -> Element<'a, App> {
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::End)
-        .center_x(Length::Fill)
+        .align_x(Alignment::Start)
         // Lifted off the bottom edge so the bar reads as a floating chip rather
         // than a status strip welded to the window.
         .padding(Padding {
             top: 0.0,
             right: 0.0,
-            bottom: 24.0,
-            left: 0.0,
+            bottom: TOAST_BOTTOM,
+            left: rail + TOAST_INSET,
         })
         .into()
 }
+
+/// How far the toast floats above the window's bottom edge.
+const TOAST_BOTTOM: f32 = 24.0;
+
+/// And how far it sits from the left edge of the workspace.
+const TOAST_INSET: f32 = 24.0;
 
 /// The navigation glyph for a section.
 pub fn glyph_for(section: Section) -> Glyph {

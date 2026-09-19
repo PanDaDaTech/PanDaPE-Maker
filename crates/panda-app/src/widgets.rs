@@ -659,15 +659,24 @@ pub fn pill<'a, M: 'a>(label: impl Into<String>, accent: bool, skin: Skin) -> El
 }
 
 /// A monospaced chip, for error codes and checksums.
+///
+/// The face is chosen from the label rather than fixed: a code or a checksum is
+/// ASCII and stays monospaced, while the same chip used as a path read-out
+/// (`D:\输出\PanDaPE-ISO-20260919.iso`) has to fall back to the interface face,
+/// because `Consolas` cannot draw a single one of those characters. See
+/// [`Skin::mono_or_ui`].
 pub fn code_pill<'a, M: 'a>(
     label: impl Into<String>,
     caution: bool,
     skin: Skin,
 ) -> Element<'a, M> {
+    let label = label.into();
+    let face = skin.mono_or_ui(&label);
+
     container(
-        text(label.into())
+        text(label)
             .size(12)
-            .font(skin.mono_font())
+            .font(face)
             .color(if caution {
                 skin.caution()
             } else {

@@ -1749,7 +1749,7 @@ fn failed<'a>(state: &'a panda_core::session::Broken, skin: Skin) -> Element<'a,
         detail.push(
             text(note.clone())
                 .size(12)
-                .font(skin.mono_font())
+                .font(skin.mono_or_ui(note))
                 .color(skin.t60())
                 .into(),
         );
@@ -1903,9 +1903,15 @@ fn confirm_panel<'a>(confirm: &'a panda_core::session::Confirm, skin: Skin) -> E
     ];
 
     if let Some(target) = &confirm.target {
+        // The panel's other children are all centred, and this one is too: a
+        // bare `row!` here would be `Fill` wide with the chip pinned to its
+        // left edge, which is what put the output path under the icon rather
+        // than under the title. The width is still `Fill` so a path long enough
+        // to wrap wraps inside the dialog instead of widening it.
         inside.push(
-            row![widgets::code_pill(target.clone(), true, skin)]
+            container(widgets::code_pill(target.clone(), true, skin))
                 .width(Length::Fill)
+                .center_x(Length::Fill)
                 .into(),
         );
     }

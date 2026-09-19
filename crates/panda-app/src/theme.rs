@@ -292,6 +292,30 @@ impl Skin {
         Font::with_name(MONO_FONT)
     }
 
+    /// The face for a run that would like a fixed pitch, given the run.
+    ///
+    /// `Consolas` has no CJK at all — 2 488 code points, every one of them
+    /// Latin or punctuation — and asking for a family cosmic-text *did* resolve
+    /// means the fallback chain never gets consulted for the glyphs it is
+    /// missing. So the Chinese directory inside `D:\输出\…` reached the screen
+    /// as a row of `.notdef` boxes while the ASCII around it was drawn
+    /// perfectly.
+    ///
+    /// A run that is pure ASCII still wants the fixed pitch, because lining up
+    /// an error code or a column of hex is the whole reason the chip is
+    /// monospaced in the first place. So the face is chosen per label: fixed
+    /// pitch while the label allows it, the interface face as soon as it does
+    /// not. `is_ascii` is the right test rather than a scan for CJK because
+    /// what matters is whether the face can draw the run, and `Consolas`
+    /// covers ASCII and little else.
+    pub fn mono_or_ui(&self, label: &str) -> Font {
+        if label.is_ascii() {
+            self.mono_font()
+        } else {
+            self.ui_font()
+        }
+    }
+
     // --- iced's own theme ---------------------------------------------------
 
     /// The theme handed to iced itself.
