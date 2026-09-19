@@ -345,15 +345,25 @@ where
         // left is three pixels short of the full height, so a band the same
         // thickness as the rule goes on top: the label's centre then lands on
         // the tab's centre, which is where the mock-up's caption sits.
+        // The mock-up's tab carries `padding:0 2px` and hangs its rule off
+        // `left:0;right:0`, which resolves against the *padding* box: the rule is
+        // four pixels wider than the word above it, 32 against a 28px label.
+        // Padding the button instead puts those four pixels in the same place
+        // for the pointer but leaves the rule the width of the word, which is
+        // how it came out 28.6 against the mock-up's 32. The padding has to be
+        // on the label for the rule, which is a `Fill` and so takes the column's
+        // width, to inherit it.
+        let caption = container(
+            text(label.to_owned())
+                .size(14)
+                .font(skin.ui_font()),
+        )
+        .padding(Padding::from([0.0, TAB_PAD]));
+
         let mut parts: Vec<Element<'a, M>> = Vec::new();
         parts.push(Space::new(Length::Shrink, Length::Fixed(TAB_RULE)).into());
         parts.push(Space::new(Length::Fill, Length::Fill).into());
-        parts.push(
-            text(label.to_owned())
-                .size(14)
-                .font(skin.ui_font())
-                .into(),
-        );
+        parts.push(caption.into());
         parts.push(Space::new(Length::Fill, Length::Fill).into());
         parts.push(rule);
 
@@ -376,7 +386,6 @@ where
             button(tab)
                 .width(Length::Shrink)
                 .height(Length::Fixed(TAB_HEIGHT))
-                .padding(Padding::from([0.0, 2.0]))
                 .style(style::tab(chosen, skin))
                 .on_press(on_select(*value))
                 .into(),
@@ -410,6 +419,12 @@ const TAB_RULE: f32 = 3.0;
 
 /// The strip's own left and right inset, matching `.set-tabs{padding:0 4px}`.
 const TAB_INSET: f32 = 4.0;
+
+/// A tab's own left and right inset, matching `.set-tabs button{padding:0 2px}`.
+///
+/// On the label rather than on the button, so that the accent rule — which the
+/// mock-up stretches across the whole padding box — picks it up too.
+const TAB_PAD: f32 = 2.0;
 
 /// One settings row: a 30px icon tile, a fixed label column, then the control.
 ///
