@@ -399,6 +399,39 @@ pub enum Effect {
 pub struct Toast {
     pub text: String,
     pub is_error: bool,
+    /// A button on the message itself, for a notice that has an answer.
+    ///
+    /// Most toasts only report. The one that does not is the hidden-drive
+    /// offer: it tells the user a drive exists that the current filter is
+    /// hiding, and the only useful thing to do with that sentence is act on it.
+    pub action: Option<ToastAction>,
+}
+
+/// What the button on a toast does.
+///
+/// It is a value rather than a closure so that `Toast` stays comparable and
+/// `panda-core` stays free of the front end: the interface turns this into the
+/// session message named here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastAction {
+    /// Clear the "movable media of a modest size" filter.
+    ShowAllDevices,
+}
+
+impl ToastAction {
+    /// The label on the toast's button.
+    pub fn label(self) -> &'static str {
+        match self {
+            ToastAction::ShowAllDevices => "显示所有设备",
+        }
+    }
+
+    /// What pressing it means, as a session message.
+    pub fn message(self) -> Message {
+        match self {
+            ToastAction::ShowAllDevices => Message::SetShowAllDevices(true),
+        }
+    }
 }
 
 // --- the session ------------------------------------------------------------
@@ -418,6 +451,12 @@ pub struct Session {
     pub selected: Option<usize>,
     /// Result of the last signature query on the local-mode entry.
     pub signature: Option<String>,
+    /// The drive letter the "this one is hidden" offer was last made for.
+    ///
+    /// Kept so a rescan the user asked for does not repeat a notice they have
+    /// already read and decided against; unplugging the drive clears it, so
+    /// plugging it back in is worth saying again.
+    offered: Option<char>,
 }
 
 impl Session {
@@ -458,6 +497,7 @@ impl Session {
             devices: Vec::new(),
             selected: None,
             signature: None,
+            offered: None,
         }
     }
 
@@ -504,15 +544,70 @@ impl Session {
         self.toast = Some(Toast {
             text: text.into(),
             is_error,
+            action: None,
         });
     }
 
     // --- device list --------------------------------------------------------
 
-    /// Rescans the drives.
+    /// Rescans the drives, and says so when the filter is hiding one.
+    ///
+    /// The volume list is enumerated once and split two ways: the drives the
+    /// picker accepts, and the drives it does not. Enumerating twice would cost
+    /// a second round of `DeviceIoControl` calls per volume — the rescan runs
+    /// on every plug-in report — for a list this function already holds.
     pub fn rescan(&mut self) {
-        let devices = device::list(self.prefs.show_all_devices);
+        let all = device::enumerate();
+        let devices = all
+            .iter()
+            .filter(|drive| drive.accept(self.prefs.show_all_devices))
+            .cloned()
+            .collect();
+
         self.adopt_devices(devices);
+        self.offer_hidden_drive(&all);
+    }
+
+    /// Offers to widen the filter when a drive is being hidden by it.
+    ///
+    /// The default filter accepts removable media up to 256 GB, so a USB
+    /// enclosure — how nearly every 移动硬盘 and USB SSD arrives, and which
+    /// reports itself as a fixed disk — is not listed at all. The picker then
+    /// says there is no movable device while one is sitting in the port. Saying
+    /// so once per drive, with the switch that fixes it on the message itself,
+    /// is the difference between a tool that is being careful and a tool that
+    /// looks blind.
+    ///
+    /// Only USB drives are worth mentioning: an internal fixed disk that the
+    /// same filter hides is one the user should *not* be pointed at.
+    fn offer_hidden_drive(&mut self, all: &[DriveInfo]) {
+        if self.prefs.show_all_devices {
+            self.offered = None;
+            return;
+        }
+
+        let Some(drive) = all
+            .iter()
+            .find(|drive| !drive.accept(false) && drive.is_usb())
+        else {
+            // Nothing hidden any more, so a later plug-in is a fresh subject.
+            self.offered = None;
+            return;
+        };
+
+        if self.offered == Some(drive.letter) {
+            return;
+        }
+
+        self.offered = Some(drive.letter);
+        self.toast = Some(Toast {
+            text: format!(
+                "检测到移动硬盘「{}」，当前设置只列出可移动设备",
+                drive.display_name()
+            ),
+            is_error: false,
+            action: Some(ToastAction::ShowAllDevices),
+        });
     }
 
     /// Replaces the drive list, keeping the current target when it survives.
@@ -1949,5 +2044,90 @@ mod tests {
     fn the_ventoy_action_maps_onto_the_matching_job() {
         assert_eq!(ventoy_job(VentoyAction::Upgrade), JobKind::VentoyUpdate);
         assert_eq!(ventoy_job(VentoyAction::Install), JobKind::Create);
+    }
+
+    // --- the hidden-drive offer ---------------------------------------------
+
+    /// A USB enclosure holding a fixed disk: on the bus, but not `removable`,
+    /// so `accept(false)` turns it away and it never reaches the list.
+    ///
+    /// This is the shape the offer exists for. An ordinary stick — the
+    /// `devices()` fixture — is listed by default and needs no invitation.
+    fn portable() -> DriveInfo {
+        DriveInfo {
+            letter: 'G',
+            root: r"G:\".to_string(),
+            label: "My Passport".to_string(),
+            file_system: "NTFS".to_string(),
+            model: "西数 My Passport".to_string(),
+            physical_disk: 3,
+            total_bytes: 2 * 1024 * 1024 * 1024 * 1024,
+            free_bytes: 1024 * 1024 * 1024 * 1024,
+            bus: device::BusType::Usb,
+            drive_type: 3,
+        }
+    }
+
+    #[test]
+    fn a_hidden_portable_drive_is_offered_once_and_never_nags() {
+        let mut session = Session::with_store(temp_store("hidden-drive"));
+        let portable = portable();
+        assert!(
+            !portable.accept(false),
+            "the fixture has to be something the default filter hides"
+        );
+        assert!(
+            portable.accept(true),
+            "…and something `显示所有设备` would reveal"
+        );
+
+        session.offer_hidden_drive(&[portable.clone()]);
+        let toast = session
+            .toast
+            .as_ref()
+            .expect("a hidden drive earns a notice");
+        assert_eq!(toast.action, Some(ToastAction::ShowAllDevices));
+        assert!(!toast.is_error, "it is an offer, not a failure");
+        // The notice has to say which drive, or the answer is a guess.
+        assert!(
+            toast.text.contains('G') && toast.text.contains("My Passport"),
+            "got {}",
+            toast.text
+        );
+
+        // The same drive on the next scan is not news.
+        session.toast = None;
+        session.offer_hidden_drive(&[portable.clone()]);
+        assert!(session.toast.is_none(), "the second scan must stay quiet");
+
+        // Unplugging forgets it, so plugging back in is a fresh decision.
+        session.offer_hidden_drive(&[]);
+        session.offer_hidden_drive(&[portable.clone()]);
+        assert!(session.toast.is_some(), "a replugged drive is offered again");
+    }
+
+    #[test]
+    fn nothing_is_offered_when_every_device_is_already_shown() {
+        let mut session = Session::with_store(temp_store("no-offer-shown"));
+        session.update(Message::SetShowAllDevices(true));
+
+        session.offer_hidden_drive(&[portable()]);
+        assert!(
+            session.toast.is_none(),
+            "with 显示所有设备 on, nothing is being hidden"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_stick_is_never_offered() {
+        let mut session = Session::with_store(temp_store("no-offer-stick"));
+        let stick = devices()
+            .into_iter()
+            .next()
+            .expect("the fixture has a stick in it");
+        assert!(stick.accept(false), "a 32 GB stick is listed by default");
+
+        session.offer_hidden_drive(&[stick]);
+        assert!(session.toast.is_none());
     }
 }

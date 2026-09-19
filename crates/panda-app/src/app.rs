@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use iced::time::{Duration, Instant};
-use iced::widget::{button, container, mouse_area, row, text, Column, Space, Stack};
+use iced::widget::{button, container, mouse_area, row, text, Column, Row, Space, Stack};
 use iced::window;
 use iced::{
     Alignment, Element, Font, Length, Padding, Size, Subscription, Task,
@@ -33,6 +33,7 @@ use crate::pages;
 use crate::runner;
 use crate::style::{self, Kind};
 use crate::theme::{self, Skin};
+use crate::widgets;
 
 /// Everything the window can be told.
 #[derive(Debug, Clone)]
@@ -1123,6 +1124,10 @@ impl Boot {
         self.session.toast = Some(Toast {
             text: text.into(),
             is_error,
+            // `None` because every message raised from this side is a report on
+            // something that already happened. A message that wants an answer
+            // is built by Core, where the answer's own wording lives.
+            action: None,
         });
     }
 
@@ -1171,6 +1176,12 @@ impl Boot {
         .center_y(Length::Fixed(metrics::LOGO_TILE))
         .style(style::brand_tile(skin));
 
+        // No horizontal padding on the drag area of its own.
+        //
+        // `.titlebar{padding:0 10px 0 20px}` in the mock-up is the whole
+        // offset, and the extra 12 the drag row used to carry put the mark at
+        // 32 instead of 20 — adrift from the rail card below it, whose own left
+        // edge is at 12.
         let drag = mouse_area(
             row![
                 mark,
@@ -1181,7 +1192,6 @@ impl Boot {
             ]
             .spacing(10.0)
             .align_y(Alignment::Center)
-            .padding(Padding::from([0.0, 12.0]))
             .width(Length::Fill),
         )
         .on_press(App::Drag);
@@ -1339,18 +1349,33 @@ impl Boot {
         let content: Element<'_, App> = if folded || icon_only {
             container(switch).width(Length::Fill).center_x(Length::Fill).into()
         } else {
-            row![label, Space::new(Length::Fill, Length::Fill), switch]
+            // The spacer is `Shrink` tall, and that is the whole point of it.
+            //
+            // A `Length::Fill` spacer spans the row's full cross-axis, so the
+            // row's own height becomes "whatever is available" and the head
+            // stops being 24 pixels tall. `Column` gives every `Fill` child a
+            // share of the leftover, so the head took half of it: 178 logical
+            // pixels instead of 24, which pushed the whole navigation group
+            // down by 147. That is one continuous band of nothing between the
+            // group label and 「主页」, and — because the folded branch has no
+            // such spacer — the highlight jumped two hundred pixels down the
+            // moment the rail was unfolded.
+            row![label, Space::new(Length::Fill, Length::Shrink), switch]
                 .align_y(Alignment::Center)
                 .width(Length::Fill)
                 .into()
         };
 
+        // `.nav-head{margin:4px 0 8px}` in the mock-up: with the rail's own 14px
+        // top padding and the 2px stack spacing, the first navigation row lands
+        // 50 pixels below the rail's top edge in both widths, so folding and
+        // unfolding moves the labels and not the highlight.
         container(content)
             .width(Length::Fill)
             .padding(Padding {
-                top: 0.0,
+                top: 4.0,
                 right: 2.0,
-                bottom: 0.0,
+                bottom: 6.0,
                 left: if folded || icon_only { 0.0 } else { 10.0 },
             })
             .into()
@@ -1642,19 +1667,36 @@ fn toast_bar<'a>(toast: &'a Toast, skin: Skin, rail: f32) -> Element<'a, App> {
             skin.success()
         }));
 
-    let bar = container(
-        row![
-            badge,
-            text(toast.text.clone())
-                .size(13)
-                .font(skin.ui_font())
-                .color(text_colour)
-        ]
-        .spacing(9.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([10.0, 18.0]))
-    .style(style::dialog(skin));
+    let mut parts: Vec<Element<'a, App>> = vec![
+        badge.into(),
+        text(toast.text.clone())
+            .size(13)
+            .font(skin.ui_font())
+            .color(text_colour)
+            .into(),
+    ];
+
+    // The offer, when the message has one. It is an ordinary button inside the
+    // toast's own `mouse_area`, which is safe: iced hands a press to the
+    // innermost widget that captures it, so pressing the button cannot also
+    // dismiss the toast under it.
+    if let Some(action) = toast.action {
+        parts.push(
+            widgets::action_inline(
+                action.label(),
+                None,
+                Kind::Primary,
+                Length::Shrink,
+                skin,
+                Some(App::Session(action.message())),
+            )
+            .into(),
+        );
+    }
+
+    let bar = container(Row::with_children(parts).spacing(10.0).align_y(Alignment::Center))
+        .padding(Padding::from([10.0, 18.0]))
+        .style(style::dialog(skin));
 
     container(mouse_area(bar).on_press(App::Session(Core::DismissToast)))
         .width(Length::Fill)

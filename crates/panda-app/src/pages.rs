@@ -233,8 +233,21 @@ fn current_device<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
             skin,
             None,
         )),
-        None => rows.push(widgets::notice(
+        // With no drive to point at there is nothing for a row's own 刷新 to sit
+        // on, so the strip carries it. The strip is also the only thing on the
+        // page the user can act on at that moment, which makes it the right
+        // place for the one verb that helps: plugging a stick in does not tell
+        // the program anything by itself.
+        None => rows.push(widgets::notice_with(
             "未检测到可移动设备，请插入 U 盘后刷新列表",
+            vec![widgets::action_inline(
+                "刷新",
+                None,
+                Kind::Regular,
+                Length::Shrink,
+                skin,
+                Some(msg(Core::RefreshDevices)),
+            )],
             skin,
         )),
     }
@@ -521,22 +534,21 @@ fn device_picker<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     let mut rows: Vec<Element<'a, App>> = Vec::new();
 
     if session.devices.is_empty() {
-        rows.push(
-            container(
-                row![
-                    icons::icon(Glyph::Warn, 15.0, skin.caution()),
-                    text("未检测到可移动设备，请插入 U 盘后点击“更换设备”重新扫描")
-                        .size(13)
-                        .font(skin.ui_font())
-                        .color(skin.t60())
-                ]
-                .spacing(8.0)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([10.0, 12.0]))
-            .style(style::notice(skin))
-            .into(),
-        );
+        // It used to name 更换设备, which is a button on a device row — and there
+        // is no row. The verb that exists here is 刷新, so the sentence names
+        // that and the strip carries it.
+        rows.push(widgets::notice_with(
+            "未检测到可移动设备，请插入 U 盘后点击“刷新”重新扫描",
+            vec![widgets::action_inline(
+                "刷新",
+                None,
+                Kind::Regular,
+                Length::Shrink,
+                skin,
+                Some(msg(Core::RefreshDevices)),
+            )],
+            skin,
+        ));
     }
 
     for (index, device) in session.devices.iter().enumerate() {
@@ -1386,20 +1398,16 @@ fn setting_control<'a>(
     }
 }
 
-/// Aligns a control with the label beside it.
+/// The control, passed through.
 ///
-/// The label column carries a 6px top padding — the design puts it on the
-/// label's first line rather than centring it — so the control needs the same
-/// nudge to sit on the same baseline.
+/// It used to carry a 6px top padding to meet the label's own — the design's
+/// `.field-label{padding-top:6px}` — which lines a label up with the mock-up's
+/// 32px control and overshoots every taller one: a 40px segment nudged six
+/// pixels down ends up eleven pixels below the label's optical centre, because
+/// the nudge moves the control's centre and not its first line. `widgets::setting`
+/// centres the row instead, so nothing here has to know how tall the control is.
 fn setting_value<'a>(control: Element<'a, App>) -> Element<'a, App> {
-    container(control)
-        .padding(Padding {
-            top: 6.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .into()
+    control
 }
 
 /// The read-out beside a slider: the current value, in figures.

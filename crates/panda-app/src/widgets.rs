@@ -54,6 +54,22 @@ pub fn section<'a, M: 'a>(label: &str, skin: Skin) -> Element<'a, M> {
 ///
 /// The vertical padding and the hairline that separates it from the row above
 /// come from [`form_card`], which sees the whole stack.
+///
+/// ## Why the row centres rather than top-aligns
+///
+/// The mock-up asks for `align-items:flex-start`, and under it the label's
+/// `padding-top:6px` puts its first line level with a 32px control. The app's
+/// controls are taller than the mock-up's — a segment is 40 logical pixels
+/// where the web one is 32, because it sits in a 3px track — and a fixed six
+/// pixel nudge that fits a 32px control leaves a 40px one hanging five pixels
+/// below the label and eleven below the label's own optical centre. On a page
+/// of nothing but these rows (`U 盘制作`, `ISO 制作`, `本地模式`, the About
+/// page's links) that reads as the label having slipped off its line.
+///
+/// Centring is what makes the relationship independent of the control's
+/// height: label, control and tile all take the row's centre line, so a
+/// segmented control, a 32px button, a 40px input and a 26px switch all line
+/// up with the same label without any of them knowing the others' size.
 pub fn field<'a, M: 'a>(
     label: &str,
     control: Element<'a, M>,
@@ -69,7 +85,7 @@ pub fn field<'a, M: 'a>(
 
     row![label, control]
         .spacing(18)
-        .align_y(Alignment::Start)
+        .align_y(Alignment::Center)
         .width(Length::Fill)
         .into()
 }
@@ -464,17 +480,11 @@ pub fn setting<'a, M: 'a>(
             .font(skin.ui_font())
             .color(skin.t90()),
     )
-    .width(Length::Fixed(110.0))
-    .padding(Padding {
-        top: 6.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    });
+    .width(Length::Fixed(110.0));
 
     row![tile, label, control]
         .spacing(18.0)
-        .align_y(Alignment::Start)
+        .align_y(Alignment::Center)
         .width(Length::Fill)
         .into()
 }
@@ -733,22 +743,42 @@ pub fn code_pill<'a, M: 'a>(
 
 /// The warning strip. `.notice` in the design, with its 14px top gap.
 pub fn notice<'a, M: 'a>(body: impl Into<String>, skin: Skin) -> Element<'a, M> {
-    let strip = row![
-        icons::icon(Glyph::Warn, 15.0, skin.caution()),
+    notice_with(body, Vec::new(), skin)
+}
+
+/// The same strip with controls on its right-hand end.
+///
+/// The design's `.notice` is a sentence and nothing else. The one place that is
+/// not enough is a strip that reports something the user can fix on the spot —
+/// "no removable device" and a `刷新` button — where a separate row carrying the
+/// button would read as a second, unrelated thing.
+pub fn notice_with<'a, M: 'a>(
+    body: impl Into<String>,
+    trailing: Vec<Element<'a, M>>,
+    skin: Skin,
+) -> Element<'a, M> {
+    let mut parts: Vec<Element<'a, M>> = vec![
+        icons::icon(Glyph::Warn, 15.0, skin.caution()).into(),
         text(body.into())
             .size(12)
             .font(skin.ui_font())
             .color(skin.caution())
             .width(Length::Fill)
-    ]
-    .spacing(8.0)
-    .align_y(Alignment::Start);
+            .into(),
+    ];
 
-    container(strip)
-        .width(Length::Fill)
-        .padding(Padding::from([10.0, 12.0]))
-        .style(style::notice(skin))
-        .into()
+    parts.extend(trailing);
+
+    container(
+        Row::with_children(parts)
+            .spacing(10.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([10.0, 12.0]))
+    .style(style::notice(skin))
+    .into()
 }
 
 /// A one-pixel divider.

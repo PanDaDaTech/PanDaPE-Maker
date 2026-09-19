@@ -384,8 +384,16 @@ pub fn nav_tile(chosen: bool, skin: Skin) -> impl Fn(&Theme) -> container::Style
 /// A window button in the title bar.
 ///
 /// `close` is the only control in the whole interface whose hover turns red,
-/// because it is the only one that ends the program. The rest hover like any
-/// other secondary surface.
+/// because it is the only one that ends the program.
+///
+/// The other one does *not* hover with `--btn-plain-bg-hover`, although that is
+/// what `.win-btn:hover` asks for. That wash is `oklch(0.95 0.025 hue)`, which
+/// against the title bar's white card is a delta of five parts in a hundred and
+/// effectively invisible — reproduced on the machine, the minimise button read
+/// as inert while the close button beside it turned red. It takes the regular
+/// family one step up instead, which is the same light purple but at 0.90
+/// lightness, and is what every other secondary control in the interface hovers
+/// with.
 pub fn chrome(close: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status) -> button_widget::Style {
     move |_theme, status| {
         let (background, text_color) = if close {
@@ -396,8 +404,8 @@ pub fn chrome(close: bool, skin: Skin) -> impl Fn(&Theme, button_widget::Status)
             }
         } else {
             match status {
-                button_widget::Status::Hovered => (skin.plain_hover(), skin.primary()),
-                button_widget::Status::Pressed => (skin.plain_active(), skin.primary()),
+                button_widget::Status::Hovered => (skin.regular_hover(), skin.primary()),
+                button_widget::Status::Pressed => (skin.regular_active(), skin.primary()),
                 _ => (Color::TRANSPARENT, skin.t60()),
             }
         };
