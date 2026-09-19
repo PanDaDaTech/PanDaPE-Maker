@@ -1,9 +1,11 @@
 //! Building the bootable image, and the checksum that goes beside it.
 //!
-//! Two external programs are involved and both are driven exactly the way the
-//! XP-era `IsoBuilderService` drove `oscdimg`: the whole `-bootdata:` expression
-//! is passed as **one** argument, inner quotes included, because `oscdimg`
-//! parses that expression itself.
+//! Two external programs are involved and both are driven the way the XP-era
+//! `IsoBuilderService` drove `oscdimg`, with one correction: the whole
+//! `-bootdata:` expression is passed as **one** argument with **no quotation
+//! marks in it**, because `oscdimg` parses that expression itself and the
+//! argument list reaches it through `CreateProcess` rather than a shell. See
+//! `boot_data_expression` for what carrying them cost.
 //!
 //! The EFI boot image is the only thing the certificate choice changes — the
 //! payload ships one file per signing chain (`efisys-2011.bin` /
@@ -166,13 +168,8 @@ pub fn build(request: &IsoRequest, oscdimg: &Path) -> Result<CommandSpec, IsoPro
         )));
     }
 
-    // One argument, inner quotes included: oscdimg parses this expression
-    // itself, and a path with a space must survive that parsing.
-    let boot_data = format!(
-        "-bootdata:2#p0,e,b\"{}\"#pEF,e,b\"{}\"",
-        bios.display(),
-        efi.display()
-    );
+    // One argument, inner quotes *not* included: see `boot_data_expression`.
+    let boot_data = boot_data_expression(request);
 
     Ok(CommandSpec::new(oscdimg)
         .args(["-m", "-n", "-o"])
@@ -180,6 +177,35 @@ pub fn build(request: &IsoRequest, oscdimg: &Path) -> Result<CommandSpec, IsoPro
         .arg(boot_data)
         .arg(&request.source_dir)
         .arg(&request.output_path))
+}
+
+/// The `-bootdata:` expression that makes the image bootable.
+///
+/// It goes over as **one** argument and it must not contain any quotation marks.
+///
+/// `oscdimg` parses the expression itself — `#` separates the two boot entries,
+/// `,` separates their fields — which is why the whole thing is a single
+/// argument. The quotes are the trap: this argument list reaches the tool
+/// through `CreateProcess`, with no shell in between, so a quote inside the
+/// value is not syntax, it is part of the file name. `oscdimg` then reports
+///
+/// ```text
+/// ERROR: Could not open boot sector file ""C:\...\etfsboot.com""
+/// Error 123: The filename, directory name, or volume label syntax is incorrect.
+/// ```
+///
+/// — note the doubled quotes — and every build fails.
+///
+/// The XP-era `IsoBuilderService` this follows did quote them, because it
+/// assembled a command line for `cmd.exe`, where the quotes are what keep a path
+/// with a space together. Nothing needs them now: a path with a space survives
+/// precisely *because* the argument is not a command line.
+fn boot_data_expression(request: &IsoRequest) -> String {
+    format!(
+        "-bootdata:2#p0,e,b{}#pEF,e,b{}",
+        request.bios_boot_image().display(),
+        request.efi_boot_image().display()
+    )
 }
 
 /// The `certutil` invocation that hashes the finished image.
@@ -256,23 +282,51 @@ mod tests {
     }
 
     #[test]
-    fn the_boot_data_expression_stays_one_argument() {
-        // A real payload file has to exist for `build` to accept the request, so
-        // this drives the argument list through the same helper the planner uses.
+    fn the_boot_data_expression_is_one_argument_and_carries_no_quotes() {
+        // Driven through the helper `build` itself calls, so this is a test of
+        // the expression that reaches `oscdimg` rather than of a copy of the
+        // format string kept beside it.
         let request = request();
-        let boot_data = format!(
-            "-bootdata:2#p0,e,b\"{}\"#pEF,e,b\"{}\"",
-            request.bios_boot_image().display(),
-            request.efi_boot_image().display()
-        );
+        let expression = boot_data_expression(&request);
 
-        assert!(boot_data.starts_with("-bootdata:2#p0,e,b\""));
-        assert!(boot_data.contains("#pEF,e,b\""));
-        assert!(boot_data.ends_with("\""));
-        // Exactly four quotes: two pairs around the two payload paths.
-        assert_eq!(boot_data.matches('"').count(), 4);
-        // No unquoted space can appear inside it, or it would split in two.
-        assert_eq!(boot_data.matches(' ').count(), 0);
+        assert!(expression.starts_with("-bootdata:2#p0,e,b"));
+        assert!(expression.contains("#pEF,e,b"));
+        // Exactly two separators: the two boot entries and nothing else.
+        assert_eq!(expression.matches('#').count(), 2);
+
+        // Not one quotation mark. The argument list reaches the tool through
+        // `CreateProcess`, so a quote in the value is part of the path, and
+        // `oscdimg` answers "Error 123: The filename, directory name, or volume
+        // label syntax is incorrect" about a name made of quotes — which is what
+        // the quotes used to cost on every build.
+        assert_eq!(expression.matches('"').count(), 0, "{expression}");
+
+        // Both boot images are named in full.
+        assert!(expression.contains("etfsboot.com"), "{expression}");
+        assert!(expression.contains("efisys-2011.bin"), "{expression}");
+        assert!(expression.contains(&request.bios_boot_image().display().to_string()));
+        assert!(expression.contains(&request.efi_boot_image().display().to_string()));
+    }
+
+    #[test]
+    fn a_boot_image_path_with_a_space_survives_without_quotes() {
+        // A path with a space is what the quotes were for. It is still safe,
+        // because the expression is one argument rather than a command line for
+        // a shell to split — so the protection is `CommandSpec`'s, not the
+        // text's, and adding quotes back would break every other path.
+        let spec = CommandSpec::new("oscdimg.exe")
+            .args(["-m", "-n", "-o"])
+            .arg("-lPanDaPE-ISO")
+            .arg("-bootdata:2#p0,e,bC:\\boot files\\etfsboot.com#pEF,e,bC:\\boot files\\efisys.bin")
+            .args([r"C:\stage", r"D:\out\x.iso"]);
+
+        // Three switches, the label, the expression, the source and the
+        // destination: the expression is a single element even though it is
+        // full of spaces.
+        assert_eq!(spec.arguments.len(), 7);
+        let expression = spec.arguments[4].to_string_lossy();
+        assert!(expression.starts_with("-bootdata:"), "{expression}");
+        assert!(expression.contains(r"C:\boot files\etfsboot.com"), "{expression}");
     }
 
     #[test]
