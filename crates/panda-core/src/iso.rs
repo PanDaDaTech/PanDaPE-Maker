@@ -11,6 +11,7 @@
 //! "both chains" is not an option an image can express.
 
 use crate::error::{self, Failure, Stage};
+use crate::icon::IconTint;
 use crate::model::ChecksumAlgorithm;
 use crate::paths;
 use crate::process::CommandSpec;
@@ -29,6 +30,12 @@ pub struct IsoRequest {
     /// Write a checksum next to the image when the build finishes.
     pub write_checksum: bool,
     pub checksum: ChecksumAlgorithm,
+    /// The colours the `Autorun.ico` at the image root is painted with.
+    ///
+    /// Carried in the request rather than looked up while the image is packed:
+    /// the engine has no opinion about themes, and a plan is supposed to be a
+    /// pure function of its request.
+    pub icon: IconTint,
 }
 
 impl IsoRequest {
@@ -44,7 +51,14 @@ impl IsoRequest {
             cert_2023: false,
             write_checksum: true,
             checksum: ChecksumAlgorithm::Sha256,
+            icon: IconTint::default(),
         }
+    }
+
+    /// The same request, painting its Autorun icon in `icon`.
+    pub fn with_icon(mut self, icon: IconTint) -> Self {
+        self.icon = icon;
+        self
     }
 
     /// `etfsboot.com` — the BIOS boot sector.

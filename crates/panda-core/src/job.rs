@@ -31,6 +31,7 @@
 
 use crate::device::{self, DriveInfo};
 use crate::error::{self, Failure, Stage};
+use crate::icon::{self, IconTint};
 use crate::iso::{self, IsoRequest};
 use crate::local::{self, BootIdentifiers, LocalModeRequest};
 use crate::model::{FsType, JobKind, PartitionMode};
@@ -120,6 +121,9 @@ pub struct Create {
     /// Whether the layout carries a second, `EFI_EX` volume.
     pub second_certificate: bool,
     pub tools: ToolPaths,
+    /// The colours the `Autorun.ico` at the root of the data volume is painted
+    /// with. See [`IsoRequest::icon`] for why this rides in the request.
+    pub icon: IconTint,
 }
 
 /// An in-place kernel refresh that keeps the data volume intact.
@@ -222,6 +226,16 @@ pub enum Action {
         caption: &'static str,
         files: Vec<PathBuf>,
     },
+    /// Paint the `Autorun.ico` at the root of a volume.
+    ///
+    /// It is written rather than copied because there is no source file to copy:
+    /// the icon is the brand mark in the accent the user picked, so it only
+    /// exists once the job knows which accent that is.
+    Autorun {
+        caption: &'static str,
+        volume: Volume,
+        tint: IconTint,
+    },
     /// Write a small text file, creating its directory.
     WriteFile {
         caption: &'static str,
@@ -239,6 +253,7 @@ impl Action {
             | Action::Replace { caption, .. }
             | Action::Image { caption, .. }
             | Action::Remove { caption, .. }
+            | Action::Autorun { caption, .. }
             | Action::WriteFile { caption, .. } => caption.to_string(),
             Action::Ventoy(_) => "正在更新 Ventoy 组件".to_string(),
             Action::LocalInstall(_) => "正在写入启动项".to_string(),
@@ -253,6 +268,9 @@ impl Action {
         match self {
             Action::Run(step) => step.stage,
             Action::Copy { .. } => Stage::CopyFiles,
+            // A failure here is a failure to put a file on the volume, which is
+            // the same thing a copy failure is and reports the same code.
+            Action::Autorun { .. } => Stage::CopyFiles,
             Action::Replace { .. } => Stage::WriteBoot,
             Action::Image { .. } => Stage::BuildImage,
             Action::Ventoy(_) => Stage::WriteBoot,
@@ -356,6 +374,14 @@ fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
         volume: Volume::Root(create.data_root.clone()),
     });
 
+    // The drive's own picture, in the accent the interface is wearing. It goes
+    // on after the payload so it also replaces one left by an earlier run.
+    actions.push(Action::Autorun {
+        caption: "绘制启动图标",
+        volume: Volume::Root(create.data_root.clone()),
+        tint: create.icon,
+    });
+
     // The single-partition layout boots straight from the data volume and has
     // no EFI volume at all.
     if !matches!(create.layout.mode, PartitionMode::Single) {
@@ -418,13 +444,7 @@ fn plan_upgrade(upgrade: &Upgrade) -> Result<Vec<Action>, Failure> {
 }
 
 fn plan_iso(request: &IsoRequest) -> Result<Vec<Action>, Failure> {
-    // The image root is the same tree a prepared volume gets, so it is staged
-    // through the same entry list rather than a second description of it.
-    let mut actions = vec![Action::Copy {
-        caption: "准备镜像文件",
-        entries: payload::data_entries(),
-        volume: Volume::Root(request.source_dir.clone()),
-    }];
+    let mut actions = plan_staging(request);
 
     let command = iso::build(request, &paths::oscdimg_executable())?;
     actions.push(Action::Image {
@@ -434,6 +454,32 @@ fn plan_iso(request: &IsoRequest) -> Result<Vec<Action>, Failure> {
     });
 
     Ok(actions)
+}
+
+/// The steps that fill the staging directory, which is where a mounted image
+/// stops being different from a prepared volume.
+///
+/// Split out from [`plan_iso`] because packing needs `oscdimg` and the payload
+/// to be present, and what the staging steps *are* is worth being able to
+/// assert on any machine.
+fn plan_staging(request: &IsoRequest) -> Vec<Action> {
+    // The image root is the same tree a prepared volume gets, so it is staged
+    // through the same entry list rather than a second description of it.
+    vec![
+        Action::Copy {
+            caption: "准备镜像文件",
+            entries: payload::data_entries(),
+            volume: Volume::Root(request.source_dir.clone()),
+        },
+        // A mounted image gets the same picture a prepared drive does, and it
+        // is drawn after the staging copy so the image carries this run's
+        // accent rather than whatever a previous run left in the staging tree.
+        Action::Autorun {
+            caption: "绘制启动图标",
+            volume: Volume::Root(request.source_dir.clone()),
+            tint: request.icon,
+        },
+    ]
 }
 
 /// The checksum side-car, when one was asked for.
@@ -501,6 +547,23 @@ fn run_action(
                 Ok(_) => Ok(()),
                 Err(problem) => Err(problem.into()),
             }
+        }
+        Action::Autorun {
+            volume,
+            tint,
+            caption,
+        } => {
+            let root = volume.resolve()?;
+            let path = root.join(icon::AUTORUN);
+            // No interim progress: painting the seven sizes takes about as long
+            // as writing them, and both are over before the caption could be
+            // read. The action's own line is already on screen.
+            fs::write(&path, icon::ico(*tint)).map_err(|error| {
+                failure(
+                    code_for(job, Stage::CopyFiles),
+                    format!("{caption}失败: 无法写入 {} ({error})", path.display()),
+                )
+            })
         }
         Action::Replace {
             source,
@@ -883,6 +946,9 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
                 layout,
                 data_root: volume_root(device),
                 tools: ToolPaths::bundled(),
+                // The stick wears the same accent the window does, in the light
+                // appearance — see `icon::IconTint`.
+                icon: IconTint::for_hue(preferences.hue),
             })))
         }
 
@@ -951,7 +1017,8 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
                 staging_directory(),
                 PathBuf::from(output),
                 preferences.iso_label.clone(),
-            );
+            )
+            .with_icon(IconTint::for_hue(preferences.hue));
             request.cert_2023 = preferences.iso_cert_2023;
             request.write_checksum = preferences.iso_write_checksum;
             request.checksum = preferences.iso_checksum;
@@ -1109,6 +1176,7 @@ mod tests {
             ca_2023: false,
             second_certificate: false,
             tools: ToolPaths::bundled(),
+            icon: IconTint::default(),
         }))
     }
 
@@ -1136,9 +1204,17 @@ mod tests {
         for action in &actions[..=last_run] {
             assert!(matches!(action, Action::Run(_)), "commands come first");
         }
-        assert!(actions[last_run + 1..]
-            .iter()
-            .all(|action| matches!(action, Action::Copy { .. })));
+        // Everything that puts a file on a volume comes after the commands, and
+        // the icon is written once the payload is in place so it replaces
+        // whatever an earlier run left behind.
+        assert!(
+            actions[last_run + 1..].iter().all(|action| matches!(
+                action,
+                Action::Copy { .. } | Action::Autorun { .. }
+            )),
+            "got {:?}",
+            captions(&actions[last_run + 1..])
+        );
 
         let volumes: Vec<&Volume> = actions
             .iter()
@@ -1151,6 +1227,17 @@ mod tests {
             volumes,
             vec![&Volume::Root(PathBuf::from(r"E:\")), &Volume::Label("EFI")]
         );
+
+        // The data volume gets the drive's picture, and only the data volume:
+        // an EFI partition is not something Explorer draws.
+        let icons: Vec<&Volume> = actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Autorun { volume, .. } => Some(volume),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icons, vec![&Volume::Root(PathBuf::from(r"E:\"))]);
     }
 
     #[test]
@@ -1179,6 +1266,7 @@ mod tests {
             ca_2023: true,
             second_certificate: true,
             tools: ToolPaths::bundled(),
+            icon: IconTint::default(),
         }));
 
         let actions = plan(&request).unwrap();
@@ -1380,6 +1468,48 @@ mod tests {
             !request.output_path.exists(),
             "planning must never produce an image"
         );
+        let _ = std_fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn the_image_root_carries_the_icon_the_request_asked_for() {
+        let stage = sandbox("iso-icon");
+        let accent = IconTint::for_hue(180.0);
+        let request =
+            IsoRequest::new(&stage, stage.join("out.iso"), "PanDaPE-ISO").with_icon(accent);
+
+        // The staging steps are what a test can hold still: packing an image
+        // needs `oscdimg` and the boot files, and neither is here.
+        let actions = plan_staging(&request);
+        let tint = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::Autorun { tint, .. } => Some(*tint),
+                _ => None,
+            })
+            .expect("an image gets a drive picture");
+        assert_eq!(tint, accent);
+        assert_ne!(tint, IconTint::default(), "the hue has to survive the plan");
+
+        // The staging directory *is* the image root, and it is the only place
+        // `oscdimg` looks.
+        let roots = actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Autorun { volume, .. } => Some(volume.clone()),
+                _ => None,
+            })
+            .collect::<Vec<Volume>>();
+        assert_eq!(roots, vec![Volume::Root(stage.clone())]);
+
+        // The icon is drawn after the payload, so a re-run cannot pack whatever
+        // the previous accent left in the staging directory.
+        let order = captions(&actions);
+        assert_eq!(
+            order,
+            vec!["准备镜像文件".to_string(), "绘制启动图标".to_string()]
+        );
+
         let _ = std_fs::remove_dir_all(&stage);
     }
 

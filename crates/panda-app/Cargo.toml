@@ -15,6 +15,12 @@ path = "src/main.rs"
 [dependencies]
 panda-core = { path = "../panda-core" }
 
+# The build script paints the executable's icon with the same code the engine
+# uses for the `Autorun.ico` it puts on a prepared drive, which is why it needs
+# the engine rather than a copy of the geometry. See `build.rs`.
+[build-dependencies]
+panda-core = { path = "../panda-core" }
+
 # `default-features = false` is essential, not a size optimisation.
 #
 # iced's default feature set includes `wgpu`, and `wgpu-hal` statically imports

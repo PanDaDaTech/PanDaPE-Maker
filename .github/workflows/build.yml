@@ -79,6 +79,31 @@ jobs:
       - name: Build
         run: cargo build --release -p panda-app
 
+      # The icon is painted by `crates/panda-app/build.rs` and compiled in with
+      # `rc.exe`, which comes from the Windows SDK rather than from Rust. A
+      # missing `rc.exe` is only a warning there — the program still builds — so
+      # this reads the accent colour back out of the finished executable instead
+      # of trusting the log. A build without the icon has no purple in it at all.
+      - name: Check the icon
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = Resolve-Path "target/release/PanDaPE-Maker.exe"
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+          $bitmap = $icon.ToBitmap()
+          $accent = 0
+          for ($y = 0; $y -lt $bitmap.Height; $y++) {
+            for ($x = 0; $x -lt $bitmap.Width; $x++) {
+              $pixel = $bitmap.GetPixel($x, $y)
+              # #AC89E8 — the light appearance of the shipped purple.
+              if ($pixel.R -eq 172 -and $pixel.G -eq 137 -and $pixel.B -eq 232) { $accent++ }
+            }
+          }
+          Write-Host ("icon: {0}×{1}, {2} accent pixels" -f $bitmap.Width, $bitmap.Height, $accent)
+          if ($accent -lt 50) {
+            throw "the executable carries the default icon: $accent accent pixels in $($bitmap.Width)×$($bitmap.Height)"
+          }
+
       # A bare .exe is not runnable: the program is a portable layout and
       # resolves Bin\boot, Bin\tools, Bin\local and Bin\pack next to itself at
       # run time. The archive therefore ships both.
