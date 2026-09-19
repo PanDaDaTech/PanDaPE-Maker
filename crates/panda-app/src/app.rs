@@ -1071,6 +1071,18 @@ impl Boot {
                     }));
                 }
 
+                Effect::Taskbar(state) => {
+                    // Both of these are direct calls rather than tasks: they go
+                    // to the shell's own in-process object, take no time worth
+                    // reporting, and the session has already decided what they
+                    // should say. See `crate::notice`.
+                    crate::notice::set_progress(state);
+                }
+
+                Effect::Notify(notice) => {
+                    crate::notice::notify(&notice);
+                }
+
                 Effect::Minimize => {
                     if let Some(id) = self.id {
                         let task: Task<App> = window::minimize(id, true);

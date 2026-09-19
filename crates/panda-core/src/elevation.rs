@@ -1,10 +1,16 @@
 //! Administrator rights.
 //!
-//! Partitioning, formatting and writing boot code all need an elevated token, so
-//! the application checks for one before it starts a job and offers to relaunch
-//! itself when the answer is no. Unlike a `requireAdministrator` manifest this
-//! keeps the tool usable without elevation for the read-only paths (browsing
-//! devices, generating an ISO to a user-writable folder).
+//! Partitioning, formatting and writing boot code all need an elevated token,
+//! and so does the bundled QEMU, whose own manifest refuses to start without
+//! one. The executable therefore carries a `requireAdministrator` manifest and
+//! spends its whole life elevated. That manifest lives in
+//! `crates/panda-app/build.rs` rather than here, because this crate is
+//! platform-neutral and compiles for hosts that have never heard of one.
+//!
+//! What remains here is the fallback for the case where the resource compiler
+//! was missing at build time and the manifest never made it into the image: the
+//! program then starts unelevated, notices before doing something that needs
+//! rights, and offers to relaunch itself.
 
 use crate::error::{self, Failure};
 use crate::process::CommandSpec;

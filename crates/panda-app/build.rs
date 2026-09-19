@@ -1,4 +1,4 @@
-//! The picture Windows shows for the executable.
+//! The picture Windows shows for the executable, and the rights it asks for.
 //!
 //! Explorer reads the icon that is *inside* the file, so it has to be compiled
 //! into the executable as a resource — a window can paint its own picture, a
@@ -12,13 +12,26 @@
 //! stick cannot drift apart. The icon is always the light appearance of the
 //! purple; see [`panda_core::icon::IconTint`] for why a file gets to choose.
 //!
+//! ## Elevation rides in the same resource file
+//!
+//! Every job this program exists to run — partitioning a disk, formatting a
+//! volume, writing boot code — needs an administrator token, and so does the
+//! bundled QEMU, whose own manifest refuses to start without one. Since the
+//! `.res` is already being compiled and handed to the linker, the application
+//! manifest rides along in it as resource type 24 rather than arriving by some
+//! second mechanism: Windows reads it before the first instruction executes and
+//! raises the consent prompt itself, so the process either starts elevated or
+//! does not start. `panda_core::elevation` keeps its runtime checks as the
+//! fallback for the one case below where the manifest does not make it in.
+//!
 //! ## It is allowed to fail
 //!
 //! A resource compiler is an extra tool — `rc.exe` ships with the Windows SDK,
 //! not with Rust — and a machine that has a linker but no `rc.exe` can still
-//! build a working program, just one wearing the default icon. So a missing
-//! `rc.exe` is a warning rather than an error, and the `app` job in CI checks
-//! the finished executable for the accent colour so a silent loss is noticed.
+//! build a working program, just one wearing the default icon and, without the
+//! manifest, asking for no rights at all. So a missing `rc.exe` is a warning
+//! rather than an error, and the `app` job in CI checks the finished executable
+//! for the accent colour so a silent loss is noticed.
 
 use std::env;
 use std::fs;
@@ -35,6 +48,35 @@ const ICON_ID: u32 = 1;
 /// The name the icon is written under. ASCII, so the `.rc` below stays ASCII
 /// whatever directory the build happens in.
 const ICON_NAME: &str = "PanDaPE-Maker.ico";
+
+/// `RT_MANIFEST`. Windows reads the manifest under id 1 and ignores any other,
+/// so this is no freer a choice than the icon's id.
+const MANIFEST_ID: u32 = 1;
+/// Resource type of an application manifest.
+const RT_MANIFEST: u32 = 24;
+/// The name the manifest is written under, ASCII like the icon's.
+const MANIFEST_NAME: &str = "app.manifest";
+
+/// The application manifest, asking for administrator rights.
+///
+/// ASCII throughout, description included: `rc.exe` reads the `.rc` as ANSI and
+/// a build directory is not guaranteed to be anything friendlier. The
+/// `assemblyIdentity` is what the resource compiler needs in order to accept the
+/// file at all — its name is read by nothing at run time, unlike the
+/// `requestedExecutionLevel` below it.
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="PanDaDaTech.PanDaPE-Maker" version="1.0.0.0" processorArchitecture="*" />
+  <description>PanDa PE Maker</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+"#;
 
 fn main() {
     // The icon is a function of these files, so a change to either has to
@@ -54,10 +96,19 @@ fn main() {
     fs::write(&icon, panda_core::icon::ico(Default::default()))
         .expect("the icon could not be written into OUT_DIR");
 
+    fs::write(out.join(MANIFEST_NAME), MANIFEST)
+        .expect("the manifest could not be written into OUT_DIR");
+
+    // One script, two resources: the picture Explorer shows and the rights
+    // Windows grants. `rc.exe` resolves both file names against its working
+    // directory, which is why they are bare here.
     let script = out.join("icon.rc");
     fs::write(
         &script,
-        format!("{ICON_ID} ICON \"{ICON_NAME}\"\n"),
+        format!(
+            "{ICON_ID} ICON \"{ICON_NAME}\"\n\
+             {MANIFEST_ID} {RT_MANIFEST} \"{MANIFEST_NAME}\"\n"
+        ),
     )
     .expect("the resource script could not be written into OUT_DIR");
 
@@ -90,6 +141,11 @@ fn main() {
                 return;
             }
             println!("cargo:rustc-link-arg={}", resource.display());
+            // The manifest arrived inside that `.res`, so the linker must not
+            // generate one of its own to sit beside it — an embedded manifest
+            // and a generated one are not merged, and the generated one asks
+            // for nothing.
+            println!("cargo:rustc-link-arg=/MANIFEST:NO");
         }
         Ok(output) => println!(
             "cargo:warning={} failed on icon.rc: {}{}",

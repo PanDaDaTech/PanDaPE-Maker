@@ -28,6 +28,7 @@ pub mod color;
 pub mod error;
 pub mod icon;
 pub mod model;
+pub mod notice;
 pub mod settings;
 pub mod tokens;
 pub mod wide;

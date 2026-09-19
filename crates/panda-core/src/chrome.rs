@@ -64,7 +64,11 @@ pub fn is_maximize_command(message: u32, wparam: usize) -> bool {
 
 // --- Win32 ------------------------------------------------------------------
 
-type Hwnd = *mut c_void;
+/// A Win32 window handle.
+///
+/// Spelled out rather than imported so this module keeps its zero-dependency
+/// rule; public because [`main_window`] hands one to the front end.
+pub type Hwnd = *mut c_void;
 type WindowProc = extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 #[repr(C)]
@@ -192,7 +196,11 @@ const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
 /// whatever the product happens to be called. There is only ever one
 /// candidate: the application window dwarfs the helper windows that winit and
 /// the input stack create.
-fn find_main_window() -> Hwnd {
+///
+/// Public because it is also how the front end finds the button to draw a
+/// progress bar on: `ITaskbarList3` takes a window handle, and iced does not
+/// hand one out. See [`adopt`] for the other caller.
+pub fn main_window() -> Hwnd {
     /// Smallest width that can plausibly be the application window.
     const MIN_WIDTH: i32 = 400;
 
@@ -268,7 +276,7 @@ extern "system" fn guarded_proc(
 /// Called once the window exists. Safe to call again: both halves are
 /// idempotent, and a second call reports what the first one already arranged.
 pub fn adopt() -> Applied {
-    let window = find_main_window();
+    let window = main_window();
     if window.is_null() {
         return Applied::default();
     }

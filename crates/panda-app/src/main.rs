@@ -11,6 +11,7 @@
 mod app;
 mod dialog;
 mod icons;
+mod notice;
 mod pages;
 mod runner;
 mod style;

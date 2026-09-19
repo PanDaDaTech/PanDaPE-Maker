@@ -71,8 +71,13 @@ jobs:
 
       # The interface is checked before it is built so a lint error surfaces
       # with a file/line instead of only failing the linker step.
+      #
+      # `--all-targets` because `src/notice.rs` holds the only test module in
+      # this crate, and without it that code is not even type checked: the
+      # tests never run on CI, so a compile error there would sit unnoticed
+      # until somebody tried to run them by hand.
       - name: Lint
-        run: cargo clippy -p panda-app
+        run: cargo clippy -p panda-app --all-targets
 
       # Release profile comes from the workspace manifest: thin LTO, one codegen
       # unit, symbols stripped, panic = abort. That is what ships.

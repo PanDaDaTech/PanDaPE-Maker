@@ -20,6 +20,7 @@
 use crate::device::{self, DriveInfo};
 use crate::error::{self, Failure};
 use crate::model::*;
+use crate::notice::{NativeNotice, TaskbarState};
 use crate::os;
 use crate::qemu::BootMode;
 use crate::settings::{AppState, Preferences, Store};
@@ -390,6 +391,14 @@ pub enum Effect {
     /// process, and core does not run processes. The tool needs administrator
     /// rights; see [`crate::signature`] for what it does when it has none.
     QuerySignature,
+    /// Move the taskbar button's progress bar. See [`crate::notice`].
+    ///
+    /// The job runs on a worker thread and the window may well be behind
+    /// something else, so the button is the only place the state shows without
+    /// the user going looking for it.
+    Taskbar(TaskbarState),
+    /// Raise a notification outside the window, reporting how a job ended.
+    Notify(NativeNotice),
     Minimize,
     Close,
 }
@@ -1110,21 +1119,35 @@ impl Session {
 
             // --- progress -------------------------------------------------
             Message::Progress { percent, remaining } => {
+                let percent = percent.clamp(0.0, 1.0);
                 if let Screen::Running(running) = &mut self.screen {
-                    running.percent = percent.clamp(0.0, 1.0);
+                    running.percent = percent;
                     running.remaining = remaining;
                 }
-                Vec::new()
+                // Reported on every step, because core does not know how often
+                // the front end wants to repaint a taskbar button; deciding
+                // that is the front end's business.
+                vec![Effect::Taskbar(TaskbarState::Running { percent })]
             }
             Message::Succeeded => {
                 let job = self.screen.job().unwrap_or(JobKind::Create);
                 self.record_success(job);
-                vec![Effect::SaveState]
+                let mut effects = vec![Effect::Taskbar(TaskbarState::Done)];
+                if let Some(notice) = self.outcome_notice() {
+                    effects.push(Effect::Notify(notice));
+                }
+                effects.push(Effect::SaveState);
+                effects
             }
             Message::Failed { code, win32 } => {
                 let job = self.screen.job().unwrap_or(JobKind::Create);
                 self.record_failure(job, code, win32);
-                vec![Effect::SaveState]
+                let mut effects = vec![Effect::Taskbar(TaskbarState::Error)];
+                if let Some(notice) = self.outcome_notice() {
+                    effects.push(Effect::Notify(notice));
+                }
+                effects.push(Effect::SaveState);
+                effects
             }
 
             // --- result screen --------------------------------------------
@@ -1137,7 +1160,10 @@ impl Session {
             },
             Message::BackToPage => {
                 self.screen = Screen::Idle;
-                Vec::new()
+                // The outcome has left the screen, so the bar that reported it
+                // goes too — otherwise a failure would sit red on the taskbar
+                // for the rest of the session, long after the user has moved on.
+                vec![Effect::Taskbar(TaskbarState::Clear)]
             }
             Message::CopyErrorCode => match &self.screen {
                 Screen::Failed(broken) => {
@@ -1389,6 +1415,36 @@ impl Session {
         }
 
         self.screen = Screen::Failed(Broken { job, failure });
+    }
+
+    /// What the shell should say about the screen that is showing now.
+    ///
+    /// Read *after* the outcome has been recorded, so it repeats what the
+    /// window says rather than second-guessing it: a notification and the
+    /// window it belongs to must never disagree about whether a job worked.
+    /// Returns `None` for the screens that report nothing, which is everything
+    /// that is not an outcome.
+    fn outcome_notice(&self) -> Option<NativeNotice> {
+        match &self.screen {
+            Screen::Done(finished) => Some(NativeNotice {
+                title: finished.title.clone(),
+                body: finished.description.clone(),
+                is_error: false,
+            }),
+            Screen::Failed(broken) => Some(NativeNotice {
+                // The error code rides along because the notification is
+                // transient: once it is gone, the code is what lets the user
+                // find the entry in the log.
+                title: broken.job.failure_title().to_string(),
+                body: format!(
+                    "{}（{}）",
+                    broken.failure.def.title,
+                    broken.failure.code()
+                ),
+                is_error: true,
+            }),
+            Screen::Idle | Screen::Running(_) => None,
+        }
     }
 }
 
@@ -1836,7 +1892,20 @@ mod tests {
             remaining: "剩余约 1 分钟".to_string(),
         });
         let effects = session.update(Message::Succeeded);
-        assert_eq!(effects, vec![Effect::SaveState]);
+        // Three things leave the session, in order: the taskbar button fills,
+        // the shell is told how it went, and the state is written down. The
+        // window may well be behind something else by now, which is the whole
+        // reason the first two exist.
+        assert_eq!(effects.len(), 3, "got {effects:?}");
+        assert_eq!(effects[0], Effect::Taskbar(TaskbarState::Done));
+        match &effects[1] {
+            Effect::Notify(notice) => {
+                assert_eq!(notice.title, "制作完成");
+                assert!(!notice.is_error, "a finished job must not look failed");
+            }
+            other => panic!("expected a notification, got {other:?}"),
+        }
+        assert_eq!(effects[2], Effect::SaveState);
 
         match &session.screen {
             Screen::Done(finished) => {
@@ -1868,6 +1937,70 @@ mod tests {
     }
 
     #[test]
+    fn every_job_that_takes_time_can_announce_its_outcome() {
+        // The outcomes the interface promises a notification for: making a
+        // stick, upgrading one in place, the Ventoy component upgrade, building
+        // an image, restoring a drive, and the three local-mode jobs. Each has
+        // to produce a message with something in it, in both directions — a
+        // notification that says nothing is worse than none at all.
+        for job in [
+            JobKind::Create,
+            JobKind::Upgrade,
+            JobKind::VentoyUpdate,
+            JobKind::BuildIso,
+            JobKind::Restore,
+            JobKind::LocalInstall,
+            JobKind::LocalUpgrade,
+            JobKind::LocalUninstall,
+        ] {
+            // Two separate sessions, so the second outcome is not read off a
+            // machine that already carries the first.
+            let mut finished_well = session("notice-ok");
+            running(&mut finished_well, job);
+            let done = finished_well.update(Message::Succeeded);
+            let Effect::Notify(notice) = &done[1] else {
+                panic!("{job:?} announced nothing when it finished: {done:?}");
+            };
+            assert!(!notice.title.is_empty(), "{job:?} finished with no headline");
+            assert!(!notice.body.is_empty(), "{job:?} finished with no body");
+            assert!(!notice.is_error, "{job:?} finished but was announced as a failure");
+
+            let mut finished_badly = session("notice-err");
+            running(&mut finished_badly, job);
+            let failed = finished_badly.update(Message::Failed {
+                code: "PD-1006",
+                win32: None,
+            });
+            let Effect::Notify(notice) = &failed[1] else {
+                panic!("{job:?} announced nothing when it failed: {failed:?}");
+            };
+            assert!(notice.is_error, "{job:?} failed but was announced as a success");
+            assert!(!notice.body.is_empty(), "{job:?} failed with no body");
+        }
+    }
+
+    #[test]
+    fn progress_reaches_the_taskbar_as_well_as_the_window() {
+        let mut session = session("progress-bar");
+        running(&mut session, JobKind::Create);
+
+        let effects = session.update(Message::Progress {
+            percent: 0.42,
+            remaining: "剩余约 2 分钟".to_string(),
+        });
+        assert_eq!(
+            effects,
+            vec![Effect::Taskbar(TaskbarState::Running { percent: 0.42 })]
+        );
+
+        // Both the window and the button are told, and they agree.
+        match &session.screen {
+            Screen::Running(running) => assert_eq!(running.percent, 0.42),
+            other => panic!("expected a running job, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_failure_names_a_catalogue_code_and_keeps_the_state() {
         let mut session = session("failure");
         running(&mut session, JobKind::Create);
@@ -1875,7 +2008,19 @@ mod tests {
             code: "PD-1005",
             win32: Some(0x19),
         });
-        assert_eq!(effects, vec![Effect::SaveState]);
+        // A failed job leaves the bar red rather than clearing it, and says so
+        // outside the window. The code travels with the message because the
+        // notification is transient and the window is not.
+        assert_eq!(effects.len(), 3, "got {effects:?}");
+        assert_eq!(effects[0], Effect::Taskbar(TaskbarState::Error));
+        match &effects[1] {
+            Effect::Notify(notice) => {
+                assert!(notice.is_error, "a failed job must look failed");
+                assert!(notice.body.contains("PD-1005"), "got {}", notice.body);
+            }
+            other => panic!("expected a notification, got {other:?}"),
+        }
+        assert_eq!(effects[2], Effect::SaveState);
 
         match &session.screen {
             Screen::Failed(broken) => {
