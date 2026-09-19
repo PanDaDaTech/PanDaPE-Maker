@@ -121,12 +121,23 @@ fn write_string(out: &mut String, text: &str) {
 /// Reads the top-level object. Returns an empty object when the text is not a
 /// valid flat object, so a corrupt file degrades to defaults.
 pub fn read_object(text: &str) -> Object {
+    // A byte-order mark is not JSON whitespace, and it is the one byte that
+    // silently costs every setting in the file: Notepad, PowerShell's
+    // `Set-Content -Encoding UTF8` and most editors on Windows all write one,
+    // and without this the object fails to parse, `unwrap_or_default` returns
+    // an empty map, and every preference reverts to its default with nothing
+    // anywhere saying so.
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     let mut parser = Parser {
         bytes: text.chars().collect(),
         position: 0,
     };
     parser.parse_object().unwrap_or_default()
 }
+
+/// `U+FEFF` — what a byte-order mark decodes to, and the only non-JSON
+/// character this reader tolerates ahead of the opening brace.
+const BYTE_ORDER_MARK: char = '\u{feff}';
 
 struct Parser {
     bytes: Vec<char>,
@@ -389,6 +400,18 @@ mod tests {
     fn handles_unicode_escapes() {
         let parsed = read_object(r#"{"s":"\u4e2d\u6587"}"#);
         assert_eq!(parsed.get("s").and_then(Value::as_str), Some("中文"));
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_ignored() {
+        // Both files this reader is pointed at are on disk, where an editor can
+        // have added a mark. A marked file has to read exactly like an unmarked
+        // one, or every setting in it is lost without a word.
+        let text = format!("\u{feff}{}", write_object(&sample()));
+        assert_eq!(read_object(&text), sample());
+
+        // And a mark on its own is still nothing at all, not a panic.
+        assert!(read_object("\u{feff}").is_empty());
     }
 
     #[test]
