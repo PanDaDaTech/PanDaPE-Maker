@@ -64,9 +64,19 @@ pub fn local_payload_dir() -> PathBuf {
     bin_dir().join("local")
 }
 
-/// `Bin\pack` — the certificate variants that get packed into the boot files.
+/// `Bin\pack` — the EFI system partition's contents, `EFI\BOOT` and all.
+///
+/// The directory mirrors the volume it lands on, so `Bin\pack\EFI\BOOT\x`
+/// becomes `\EFI\BOOT\x`. It ships ready to copy whole for the same reason
+/// `Bin\boot` does: the template's own `grub.cfg` and `bcd` name their
+/// neighbours, and renaming or re-homing any of them would break the chain.
 pub fn pack_dir() -> PathBuf {
     bin_dir().join("pack")
+}
+
+/// `Bin\pack\EFI\BOOT` — the one directory UEFI firmware looks in.
+pub fn efi_boot_dir() -> PathBuf {
+    pack_dir().join("EFI").join("BOOT")
 }
 
 /// `Bin\ventoy` — the Ventoy package the user drops in to enable Ventoy mode.
@@ -146,23 +156,14 @@ pub fn efisys_image(cert_2023: bool) -> PathBuf {
     })
 }
 
-/// `Bin\pack\bootmgfw.efi` (`_EX` for the CA 2023 chain) — the signed boot
-/// manager copied into the EFI partition.
+/// `Bin\pack\EFI\BOOT\2011.efi` or `2023.efi` — the signed boot manager for
+/// one signing chain.
+///
+/// Both chains live in the same EFI volume now, and the names are the ones
+/// the template's `grub.cfg` already refers to, so they are not free to
+/// change. See [`crate::payload::efi_entries`].
 pub fn uefi_boot_manager(ca_2023: bool) -> PathBuf {
-    pack_dir().join(if ca_2023 {
-        "bootmgfw_EX.efi"
-    } else {
-        "bootmgfw.efi"
-    })
-}
-
-/// The `.mui` language resource that travels with the boot manager.
-pub fn uefi_boot_manager_mui(ca_2023: bool) -> PathBuf {
-    pack_dir().join(if ca_2023 {
-        "bootmgfw_EX.efi.mui"
-    } else {
-        "bootmgfw.efi.mui"
-    })
+    efi_boot_dir().join(if ca_2023 { "2023.efi" } else { "2011.efi" })
 }
 
 /// `Bin\加载外置设置.wcs` — dropped on the data partition so a prepared drive
@@ -309,9 +310,11 @@ mod tests {
         // choice must map onto a concrete file name.
         assert!(efisys_image(false).ends_with("efisys-2011.bin"));
         assert!(efisys_image(true).ends_with("efisys-2023.bin"));
-        assert!(uefi_boot_manager(false).ends_with(r"Bin\pack\bootmgfw.efi"));
-        assert!(uefi_boot_manager(true).ends_with(r"Bin\pack\bootmgfw_EX.efi"));
-        assert!(uefi_boot_manager_mui(true).ends_with(r"Bin\pack\bootmgfw_EX.efi.mui"));
+        // Both chains sit in the one EFI boot directory the template defines,
+        // under the names its own `grub.cfg` looks them up by.
+        assert!(efi_boot_dir().ends_with(r"Bin\pack\EFI\BOOT"));
+        assert!(uefi_boot_manager(false).ends_with(r"Bin\pack\EFI\BOOT\2011.efi"));
+        assert!(uefi_boot_manager(true).ends_with(r"Bin\pack\EFI\BOOT\2023.efi"));
         assert!(ud_image().ends_with(r"Bin\tools\ud.fba"));
         assert!(fbinst_executable().ends_with(r"Bin\tools\fbinst.exe"));
         assert!(fatio_executable().ends_with(r"Bin\tools\fatio.exe"));

@@ -35,7 +35,7 @@ use crate::icon::{self, IconTint};
 use crate::iso::{self, IsoRequest};
 use crate::local::{self, BootIdentifiers, LocalModeRequest};
 use crate::model::{FsType, JobKind, PartitionMode};
-use crate::partition::{self, LayoutRequest, ToolPaths, EFI_EX_LABEL, EFI_LABEL};
+use crate::partition::{self, LayoutRequest, ToolPaths, EFI_LABEL};
 use crate::paths;
 use crate::payload::{self, Entry};
 use crate::process::{self, CommandSpec, Step};
@@ -116,9 +116,13 @@ pub struct Create {
     pub layout: LayoutRequest,
     /// Mount point of the data volume, e.g. `E:\`.
     pub data_root: PathBuf,
-    /// Whether the CA 2023 chain is written alongside PCA 2011.
+    /// Which signing chain the EFI volume leads with, and the one used when
+    /// [`Create::second_certificate`] is off.
     pub ca_2023: bool,
-    /// Whether the layout carries a second, `EFI_EX` volume.
+    /// Whether both chains are written into the EFI volume.
+    ///
+    /// The two sit side by side in the one boot directory and GRUB offers them
+    /// as a menu, so this costs no partition — see [`payload::efi_entries`].
     pub second_certificate: bool,
     pub tools: ToolPaths,
     /// The colours the `Autorun.ico` at the root of the data volume is painted
@@ -385,18 +389,15 @@ fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
     // The single-partition layout boots straight from the data volume and has
     // no EFI volume at all.
     if !matches!(create.layout.mode, PartitionMode::Single) {
+        // One volume and one copy, whichever certificates were asked for: both
+        // chains live in the same boot directory and GRUB picks between them
+        // at boot. Writing the second chain no longer means writing to a
+        // second partition.
         actions.push(Action::Copy {
-            caption: "写入 EFI 引导管理器",
-            entries: payload::efi_entries(create.ca_2023),
+            caption: "写入 EFI 引导文件",
+            entries: payload::efi_entries(create.ca_2023, create.second_certificate),
             volume: Volume::Label(EFI_LABEL),
         });
-        if create.second_certificate {
-            actions.push(Action::Copy {
-                caption: "写入第二个 EFI 引导管理器",
-                entries: payload::efi_entries(true),
-                volume: Volume::Label(EFI_EX_LABEL),
-            });
-        }
     }
 
     Ok(actions)
@@ -922,10 +923,6 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
                 preferences.effective_fs(),
                 preferences.usb_label.clone(),
             )
-            .with_dual_cert(matches!(
-                preferences.cert_plan,
-                crate::model::CertPlan::MultiCert
-            ))
             .with_boot_type(preferences.boot_type);
 
             Ok(Request::Create(Box::new(Create {
@@ -1277,9 +1274,10 @@ mod tests {
     }
 
     #[test]
-    fn the_multi_certificate_layout_writes_both_efi_volumes() {
-        let layout = LayoutRequest::new(3, PartitionMode::Triple, FsType::Fat32, "PanDaPE-USB")
-            .with_dual_cert(true);
+    fn the_multi_certificate_layout_writes_both_chains_to_one_efi_volume() {
+        // Both chains land in the one EFI volume, so the plan copies to a
+        // single label instead of growing a partition for the second chain.
+        let layout = LayoutRequest::new(3, PartitionMode::Triple, FsType::Fat32, "PanDaPE-USB");
         let request = Request::Create(Box::new(Create {
             layout,
             data_root: PathBuf::from(r"E:\"),
@@ -1300,26 +1298,62 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels, vec![EFI_LABEL, EFI_EX_LABEL]);
+        assert_eq!(labels, vec![EFI_LABEL]);
 
-        // The second volume is written by the CA 2023 boot manager.
-        let second = actions
+        let efi = actions
             .iter()
-            .find(|action| {
-                matches!(
-                    action,
-                    Action::Copy {
-                        volume: Volume::Label(EFI_EX_LABEL),
-                        ..
-                    }
-                )
+            .find_map(|action| match action {
+                Action::Copy {
+                    volume: Volume::Label(EFI_LABEL),
+                    entries,
+                    ..
+                } => Some(entries),
+                _ => None,
             })
-            .unwrap();
-        match second {
-            Action::Copy { entries, .. } => {
-                assert!(entries[0].source.ends_with("bootmgfw_EX.efi"));
-            }
-            _ => unreachable!(),
+            .expect("the EFI volume is written");
+
+        for chain in ["2011.efi", "2023.efi"] {
+            assert!(
+                efi.iter().any(|entry| entry.source.ends_with(chain)),
+                "{chain} is missing from the EFI copy: {:?}",
+                efi.iter().map(|entry| entry.source.clone()).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_single_certificate_layout_writes_only_the_chain_it_chose() {
+        // The switch has to mean something: with 多证书支持 off, the chain
+        // `ca_2023` did not name must not be on the volume at all.
+        for (ca_2023, wanted, unwanted) in [(false, "2011.efi", "2023.efi"), (true, "2023.efi", "2011.efi")] {
+            let layout = LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB");
+            let request = Request::Create(Box::new(Create {
+                layout,
+                data_root: PathBuf::from(r"E:\"),
+                ca_2023,
+                second_certificate: false,
+                tools: ToolPaths::bundled(),
+                icon: IconTint::default(),
+            }));
+
+            let actions = plan(&request).unwrap();
+            let efi = actions
+                .iter()
+                .find_map(|action| match action {
+                    Action::Copy {
+                        volume: Volume::Label(EFI_LABEL),
+                        entries,
+                        ..
+                    } => Some(entries),
+                    _ => None,
+                })
+                .expect("the EFI volume is written");
+
+            assert!(efi.iter().any(|entry| entry.source.ends_with(wanted)));
+            assert!(
+                !efi.iter().any(|entry| entry.source.ends_with(unwanted)),
+                "{unwanted} was written even though it was not asked for"
+            );
         }
     }
 

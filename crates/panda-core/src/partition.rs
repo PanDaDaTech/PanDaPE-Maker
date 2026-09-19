@@ -25,10 +25,18 @@
 //!
 //! The legacy three-partition script shrank the data volume by the EFI size and
 //! then created the EFI partition **without** a size, which consumes the whole
-//! unallocated region. That leaves nothing behind, so the follow-up "EFI_EX"
-//! partition of the dual-certificate layout could never be created. Here the
-//! shrink covers the sum of both EFI partitions and both are created with an
-//! explicit size — the same shape the legacy two-partition script already used.
+//! unallocated region. The size is written explicitly here instead, so the EFI
+//! volume is exactly as large as the boot files need and everything else stays
+//! on the data volume the user actually stores things on.
+//!
+//! ## One certificate volume, not two
+//!
+//! The multi-certificate layout used to be two EFI volumes — `EFI` holding the
+//! PCA 2011 chain, `EFI_EX` the CA 2023 one — so the firmware had to be told
+//! which partition to start. The current template puts both chains in a single
+//! boot directory and lets GRUB offer them as menu entries, which is why
+//! [`LayoutRequest`] no longer has anything to say about certificates and every
+//! layout below creates exactly one EFI volume.
 
 use crate::error::{self, Failure, Stage};
 use crate::model::{BootType, FsType, PartitionMode};
@@ -36,16 +44,17 @@ use crate::paths;
 use crate::process::{CommandSpec, Step};
 use std::path::PathBuf;
 
-/// Size of the EFI partition, in MiB. Wide enough for the boot manager and a
-/// certificate swap without wasting space on a small stick.
+/// Size of the EFI partition, in MiB.
+///
+/// What it has to hold is the shim, GRUB and both boot managers — around
+/// eleven megabytes — so this is generous. It is left at the recovered value
+/// rather than trimmed: a partition that turns out to be too small cannot be
+/// grown later without remaking the drive, and a couple of hundred megabytes
+/// is a cheaper thing to lose than that.
 pub const EFI_SIZE_MIB: u32 = 600;
-/// Size of the second EFI partition used by the multi-certificate layout.
-pub const EFI_EX_SIZE_MIB: u32 = 100;
 /// Volume label of the EFI partition. Not configurable: it is what the tooling
 /// and the user look for when swapping certificates.
 pub const EFI_LABEL: &str = "EFI";
-/// Volume label of the second certificate partition.
-pub const EFI_EX_LABEL: &str = "EFI_EX";
 
 /// Space reserved ahead of the data partition in the three-partition layout,
 /// in KiB — `diskpart` measures `offset=` in kilobytes, so this is ≈10 MiB.
@@ -107,9 +116,6 @@ pub struct LayoutRequest {
     pub fs: FsType,
     pub data_label: String,
     pub efi_size_mib: u32,
-    pub efi_ex_size_mib: u32,
-    /// True for `多证书支持`: a second FAT32 partition carries the CA 2023 chain.
-    pub dual_cert: bool,
     /// Legacy BIOS emulation. Only the three-partition layout offers it.
     pub boot_type: BootType,
 }
@@ -127,15 +133,8 @@ impl LayoutRequest {
             fs,
             data_label: data_label.into(),
             efi_size_mib: EFI_SIZE_MIB,
-            efi_ex_size_mib: EFI_EX_SIZE_MIB,
-            dual_cert: false,
             boot_type: BootType::UsbHdd,
         }
-    }
-
-    pub fn with_dual_cert(mut self, dual_cert: bool) -> Self {
-        self.dual_cert = dual_cert;
-        self
     }
 
     pub fn with_boot_type(mut self, boot_type: BootType) -> Self {
@@ -170,27 +169,18 @@ impl LayoutRequest {
 /// Where each visible partition sits, **zero-based**, the way BOOTICE counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartitionLayout {
+    /// The volume the user stores things on, and the one they picked.
     pub data: i32,
+    /// The hidden volume the boot files live on.
     pub efi: i32,
-    /// `-1` when the layout has no second certificate partition.
-    pub efi_ex: i32,
 }
 
 impl PartitionLayout {
+    /// Every layout the planner builds has this shape: data in front, one EFI
+    /// volume behind it, nothing else. The two- and three-partition layouts
+    /// differ in what sits *ahead* of the data volume, not behind it.
     fn data_and_efi() -> Self {
-        Self {
-            data: 0,
-            efi: 1,
-            efi_ex: -1,
-        }
-    }
-
-    fn with_extra_efi() -> Self {
-        Self {
-            data: 0,
-            efi: 1,
-            efi_ex: 2,
-        }
+        Self { data: 0, efi: 1 }
     }
 }
 
@@ -380,27 +370,18 @@ fn diskpart_double(request: &LayoutRequest) -> (String, PartitionLayout) {
         request.data_label
     ));
     script.push_str("select partition 1\r\n");
+    script.push_str(&format!("shrink desired={}\r\n", request.efi_size_mib));
+    // Sized like the three-partition script: an unsized `create partition
+    // primary` claims whatever is unallocated, which happens to be the same
+    // region here but stops being true the moment anything else is carved off
+    // the stick.
+    script.push_str(&format!(
+        "create partition primary size={}\r\n",
+        request.efi_size_mib
+    ));
+    script.push_str(&format!("format fs=FAT32 label=\"{EFI_LABEL}\" quick\r\n"));
 
-    if request.dual_cert {
-        let shrink = request.efi_size_mib + request.efi_ex_size_mib;
-        script.push_str(&format!("shrink desired={shrink}\r\n"));
-        script.push_str(&format!(
-            "create partition primary size={}\r\n",
-            request.efi_size_mib
-        ));
-        script.push_str(&format!("format fs=FAT32 label=\"{EFI_LABEL}\" quick\r\n"));
-        script.push_str(&format!(
-            "create partition primary size={}\r\n",
-            request.efi_ex_size_mib
-        ));
-        script.push_str(&format!("format fs=FAT32 label=\"{EFI_EX_LABEL}\" quick\r\n"));
-        (finish(script), PartitionLayout::with_extra_efi())
-    } else {
-        script.push_str(&format!("shrink desired={}\r\n", request.efi_size_mib));
-        script.push_str("create partition primary\r\n");
-        script.push_str(&format!("format fs=FAT32 label=\"{EFI_LABEL}\" quick\r\n"));
-        (finish(script), PartitionLayout::data_and_efi())
-    }
+    (finish(script), PartitionLayout::data_and_efi())
 }
 
 fn diskpart_triple(request: &LayoutRequest) -> (String, PartitionLayout) {
@@ -419,30 +400,14 @@ fn diskpart_triple(request: &LayoutRequest) -> (String, PartitionLayout) {
     ));
     script.push_str("select partition 1\r\n");
 
-    let shrink = if request.dual_cert {
-        request.efi_size_mib + request.efi_ex_size_mib
-    } else {
-        request.efi_size_mib
-    };
-    script.push_str(&format!("shrink desired={shrink}\r\n"));
+    script.push_str(&format!("shrink desired={}\r\n", request.efi_size_mib));
     script.push_str(&format!(
         "create partition primary size={}\r\n",
         request.efi_size_mib
     ));
     script.push_str(&format!("format fs=FAT32 label=\"{EFI_LABEL}\" quick\r\n"));
 
-    let layout = if request.dual_cert {
-        script.push_str(&format!(
-            "create partition primary size={}\r\n",
-            request.efi_ex_size_mib
-        ));
-        script.push_str(&format!("format fs=FAT32 label=\"{EFI_EX_LABEL}\" quick\r\n"));
-        PartitionLayout::with_extra_efi()
-    } else {
-        PartitionLayout::data_and_efi()
-    };
-
-    (finish(script), layout)
+    (finish(script), PartitionLayout::data_and_efi())
 }
 
 /// `diskpart` reads its script from stdin and needs the trailing `exit`.
@@ -506,13 +471,6 @@ fn bootice_post_process(
         "隐藏 EFI 分区",
         bootice_hide(tools, disk, layout.efi),
     ));
-    if layout.efi_ex >= 0 {
-        steps.push(step(
-            Stage::WriteBoot,
-            "隐藏 EFI_EX 分区",
-            bootice_hide(tools, disk, layout.efi_ex),
-        ));
-    }
 
     steps
 }
@@ -672,7 +630,7 @@ mod tests {
                         assign\r\n\
                         select partition 1\r\n\
                         shrink desired=600\r\n\
-                        create partition primary\r\n\
+                        create partition primary size=600\r\n\
                         format fs=FAT32 label=\"EFI\" quick\r\n\
                         exit\r\n";
         assert_eq!(script, expected);
@@ -725,41 +683,40 @@ mod tests {
     }
 
     #[test]
-    fn dual_certificates_add_a_second_efi_partition() {
-        let steps = plan(
-            &request(PartitionMode::Double, FsType::Ntfs).with_dual_cert(true),
-            &tools(),
-        )
-        .unwrap();
-        let script = script_of(&steps[0]);
+    fn every_layout_creates_exactly_one_efi_volume() {
+        // Both signing chains share a single EFI volume now, so neither layout
+        // may grow a second one — not for the certificate choice, not for
+        // anything else. This is the whole of what the multi-certificate
+        // layout still asks of the partition table: nothing.
+        for mode in [PartitionMode::Double, PartitionMode::Triple] {
+            let steps = plan(&request(mode, FsType::Ntfs), &tools()).unwrap();
+            let script = script_of(&steps[0]);
 
-        // The shrink has to cover both volumes, and both need an explicit size —
-        // an unsized `create partition primary` would eat the whole region.
-        assert!(script.contains("shrink desired=700\r\n"), "{script}");
-        assert!(script.contains("create partition primary size=600\r\n"));
-        assert!(script.contains("create partition primary size=100\r\n"));
-        assert!(script.contains("format fs=FAT32 label=\"EFI_EX\" quick\r\n"));
-
-        let ex = steps
-            .iter()
-            .find(|step| step.label == "隐藏 EFI_EX 分区")
-            .expect("the second certificate volume is hidden too");
-        assert_eq!(args_of(&ex.command)[0], "/DEVICE=1:2");
+            assert_eq!(
+                script.matches("label=\"EFI\"").count(),
+                1,
+                "{mode:?} created more than one EFI volume: {script}"
+            );
+            assert!(!script.contains("EFI_EX"), "{mode:?}: {script}");
+            assert!(
+                !labels(&steps).iter().any(|label| label.contains("EFI_EX")),
+                "{mode:?} still carries a step for a second certificate volume"
+            );
+        }
     }
 
     #[test]
-    fn the_three_partition_dual_certificate_layout_can_actually_be_created() {
-        // The legacy script created EFI without a size, which left no room for
-        // EFI_EX. This guards the fix.
-        let steps = plan(
-            &request(PartitionMode::Triple, FsType::Ntfs).with_dual_cert(true),
-            &tools(),
-        )
-        .unwrap();
-        let script = script_of(&steps[0]);
-        assert!(script.contains("shrink desired=700\r\n"), "{script}");
-        assert!(script.contains("create partition primary size=600\r\n"), "{script}");
-        assert!(script.contains("create partition primary size=100\r\n"), "{script}");
+    fn the_efi_volume_gets_an_explicit_size_in_both_layouts() {
+        // An unsized `create partition primary` eats whatever is unallocated,
+        // which is how the legacy script ended up with no room to spare.
+        for mode in [PartitionMode::Double, PartitionMode::Triple] {
+            let steps = plan(&request(mode, FsType::Ntfs), &tools()).unwrap();
+            let script = script_of(&steps[0]);
+            assert!(
+                script.contains("create partition primary size=600\r\n"),
+                "{mode:?}: {script}"
+            );
+        }
     }
 
     #[test]

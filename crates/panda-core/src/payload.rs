@@ -88,15 +88,52 @@ pub const KERNEL: &str = r"BOOT\boot.wim";
 /// Where the ramdisk descriptor ends up inside a prepared volume.
 pub const DESCRIPTOR: &str = r"BOOT\boot.sdi";
 
-/// The UEFI boot manager, which goes on the EFI partition under `\EFI\BOOT`.
-pub fn efi_entries(ca_2023: bool) -> Vec<Entry> {
-    vec![
-        Entry::required(crate::paths::uefi_boot_manager(ca_2023), r"EFI\BOOT\BOOTX64.EFI"),
-        Entry::required(
-            crate::paths::uefi_boot_manager_mui(ca_2023),
-            r"EFI\BOOT\zh-CN\BOOTX64.EFI.mui",
-        ),
-    ]
+/// Files the EFI boot directory carries whichever chain is selected.
+///
+/// `bootx64.efi` is the shim the firmware actually starts, `grubx64.efi` the
+/// loader the shim hands over to, `grub.cfg` the menu that loader shows,
+/// `boot.stl` the revocation list it checks, and `bcd`/`boot.sdi` the store
+/// and ramdisk descriptor both chains read. None of them belongs to a
+/// particular certificate, so none of them moves when the choice changes.
+const EFI_SHARED: [&str; 6] = [
+    "bootx64.efi",
+    "grubx64.efi",
+    "grub.cfg",
+    "boot.stl",
+    "bcd",
+    "boot.sdi",
+];
+
+/// What the EFI system partition carries.
+///
+/// One EFI volume holds both signing chains, laid out exactly as the
+/// `2011_2023双证书启动模板` ships them: the shim starts GRUB, GRUB shows a
+/// menu, and each entry chain-loads the boot manager for that chain. So it is
+/// the firmware that chooses a certificate at boot — from a menu — instead of
+/// the tooling choosing a partition up front, and a multi-certificate drive
+/// no longer needs a second EFI volume beside the first.
+///
+/// `ca_2023` and `dual` are the interface's two switches: `dual` is
+/// `多证书支持`, and with it off the one chain `ca_2023` names is written.
+pub fn efi_entries(ca_2023: bool, dual: bool) -> Vec<Entry> {
+    let mut names: Vec<&str> = EFI_SHARED.to_vec();
+    if dual {
+        names.push("2011.efi");
+        names.push("2023.efi");
+    } else {
+        names.push(if ca_2023 { "2023.efi" } else { "2011.efi" });
+    }
+
+    let boot = crate::paths::efi_boot_dir();
+    names
+        .into_iter()
+        .map(|name| {
+            Entry::required(
+                boot.join(name),
+                PathBuf::from(r"EFI\BOOT").join(name),
+            )
+        })
+        .collect()
 }
 
 /// Why a copy did not complete.
@@ -419,19 +456,58 @@ mod tests {
 
     #[test]
     fn the_efi_payload_follows_the_signing_chain() {
-        for ca_2023 in [false, true] {
-            let entries = efi_entries(ca_2023);
-            assert_eq!(entries.len(), 2);
-            let expected = if ca_2023 { "bootmgfw_EX.efi" } else { "bootmgfw.efi" };
+        // Single-certificate builds carry the one chain they name, plus every
+        // file that is not chain-specific.
+        for (ca_2023, expected) in [(false, "2011.efi"), (true, "2023.efi")] {
+            let entries = efi_entries(ca_2023, false);
+            assert_eq!(entries.len(), EFI_SHARED.len() + 1);
+
+            let chosen = entries.last().unwrap();
             assert!(
-                entries[0].source.ends_with(expected),
+                chosen.source.ends_with(expected),
                 "got {}",
-                entries[0].source.display()
+                chosen.source.display()
             );
-            assert_eq!(
-                entries[0].destination,
-                PathBuf::from(r"EFI\BOOT\BOOTX64.EFI")
+            assert_eq!(chosen.destination, PathBuf::from(r"EFI\BOOT").join(expected));
+        }
+    }
+
+    #[test]
+    fn a_multi_certificate_build_carries_both_chains_in_one_partition() {
+        // Both chains land in the same boot directory, which is what lets the
+        // layout drop its second EFI volume: the choice moves to GRUB's menu.
+        let entries = efi_entries(true, true);
+        assert_eq!(entries.len(), EFI_SHARED.len() + 2);
+
+        for chain in ["2011.efi", "2023.efi"] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.destination == PathBuf::from(r"EFI\BOOT").join(chain)),
+                "{chain} is missing from the multi-certificate payload"
             );
+        }
+    }
+
+    #[test]
+    fn every_efi_file_keeps_the_name_the_template_gives_it() {
+        // `grub.cfg` and `bcd` name their neighbours, so a renamed file is a
+        // drive that stops booting. Source stem and destination name have to
+        // agree for every entry, in every combination of the two switches.
+        for ca_2023 in [false, true] {
+            for dual in [false, true] {
+                for entry in efi_entries(ca_2023, dual) {
+                    assert!(entry.required);
+                    assert_eq!(
+                        entry.source.file_name(),
+                        entry.destination.file_name(),
+                        "{} was renamed on the way to {}",
+                        entry.source.display(),
+                        entry.destination.display()
+                    );
+                    assert!(entry.destination.starts_with(r"EFI\BOOT"));
+                }
+            }
         }
     }
 
