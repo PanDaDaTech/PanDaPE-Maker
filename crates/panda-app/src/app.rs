@@ -22,7 +22,7 @@ use panda_core::paths;
 use panda_core::process;
 use panda_core::qemu;
 use panda_core::session::{
-    Effect, Message as Core, Screen, Session, Toast, UpdateTip,
+    Dialog, Effect, Message as Core, Screen, Session, Toast, UpdateTip,
 };
 use panda_core::tokens::metrics;
 
@@ -73,6 +73,13 @@ pub enum App {
     /// switch in another window and crossfade to match, without a second source
     /// of truth for what is on screen.
     SystemTheme(bool),
+    /// One step of a confirmation's wait has elapsed.
+    ///
+    /// The session owns the number — `Confirm::remaining` — and lowers it only
+    /// when it is handed [`Core::CountdownTick`]. Nothing was ever handing it
+    /// one, so this message exists to close that gap: see
+    /// [`Boot::watch_countdown`].
+    Countdown,
 }
 
 /// What the content area is showing.
@@ -306,6 +313,29 @@ fn next_system_check() -> Task<App> {
     )
 }
 
+/// How long one step of a confirmation's wait lasts.
+///
+/// `countdown_seconds` decides how *many* steps a job gets; this decides how far
+/// apart they are. The session counts in steps rather than in time, so the two
+/// have to agree on what a step is worth, and one second is the only sensible
+/// reading of a dialog that says "3 秒后可以开始".
+const COUNTDOWN_STEP: Duration = Duration::from_millis(1_000);
+
+/// Schedules the next step of a confirmation's wait.
+///
+/// A one-shot that re-arms from [`Boot::update`], like [`next_system_check`]:
+/// the clock here decides when, the session decides how long is left, and
+/// neither needs to know the other's business. Blocking the worker with
+/// `std::thread::sleep` is what the other two timers in this file already do.
+fn next_countdown_step() -> Task<App> {
+    Task::perform(
+        async {
+            std::thread::sleep(COUNTDOWN_STEP);
+        },
+        |()| App::Countdown,
+    )
+}
+
 pub struct Boot {
     session: Session,
     id: Option<window::Id>,
@@ -358,6 +388,8 @@ pub struct Boot {
     /// that re-arms itself, and this keeps it from being double-armed by a
     /// message that arrives while one is already waiting.
     watching: bool,
+    /// Whether a countdown step is in flight, for the same reason.
+    counting: bool,
 }
 
 pub fn run() -> iced::Result {
@@ -452,6 +484,7 @@ impl Boot {
                 rendered,
                 system_dark,
                 watching: false,
+                counting: false,
             },
             window::get_oldest().map(App::Window),
         )
@@ -522,6 +555,41 @@ impl Boot {
 
     fn theme(&self) -> Theme {
         self.skin().iced_theme()
+    }
+
+    /// Whether a confirmation is still waiting out its countdown.
+    fn counting_down(&self) -> bool {
+        matches!(
+            &self.session.dialog,
+            Some(Dialog::Confirm(confirm)) if confirm.is_waiting()
+        )
+    }
+
+    /// Keeps the wait in front of a confirmation moving.
+    ///
+    /// The session owns the number and lowers it one step per
+    /// [`Core::CountdownTick`]; the timer that produces those ticks lives here,
+    /// because a clock is a thing a window has and the session deliberately does
+    /// not. Without this the two halves never met: the dialog opened on
+    /// "3 秒后可以开始" and stayed there for as long as it was left open, with the
+    /// button disabled, so every job that needs confirming — making a drive,
+    /// building an image, restoring, rebooting — could not be started at all.
+    ///
+    /// Armed from `update` rather than from the message that opens the dialog,
+    /// so it covers every dialog with a wait and stops without a special case
+    /// the moment the last step lands or the user cancels.
+    fn watch_countdown(&mut self) -> Task<App> {
+        if !self.counting_down() {
+            self.counting = false;
+            return Task::none();
+        }
+
+        if self.counting {
+            return Task::none();
+        }
+
+        self.counting = true;
+        next_countdown_step()
     }
 
     /// Whether anything is still in flight: the rail, the page fade, the
@@ -599,14 +667,18 @@ impl Boot {
         // appearance is pinned to one mode.
         let watch = self.watch_system();
 
+        // The same arrangement for the wait in front of a confirmation: armed
+        // while the dialog is counting, gone the moment it is not.
+        let countdown = self.watch_countdown();
+
         // Whatever the message was, the clock is re-armed from here if there is
         // still something to move. Doing it after the two updates above means a
         // message that *ends* the motion — the fold settling, animations being
         // switched off — does not schedule a tick that has nothing to do.
         if self.animating() {
-            Task::batch([task, watch, next_tick()])
+            Task::batch([task, watch, countdown, next_tick()])
         } else {
-            Task::batch([task, watch])
+            Task::batch([task, watch, countdown])
         }
     }
 
@@ -659,6 +731,16 @@ impl Boot {
                 self.watching = false;
                 self.system_dark = dark;
                 Task::none()
+            }
+
+            App::Countdown => {
+                // The step has landed, so the next one is armed from `update`.
+                // Whoever wanted the countdown may have closed the dialog in the
+                // meantime, in which case `watch_countdown` simply arms nothing
+                // and the wait stops where it was.
+                self.counting = false;
+                let effects = self.session.update(Core::CountdownTick);
+                self.apply(effects)
             }
 
             App::SettingsGroup(group) => {

@@ -329,6 +329,11 @@ pub enum Message {
     Confirmed,
     DismissDialog,
     /// One second passed while a confirmation was counting down.
+    ///
+    /// **The front end must keep sending these**: the session has no clock, so
+    /// `Confirm::remaining` only moves when this arrives, and a dialog that
+    /// never receives one stays locked forever. `panda-app` arms the timer in
+    /// `Boot::watch_countdown` for exactly as long as `Confirm::is_waiting()`.
     CountdownTick,
     /// Choose an option of a multi-way dialog.
     Choose(usize),
