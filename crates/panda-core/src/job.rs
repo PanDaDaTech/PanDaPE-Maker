@@ -403,32 +403,23 @@ fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
 }
 
 fn plan_upgrade(upgrade: &Upgrade) -> Result<Vec<Action>, Failure> {
-    // The single-partition layout keeps the kernel on the data volume; both
-    // hidden layouts keep it on the EFI volume, which survives an upgrade
-    // untouched by the user.
-    let kernel_volume = match upgrade.layout {
-        PartitionMode::Single => Volume::Root(upgrade.data_root.clone()),
-        _ => Volume::Label(EFI_LABEL),
-    };
-
-    let mut actions = vec![
-        Action::Replace {
-            caption: "替换 PE 内核",
-            source: paths::boot_wim(),
-            volume: kernel_volume,
-            relative: PathBuf::from(payload::KERNEL),
-            optional: false,
-        },
-        Action::Replace {
-            caption: "替换启动描述文件",
-            source: paths::boot_sdi(),
-            volume: Volume::Label(EFI_LABEL),
-            relative: PathBuf::from(payload::DESCRIPTOR),
-            // A layout built without a descriptor still boots; refusing the
-            // whole upgrade over it would be worse than skipping it.
-            optional: true,
-        },
-    ];
+    // Every PE file a prepared drive carries comes out of `Bin\boot`, and an
+    // upgrade refreshes that tree whole rather than picking a file or two out
+    // of it — the same entry list a fresh layout copies, onto the same volume.
+    // An upgraded drive therefore ends up holding exactly what a newly made
+    // one holds, which is the only version of "upgrade" that stays true as the
+    // payload gains and loses files between releases.
+    //
+    // Neither the kernel nor the ramdisk descriptor is named here for that
+    // reason: they are two files inside the tree, and singling them out is how
+    // the rest of it — `BOOTMGR`, the two legacy loaders, whatever the next
+    // release adds — would silently never reach a drive that was upgraded
+    // instead of remade.
+    let mut actions = vec![Action::Copy {
+        caption: "更新引导文件",
+        entries: payload::boot_entries(),
+        volume: Volume::Root(upgrade.data_root.clone()),
+    }];
 
     if upgrade.refresh_external_config {
         actions.push(Action::Replace {
@@ -1139,10 +1130,9 @@ pub fn reveal_target(request: &Request) -> Option<PathBuf> {
 /// before a drive has been wiped, rather than after.
 pub fn missing_payload(request: &Request) -> Option<String> {
     let required: Vec<PathBuf> = match request {
-        Request::Create(_) | Request::Repair(_) | Request::BuildIso(_) => {
+        Request::Create(_) | Request::Repair(_) | Request::Upgrade(_) | Request::BuildIso(_) => {
             vec![paths::boot_dir()]
         }
-        Request::Upgrade(_) => vec![paths::boot_wim()],
         Request::LocalInstall(_) | Request::LocalUpgrade(_) => {
             vec![paths::boot_wim(), paths::boot_sdi()]
         }
@@ -1334,7 +1324,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upgrade_replaces_the_kernel_where_the_layout_keeps_it() {
+    fn an_upgrade_refreshes_the_whole_boot_tree_from_bin_boot() {
         let single = Request::Upgrade(Box::new(Upgrade {
             layout: PartitionMode::Single,
             data_root: PathBuf::from(r"E:\"),
@@ -1351,23 +1341,31 @@ mod tests {
         let single = plan(&single).unwrap();
         let hidden = plan(&hidden).unwrap();
 
-        // The single-partition layout keeps the kernel on the user's own
-        // volume, the hidden layouts on the EFI volume.
-        assert!(matches!(
-            &single[0],
-            Action::Replace {
-                volume: Volume::Root(_),
-                relative,
-                ..
-            } if relative == &PathBuf::from(payload::KERNEL)
-        ));
-        assert!(matches!(
-            &hidden[0],
-            Action::Replace {
-                volume: Volume::Label("EFI"),
-                ..
+        // The PE files are the contents of `Bin\boot`, so an upgrade copies
+        // that directory onto the data volume — the same entry list, onto the
+        // same volume, as a fresh layout. Naming individual files instead is
+        // what let everything beside the kernel go stale on a drive that was
+        // upgraded rather than remade.
+        for actions in [&single, &hidden] {
+            assert_eq!(actions.len(), 1);
+            match &actions[0] {
+                Action::Copy {
+                    entries, volume, ..
+                } => {
+                    assert_eq!(entries.len(), 1);
+                    assert!(
+                        entries[0].source.ends_with("boot"),
+                        "got {}",
+                        entries[0].source.display()
+                    );
+                    // An empty destination is the volume root.
+                    assert!(entries[0].destination.as_os_str().is_empty());
+                    assert!(entries[0].required);
+                    assert_eq!(volume, &Volume::Root(PathBuf::from(r"E:\")));
+                }
+                other => panic!("expected a whole-tree copy, got {other:?}"),
             }
-        ));
+        }
 
         // Nothing is partitioned: an upgrade never touches the layout.
         assert!(stages(&single)
@@ -1419,9 +1417,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // The kernel is mandatory; the descriptor and the external
-        // configuration are not, because their absence does not stop a boot.
-        assert_eq!(optional, vec![false, true, true]);
+        // The external configuration is the only action left whose source may
+        // be absent. The boot tree is copied whole and always has to be there,
+        // which is why it no longer appears here as a `Replace` at all.
+        assert_eq!(optional, vec![true]);
     }
 
     #[test]

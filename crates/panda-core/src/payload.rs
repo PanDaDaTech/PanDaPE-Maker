@@ -46,19 +46,36 @@ impl Entry {
     }
 }
 
+/// The built-in boot components on their own.
+///
+/// This is the whole of what "the PE files" means: `BOOTMGR`, the `BOOT`
+/// directory with the kernel and the ramdisk descriptor inside it, and the two
+/// legacy loaders. A fresh layout, a repair and an in-place upgrade all take
+/// their files from here, so a drive that has been upgraded holds exactly what
+/// a drive that was made yesterday holds.
+pub fn boot_entries() -> Vec<Entry> {
+    vec![Entry::required(crate::paths::boot_dir(), PathBuf::new())]
+}
+
 /// Everything the data partition carries.
 ///
 /// `Bin\boot` already has the shape the volume wants — `BOOTMGR`, the `BOOT`
 /// directory holding the kernel and the ramdisk descriptor, and the two legacy
 /// loaders — so it is copied as a whole instead of file by file. It is shipped
 /// that way for exactly this reason.
+///
+/// This is [`boot_entries`] plus the external configuration file, which only a
+/// fresh layout and a repair drop without asking. An upgrade keeps it separate
+/// because rewriting it discards whatever the user put there.
 pub fn data_entries() -> Vec<Entry> {
-    vec![
-        Entry::required(crate::paths::boot_dir(), PathBuf::new()),
-        // Dropped at the root so a prepared drive can pick up external
-        // configuration without being remade.
-        Entry::optional(crate::paths::external_config_file(), "加载外置设置.wcs"),
-    ]
+    let mut entries = boot_entries();
+    // Dropped at the root so a prepared drive can pick up external
+    // configuration without being remade.
+    entries.push(Entry::optional(
+        crate::paths::external_config_file(),
+        "加载外置设置.wcs",
+    ));
+    entries
 }
 
 /// Where the kernel ends up inside a prepared volume.
@@ -362,6 +379,25 @@ mod tests {
             entries[1].destination,
             PathBuf::from("加载外置设置.wcs")
         );
+    }
+
+    #[test]
+    fn the_boot_tree_is_the_whole_of_the_pe_files() {
+        // An upgrade copies this list, so what it holds is what an upgraded
+        // drive gets. It has to be the directory itself rather than a handful
+        // of files picked out of it.
+        let entries = boot_entries();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].source.ends_with("boot"));
+        assert!(entries[0].destination.as_os_str().is_empty());
+        assert!(entries[0].required);
+
+        // `data_entries` is this plus the external configuration, and nothing
+        // else — the two must not drift apart.
+        let data = data_entries();
+        assert_eq!(data.len(), entries.len() + 1);
+        assert_eq!(data[0], entries[0]);
+        assert!(!data[1].required);
     }
 
     #[test]
