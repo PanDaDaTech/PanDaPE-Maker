@@ -412,8 +412,11 @@ fn image_length(size: u32, painted: usize) -> usize {
 }
 
 /// The size of a 1-bit mask, whose rows are padded to four bytes.
+///
+/// One bit per pixel, each row rounded up to a whole `u32` — the whole of the
+/// format's rule for the channel that alpha-capable readers ignore.
 fn mask_length(size: u32) -> usize {
-    (((size + 31) / 32) * 4 * size) as usize
+    size.div_ceil(32) as usize * 4 * size as usize
 }
 
 /// One image, as 32-bit BGRA rows running top to bottom.
@@ -488,7 +491,7 @@ fn colour_at(x: f32, y: f32, tint: IconTint) -> Option<Rgb> {
 /// flush with the canvas without the shell seeing a hairline of transparency
 /// down its sides.
 fn inside_tile(x: f32, y: f32) -> bool {
-    if x < 0.0 || x > SIDE || y < 0.0 || y > SIDE {
+    if !(0.0..=SIDE).contains(&x) || !(0.0..=SIDE).contains(&y) {
         return false;
     }
 

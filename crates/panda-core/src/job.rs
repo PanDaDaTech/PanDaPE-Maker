@@ -1514,6 +1514,42 @@ mod tests {
     }
 
     #[test]
+    fn the_autorun_picture_reaches_the_root_of_the_volume() {
+        // A plan that names the picture is only half of it: this runs the action
+        // and looks at what landed on disk. `Volume::Root` resolves to the
+        // directory itself, so a temporary one stands in for a mounted drive and
+        // the write can be checked without one.
+        let stage = sandbox("autorun-write");
+        let accent = IconTint::for_hue(210.0);
+        let action = Action::Autorun {
+            caption: "绘制启动图标",
+            volume: Volume::Root(stage.clone()),
+            tint: accent,
+        };
+
+        // The action raises no interim line of its own — painting the seven
+        // sizes and writing them both finish before one could be read — so the
+        // reporter should stay untouched apart from the caption the runner shows.
+        let mut lines: Vec<String> = Vec::new();
+        let mut report = |progress: Progress| lines.push(progress.caption.clone());
+        run_action(&action, JobKind::BuildIso, 0.0, 1.0, &mut report).unwrap();
+        assert!(lines.is_empty(), "unexpected interim progress: {lines:?}");
+
+        let path = stage.join(icon::AUTORUN);
+        assert!(path.is_file(), "nothing was written to {}", path.display());
+        // Byte for byte what the painter returns: a file that merely resembles
+        // the accent is a colour bug that would only show on someone's drive.
+        assert_eq!(std_fs::read(&path).unwrap(), icon::ico(accent));
+        assert_ne!(
+            std_fs::read(&path).unwrap(),
+            icon::ico(IconTint::default()),
+            "the hue has to survive the trip to disk"
+        );
+
+        let _ = std_fs::remove_dir_all(&stage);
+    }
+
+    #[test]
     fn the_checksum_side_car_follows_the_choice_on_the_iso_page() {
         let stage = sandbox("iso-nodigest");
         let mut request = IsoRequest::new(&stage, stage.join("out.iso"), "PanDaPE-ISO");
