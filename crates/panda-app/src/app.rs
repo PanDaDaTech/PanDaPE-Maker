@@ -11,7 +11,8 @@ use iced::time::{Duration, Instant};
 use iced::widget::{button, container, mouse_area, row, text, Column, Space, Stack};
 use iced::window;
 use iced::{
-    Alignment, Element, Font, Length, Padding, Size, Task, Theme,
+    Alignment, Element, Font, Length, Padding, Size, Subscription, Task,
+    Theme,
 };
 
 use panda_core::brand;
@@ -231,15 +232,18 @@ const TICK: Duration = Duration::from_millis(16);
 
 /// The longest step a single tick is allowed to take, in seconds.
 ///
-/// The clock above can be late — by a stall, or by the window having been idle
-/// since before the current message — and `Ease::step` closes a fraction of the
-/// gap that grows with the time it is handed. Handed a whole idle second it
-/// hands back `fraction ≈ 1`, so the animation lands on its final value in one
-/// step, which is precisely what a snap looks like on screen. Clamping trades
-/// that for a motion that briefly runs slower than the design's 0.18s.
+/// A tick can be late, and `Ease::step` closes a fraction of the gap that
+/// grows with the time it is handed. Handed half a second it hands back
+/// `fraction ≈ 1`, so the animation lands on its final value in one step,
+/// which is precisely what a snap looks like on screen. Clamping trades that
+/// for a motion that briefly runs slower than the design's 0.18s.
+///
+/// A clock that was *stopped* never gets here: its first frame is one frame
+/// long rather than fifty milliseconds, because the gap it would otherwise be
+/// handed is idle time and not animation time. See [`Boot::update`].
 const MAX_STEP: f32 = 0.05;
 
-/// Schedules the next [`App::Tick`] on a real timer.
+/// The frame clock, as a subscription rather than a task.
 ///
 /// This looks like it should be `iced::window::frames()` — iced documents it
 /// as producing items "at a rate equal to the refresh rate of the first
@@ -264,20 +268,47 @@ const MAX_STEP: f32 = 0.05;
 /// snapped to the new one by 400ms, with byte-identical frames in between:
 /// the two ends of a `transition: width .18s` and nothing in the middle.
 ///
-/// A task that completes produces a message, and a message always repaints, so
-/// scheduling the next tick from `update` drives both the animation and the
-/// drawing from one place. `iced_futures`' thread-pool backend has no timer of
-/// its own (`backend::native::thread_pool::time` is an empty module), so the
-/// wait is a plain thread sleep on a one-shot task. Only ever one of these is
-/// in flight, and only while something is moving.
-fn next_tick() -> Task<App> {
-    Task::perform(
-        async {
-            std::thread::sleep(TICK);
-            Instant::now()
-        },
-        App::Tick,
-    )
+/// The wait itself has to be a plain thread sleep, because `iced_futures`'
+/// thread-pool backend has no timer of its own
+/// (`backend::native::thread_pool::time` is an empty module). What matters is
+/// *where* it sleeps.
+///
+/// It cannot be a task. A task is batched with whatever else `update` hands
+/// back, and `Task::batch` is `stream::select_all` — `Runtime::run` spawns the
+/// batch as **one** future and polls each child of it on one thread in turn.
+/// A sibling that blocks inside its own poll therefore holds the clock up for
+/// as long as it blocks, and one of the siblings sleeps for a whole second:
+/// raising a dialog arms the confirmation's countdown (`next_countdown_step`)
+/// in the same batch as the 16ms tick. The entrance animation then did not
+/// begin until the countdown was over. On screen that is a flat, wordless,
+/// page-coloured slab standing where the dialog will be for a second, and the
+/// fade arriving afterwards — which is what "the dialog has no animation"
+/// looks like from outside. It was measured frame by frame before it was
+/// understood: the arrival value read 0 at 46ms, still 0 at 917ms, 0.84 at
+/// 1153ms. The same batch is returned by the click that opens it, so the two
+/// numbers were never independent.
+///
+/// A subscription is spawned as its own future — [`Tracker::update`] returns
+/// one future per recipe and `Runtime::track` spawns each of them — so this
+/// sleep is in nobody's way. Dropping the stream when the animation stops is
+/// also what ends the thread: the send fails, the loop breaks.
+///
+/// [`Tracker::update`]: iced::advanced::subscription::Tracker
+fn clock() -> Subscription<App> {
+    Subscription::run(|| {
+        iced::stream::channel(1, |mut output| async move {
+            use iced::futures::SinkExt;
+
+            loop {
+                std::thread::sleep(TICK);
+
+                if output.send(Instant::now()).await.is_err() {
+                    break;
+                }
+            }
+        })
+    })
+    .map(App::Tick)
 }
 
 /// How often the desktop is asked whether it has changed its mind, while the
@@ -301,8 +332,8 @@ const SYSTEM_POLL: Duration = Duration::from_millis(1_000);
 /// Schedules the next desktop-appearance check.
 ///
 /// A one-shot that re-arms from [`Boot::update`], for the same reason
-/// [`next_tick`] does: the clock here is always something this program asks
-/// for, never something the window hands it.
+/// [`clock`] is asked for its ticks rather than the window handing them over:
+/// the timing of an appearance check is this program's business.
 fn next_system_check() -> Task<App> {
     Task::perform(
         async {
@@ -325,8 +356,16 @@ const COUNTDOWN_STEP: Duration = Duration::from_millis(1_000);
 ///
 /// A one-shot that re-arms from [`Boot::update`], like [`next_system_check`]:
 /// the clock here decides when, the session decides how long is left, and
-/// neither needs to know the other's business. Blocking the worker with
-/// `std::thread::sleep` is what the other two timers in this file already do.
+/// neither needs to know the other's business.
+///
+/// It blocks the worker with `std::thread::sleep`, and that is worth being
+/// careful about rather than copying around: every task in one `update` is
+/// polled on one thread, so a sleep here also holds up whatever else the same
+/// message produced. A second is by far the longest wait in the program, and
+/// the reason it is tolerable is that nothing on the critical path shares its
+/// batch — the frame clock used to, and a dialog's entrance animation was a
+/// second late because of it. See [`clock`] before adding another timed task
+/// here, or before assuming a subscription and a task are interchangeable.
 fn next_countdown_step() -> Task<App> {
     Task::perform(
         async {
@@ -366,6 +405,11 @@ pub struct Boot {
     view: ViewKey,
     /// The previous frame's timestamp, for the step above.
     frame: Option<Instant>,
+    /// Whether the clock was running on the previous message.
+    ///
+    /// Used for one thing: noticing that it has just started, which is when
+    /// `frame` has to be forgotten. See [`Boot::update`].
+    clock_running: bool,
     /// The pages walked through this session, oldest first; the last entry is
     /// what the header's back button returns to.
     ///
@@ -411,6 +455,7 @@ pub struct Boot {
 
 pub fn run() -> iced::Result {
     iced::application(brand::PRODUCT_NAME, Boot::update, Boot::view)
+        .subscription(Boot::subscription)
         .theme(Boot::theme)
         .settings(iced::Settings {
             // MiSans travels inside the executable instead of being looked up
@@ -501,6 +546,11 @@ impl Boot {
                     settings: group,
                 },
                 frame: None,
+                // Nothing has been updated yet, so the clock has not started.
+                // The first `update` sees it start and clears `frame`, which is
+                // already `None`; the two agree by accident rather than by
+                // agreement, and this is the accident.
+                clock_running: false,
                 history: Vec::new(),
                 chrome: None,
                 chrome_tries: 0,
@@ -580,6 +630,26 @@ impl Boot {
 
     fn theme(&self) -> Theme {
         self.skin().iced_theme()
+    }
+
+    /// What the window is listening to: the frame clock, while anything is
+    /// moving, and nothing at all otherwise.
+    ///
+    /// iced re-reads this after every message and starts or stops each stream
+    /// to match, so the clock costs a 60Hz thread only for as long as an
+    /// animation lasts. An idle window has no subscription at all, which is
+    /// what keeps it from repainting sixty times a second for nothing.
+    ///
+    /// Gating on [`Boot::animating`] rather than on the animation that happens
+    /// to be starting is deliberate: the clock serves the rail, the page fade,
+    /// the dialog, the crossfade and the start-up chrome retry, and every one of
+    /// them wants the same 16ms.
+    fn subscription(&self) -> Subscription<App> {
+        if self.animating() {
+            clock()
+        } else {
+            Subscription::none()
+        }
     }
 
     /// Whether a confirmation is still waiting out its countdown.
@@ -718,15 +788,31 @@ impl Boot {
         // while the dialog is counting, gone the moment it is not.
         let countdown = self.watch_countdown();
 
-        // Whatever the message was, the clock is re-armed from here if there is
-        // still something to move. Doing it after the two updates above means a
-        // message that *ends* the motion — the fold settling, animations being
-        // switched off — does not schedule a tick that has nothing to do.
-        if self.animating() {
-            Task::batch([task, watch, countdown, next_tick()])
-        } else {
-            Task::batch([task, watch, countdown])
+        // The clock is a subscription now, so there is nothing to re-arm here —
+        // but a clock that has *started* has to forget when it last ticked.
+        //
+        // `frame` holds the timestamp of the previous tick, and the step it
+        // computes is the gap since. That gap is animation time only while the
+        // clock is running: the first message after an idle minute would hand
+        // `Ease::step` the whole minute, which `MAX_STEP` clamps to fifty
+        // milliseconds — an eighth of the design's 0.18s, taken in a single
+        // frame. The motion then reads as a snap followed by a short slide. It
+        // is not a hypothetical: the page fade measured 0.8 of the way in at
+        // 46ms, because 60% of it happened on the first frame.
+        //
+        // Noting that the clock was stopped, and clearing the timestamp when it
+        // starts again, makes that first frame one frame long instead. Every
+        // restart goes through here — the rail, the page fade, the dialog, the
+        // crossfade — so no call site has to remember.
+        let animating = self.animating();
+
+        if animating && !self.clock_running {
+            self.frame = None;
         }
+
+        self.clock_running = animating;
+
+        Task::batch([task, watch, countdown])
     }
 
     /// Which view the content area is showing.
