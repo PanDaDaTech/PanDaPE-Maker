@@ -281,14 +281,21 @@ pub fn line(skin: Skin) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The dimmed backdrop behind a dialog.
-pub fn scrim(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+/// The dimmed backdrop behind a dialog, at `amount` of its own opacity.
+///
+/// The scrim fades *with* the panel rather than arriving ahead of it, and the
+/// reason is in [`Skin::faded`]: at zero the panel is painted in the page's own
+/// background colour, so it is only invisible while nothing has dimmed the page
+/// behind it yet. Both ends of the entrance therefore have to move together.
+pub fn scrim(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container::Style {
+    let alpha = if skin.is_dark() { 0.45 } else { 0.18 } * amount.clamp(0.0, 1.0);
+
     move |_theme| container::Style {
         background: Some(Background::Color(Color {
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: if skin.is_dark() { 0.45 } else { 0.18 },
+            a: alpha,
         })),
         ..container::Style::default()
     }
@@ -297,6 +304,19 @@ pub fn scrim(skin: Skin) -> impl Fn(&Theme) -> container::Style {
 /// The dialog surface: a floating card, with a real shadow so it separates from
 /// the page underneath.
 pub fn dialog(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    dialog_arriving(skin, 1.0)
+}
+
+/// The same surface on its way in, with its shadow at `amount` of its opacity.
+///
+/// Only the shadow needs the amount. The card's own colours are read from the
+/// skin, which the caller has already faded, but a shadow is not a colour the
+/// skin owns — left alone it lands at full strength a fifth of a second before
+/// the panel it belongs to, which reads as a smudge on the page rather than as
+/// a card above it.
+pub fn dialog_arriving(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container::Style {
+    let shadow = if skin.is_dark() { 0.5 } else { 0.16 } * amount.clamp(0.0, 1.0);
+
     move |_theme| container::Style {
         background: Some(Background::Color(skin.card())),
         border: Border {
@@ -309,7 +329,7 @@ pub fn dialog(skin: Skin) -> impl Fn(&Theme) -> container::Style {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
-                a: if skin.is_dark() { 0.5 } else { 0.16 },
+                a: shadow,
             },
             offset: iced::Vector::new(0.0, 8.0),
             blur_radius: 28.0,

@@ -343,6 +343,23 @@ pub struct Boot {
     rail: Ease,
     /// How much of the page is visible, in flight. `1.0` when settled.
     fade: Ease,
+    /// How much of the dialog layer is visible, in flight. `1.0` when settled,
+    /// and whenever no dialog is up.
+    ///
+    /// The mock-up brings a `.dialog` in with `animation:pop .2s` — a fade from
+    /// nothing at 97% scale. iced has no transform to scale a subtree with, so
+    /// this is the fade on its own, carried by the same blend the page fade
+    /// uses: the panel's colours come out of `Skin::faded`, the scrim and the
+    /// shadow are scaled by the same amount.
+    dialog_fade: Ease,
+    /// Whether a dialog was up on the previous message, so one being raised can
+    /// be noticed.
+    ///
+    /// The dialog's *contents* are deliberately not compared. A dialog that
+    /// changes what it says — the confirm panel re-reading whether the output
+    /// file is already there, say — is still the same dialog, and replaying its
+    /// entrance every time a message arrives would make it flicker.
+    dialog_open: bool,
     /// Which settings tab is open. Not persisted: see [`App::SettingsGroup`].
     settings_group: SettingsGroup,
     /// The view the fade currently belongs to, so a change can be noticed.
@@ -441,6 +458,10 @@ impl Boot {
         let section = session.section;
         let group = SettingsGroup::default();
         let animate = session.prefs.animate;
+        // A dialog can already be up on the first frame — the session raises the
+        // XP notice before the window exists — and one that was raised before
+        // anything was drawn has nothing to fade in *from*.
+        let dialog_open = session.dialog.is_some();
 
         // The appearance is resolved once, before the first frame, so the window
         // opens on the palette it will keep rather than crossfading into it on
@@ -469,6 +490,10 @@ impl Boot {
                 } else {
                     Ease::shown()
                 },
+                // Settled from the start for the same reason as above: no dialog
+                // is arriving, so there is nothing to fade.
+                dialog_fade: Ease::shown(),
+                dialog_open,
                 settings_group: group,
                 view: ViewKey {
                     section,
@@ -593,8 +618,8 @@ impl Boot {
     }
 
     /// Whether anything is still in flight: the rail, the page fade, the
-    /// light/dark crossfade, or the start-up retry that arranges the native
-    /// window chrome.
+    /// dialog's entrance, the light/dark crossfade, or the start-up retry that
+    /// arranges the native window chrome.
     ///
     /// While this is false no tick is scheduled at all, so an idle window is
     /// never repainted sixty times a second. Start-up is the exception,
@@ -603,6 +628,7 @@ impl Boot {
     fn animating(&self) -> bool {
         self.rail.running()
             || self.fade.running()
+            || self.dialog_fade.running()
             || self.theme.running()
             || self.chrome.is_none()
     }
@@ -650,6 +676,26 @@ impl Boot {
             self.fade.restart();
         }
 
+        // A dialog that has just been raised fades in, for the same reason a
+        // page does and by the same means — and, like the page, it is checked
+        // here rather than at each of the dozen places that raise one, because
+        // "is a dialog up" is one question with one answer.
+        //
+        // Closing does not animate, and not only because the panel stops being
+        // drawn the moment it is gone: the clock would then run for a fifth of a
+        // second over a screen with nothing moving on it. Snapping the value
+        // back to settled on the way out is what keeps that from happening.
+        let dialog_open = self.session.dialog.is_some();
+        if dialog_open != self.dialog_open {
+            self.dialog_open = dialog_open;
+
+            if dialog_open {
+                self.dialog_fade.restart();
+            } else {
+                self.dialog_fade.current = self.dialog_fade.target;
+            }
+        }
+
         // The appearance is re-resolved from the same place, and for the same
         // reason: three things can move it — the settings, the desktop, and the
         // preference file being reloaded — and only one of them has a message of
@@ -659,6 +705,7 @@ impl Boot {
         if !self.session.prefs.animate {
             self.rail.current = self.rail.target;
             self.fade.current = self.fade.target;
+            self.dialog_fade.current = self.dialog_fade.target;
             self.theme.current = self.theme.target;
             self.frame = None;
         }
@@ -721,6 +768,7 @@ impl Boot {
                 self.frame = Some(at);
                 self.rail.step(elapsed);
                 self.fade.step(elapsed);
+                self.dialog_fade.step(elapsed);
                 self.theme.step(elapsed);
                 self.settle_chrome();
                 Task::none()
@@ -1409,18 +1457,23 @@ impl Boot {
     // --- the dialog layer ---------------------------------------------------
 
     fn overlay(&self, skin: Skin) -> Element<'_, App> {
-        let panel = pages::dialog(self.session.dialog.as_ref(), skin);
+        // The entrance, in flight. `1.0` whenever nothing is arriving, which is
+        // every frame but the two hundred milliseconds after a dialog is raised.
+        let amount = self.dialog_fade.current;
+        let arriving = skin.faded(amount);
+
+        let panel = pages::dialog(self.session.dialog.as_ref(), arriving);
 
         let shell = container(panel)
             .width(Length::Fixed(metrics::DIALOG_WIDTH))
-            .style(style::dialog(skin));
+            .style(style::dialog_arriving(arriving, amount));
 
         container(shell)
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
-            .style(style::scrim(skin))
+            .style(style::scrim(skin, amount))
             .into()
     }
 }

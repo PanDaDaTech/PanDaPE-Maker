@@ -330,7 +330,24 @@ where
             Space::new(Length::Fill, Length::Fixed(TAB_RULE)).into()
         };
 
+        // The label is centred on the tab, not stacked above the rule.
+        //
+        // `Column` pins its children to the top and hands the slack to the one
+        // `Fill` child, so `[label][Fill][rule]` puts the caption on the tab's
+        // top edge with a wide band of nothing under it. A browser centres a
+        // `<button>`'s caption for free, which is what `.set-tabs button` gets
+        // in the mock-up, so the two disagreed by twelve logical pixels — the
+        // caption read as if it had slipped out of its own tab.
+        //
+        // Two `Fill` spaces, one on each side of the label, split the slack
+        // evenly (`flex::resolve` gives each fill `remaining / fill_sum`) and
+        // therefore centre the label in what is left after the rule. What is
+        // left is three pixels short of the full height, so a band the same
+        // thickness as the rule goes on top: the label's centre then lands on
+        // the tab's centre, which is where the mock-up's caption sits.
         let mut parts: Vec<Element<'a, M>> = Vec::new();
+        parts.push(Space::new(Length::Shrink, Length::Fixed(TAB_RULE)).into());
+        parts.push(Space::new(Length::Fill, Length::Fill).into());
         parts.push(
             text(label.to_owned())
                 .size(14)
