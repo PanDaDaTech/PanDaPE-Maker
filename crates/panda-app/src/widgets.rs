@@ -352,7 +352,8 @@ where
         // for the pointer but leaves the rule the width of the word, which is
         // how it came out 28.6 against the mock-up's 32. The padding has to be
         // on the label for the rule, which is a `Fill` and so takes the column's
-        // width, to inherit it.
+        // width, to inherit it — and the button itself is then explicitly
+        // zero-padded rather than left alone, which is not the same thing.
         let caption = container(
             text(label.to_owned())
                 .size(14)
@@ -386,6 +387,16 @@ where
             button(tab)
                 .width(Length::Shrink)
                 .height(Length::Fixed(TAB_HEIGHT))
+                // `Button::new` starts from `DEFAULT_PADDING`, which is ten
+                // pixels on each side and five top and bottom — not zero.
+                // Dropping this call does not mean "no padding", it means
+                // "the default padding", and the tab grows twenty pixels
+                // wider and rides ten pixels short: the label ends up 34
+                // pixels off the bottom instead of 39, and four tabs spread
+                // over 80 logical pixels of pitch instead of the mock-up's
+                // 60. Every other button in this file passes a padding; this
+                // one has to pass zero.
+                .padding(Padding::ZERO)
                 .style(style::tab(chosen, skin))
                 .on_press(on_select(*value))
                 .into(),
