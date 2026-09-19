@@ -1013,9 +1013,29 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
             if output.is_empty() {
                 return Err(failure("PD-3001", "请先为生成的镜像选择一个输出位置"));
             }
+            let path = PathBuf::from(output);
+            // The folder has to exist before the job is planned: `oscdimg`
+            // writes one file and creates nothing above it, and the dated
+            // default names `D:\输出` — a folder a machine that has never built
+            // an image simply does not have. Making it belongs here, in the
+            // preflight that runs before a single byte is copied, so an
+            // unusable destination is reported at once rather than after the
+            // payload has been staged. A folder that cannot be made is the same
+            // class of problem as one that cannot be written, and reports the
+            // same code instead of an `oscdimg` exit code.
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    paths::ensure_dir(parent).map_err(|error| {
+                        failure(
+                            "PD-3001",
+                            format!("无法创建输出目录 {} ({error})", parent.display()),
+                        )
+                    })?;
+                }
+            }
             let mut request = IsoRequest::new(
                 staging_directory(),
-                PathBuf::from(output),
+                path,
                 preferences.iso_label.clone(),
             )
             .with_icon(IconTint::for_hue(preferences.hue));
@@ -1784,7 +1804,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code(), "PD-3001");
 
-        preferences.iso_output = r"D:\输出\x.iso".to_string();
+        // A path inside the sandbox rather than the design's `D:\输出`: the
+        // request builder now makes the folder above the image, so a real path
+        // here would leave a directory behind on whichever machine runs the
+        // tests.
+        let output = sandbox("iso-output").join("x.iso");
+        preferences.iso_output = output.display().to_string();
         let request = build(
             JobKind::BuildIso,
             &Inputs {
@@ -1796,12 +1821,72 @@ mod tests {
         .unwrap();
         match request {
             Request::BuildIso(iso) => {
-                assert_eq!(iso.output_path, PathBuf::from(r"D:\输出\x.iso"));
+                assert_eq!(iso.output_path, output);
                 assert_eq!(iso.volume_label, preferences.iso_label);
                 assert_eq!(iso.source_dir, staging_directory());
             }
             other => panic!("expected an image request, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_folder_the_image_lands_in_is_created_before_anything_is_staged() {
+        // The dated default is `D:\输出\PanDaPE-ISO-<date>.iso`, and a machine
+        // that has never built an image does not have that folder. Nothing else
+        // creates it — `oscdimg` writes one file and makes no directory — so
+        // leaving it to the packer failed every first run with "输出路径不可写"
+        // against a path the application itself had filled in.
+        let root = sandbox("iso-output-missing");
+        let output = root.join("一层").join("二层").join("PanDaPE-ISO.iso");
+        assert!(!output.parent().unwrap().exists());
+
+        let preferences = Preferences {
+            iso_output: output.display().to_string(),
+            ..Preferences::default()
+        };
+        let state = AppState::default();
+        build(
+            JobKind::BuildIso,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap();
+
+        assert!(output.parent().unwrap().is_dir(), "{}", output.display());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_created_is_an_output_location_failure() {
+        // A file standing where the folder should be is the one case preflight
+        // cannot repair, and it has to reach the user as PD-3001 — the same
+        // thing every other unusable output location reports — rather than as
+        // whatever `oscdimg` says about it.
+        let root = sandbox("iso-output-blocked");
+        let blocker = root.join("blocked");
+        std_fs::write(&blocker, b"not a folder").unwrap();
+
+        let preferences = Preferences {
+            iso_output: blocker.join("x.iso").display().to_string(),
+            ..Preferences::default()
+        };
+        let state = AppState::default();
+        let error = build(
+            JobKind::BuildIso,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.code(), "PD-3001");
+        let detail = error.context.detail.unwrap_or_default();
+        assert!(detail.contains("无法创建输出目录"), "got {detail:?}");
+        assert!(detail.contains("blocked"), "got {detail:?}");
     }
 
     #[test]
