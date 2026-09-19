@@ -1014,31 +1014,27 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
                 return Err(failure("PD-3001", "请先为生成的镜像选择一个输出位置"));
             }
             let path = PathBuf::from(output);
-            // The folder has to exist before the job is planned: `oscdimg`
-            // writes one file and creates nothing above it, and the dated
-            // default names `D:\输出` — a folder a machine that has never built
-            // an image simply does not have. Making it belongs here, in the
-            // preflight that runs before a single byte is copied, so an
-            // unusable destination is reported at once rather than after the
-            // payload has been staged. A folder that cannot be made is the same
-            // class of problem as one that cannot be written, and reports the
-            // same code instead of an `oscdimg` exit code.
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    paths::ensure_dir(parent).map_err(|error| {
-                        failure(
-                            "PD-3001",
-                            format!("无法创建输出目录 {} ({error})", parent.display()),
-                        )
-                    })?;
-                }
-            }
-            let mut request = IsoRequest::new(
-                staging_directory(),
-                path,
-                preferences.iso_label.clone(),
-            )
-            .with_icon(IconTint::for_hue(preferences.hue));
+
+            // Both folders this job is about to use have to be there before the
+            // plan is compiled, and neither is anybody else's to create.
+            //
+            // The destination is named by the dated default — `D:\输出\...` —
+            // which a machine that has never built an image does not have, and
+            // `oscdimg` writes one file and makes no directory above it. The
+            // staging tree is worse than merely absent: `iso::build` insists the
+            // image source exists, and the plan being compiled here is what
+            // fills it, so without this the very first image a machine ever
+            // builds fails its own preflight against its own scratch folder.
+            //
+            // A folder that cannot be made is the same class of problem as one
+            // that cannot be written, and reports the same code instead of an
+            // `oscdimg` exit code.
+            let staging = staging_directory();
+            prepare_folder("输出目录", &parent_of(&path))?;
+            prepare_folder("暂存目录", &staging)?;
+
+            let mut request = IsoRequest::new(staging, path, preferences.iso_label.clone())
+                .with_icon(IconTint::for_hue(preferences.hue));
             request.cert_2023 = preferences.iso_cert_2023;
             request.write_checksum = preferences.iso_write_checksum;
             request.checksum = preferences.iso_checksum;
@@ -1070,6 +1066,20 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
 /// Where the image tree is staged before `oscdimg` packs it.
 pub fn staging_directory() -> PathBuf {
     paths::store_dir().join("iso-stage")
+}
+
+/// Creates a folder a job is about to write into, or explains why it cannot.
+///
+/// `name` is what the user sees — 输出目录, 暂存目录 — and the system error goes
+/// after it, because "cannot create" and "cannot create because the drive is
+/// full" are different problems to be told about.
+fn prepare_folder(name: &str, folder: &Path) -> Result<(), Failure> {
+    paths::ensure_dir(folder).map_err(|error| {
+        failure(
+            "PD-3001",
+            format!("无法创建{name} {} ({error})", folder.display()),
+        )
+    })
 }
 
 fn require_device<'a>(inputs: &Inputs<'a>, message: &str) -> Result<&'a DriveInfo, Failure> {
@@ -1856,6 +1866,42 @@ mod tests {
         .unwrap();
 
         assert!(output.parent().unwrap().is_dir(), "{}", output.display());
+    }
+
+    #[test]
+    fn the_staging_tree_exists_before_the_image_is_planned() {
+        // `iso::build` refuses a request whose source directory is not there,
+        // and that directory is exactly what the plan being compiled fills. The
+        // order used to be the wrong way round, so on a machine that had never
+        // built an image the job failed its own preflight against its own
+        // scratch folder — PD-3001 about the *output* path, because that is the
+        // path the failure screen shows, while the folder it actually objected
+        // to was this one.
+        //
+        // The staging tree is derived from the executable's `data` directory,
+        // which `store_dir()` already creates while it resolves, so running
+        // this leaves one more directory beside it under `target`.
+        let preferences = Preferences {
+            iso_output: sandbox("iso-staging-output").join("x.iso").display().to_string(),
+            ..Preferences::default()
+        };
+        let state = AppState::default();
+        let request = build(
+            JobKind::BuildIso,
+            &Inputs {
+                preferences: &preferences,
+                state: &state,
+                device: None,
+            },
+        )
+        .unwrap();
+
+        let staging = staging_directory();
+        match request {
+            Request::BuildIso(iso) => assert_eq!(iso.source_dir, staging),
+            other => panic!("expected an image request, got {other:?}"),
+        }
+        assert!(staging.is_dir(), "{}", staging.display());
     }
 
     #[test]
