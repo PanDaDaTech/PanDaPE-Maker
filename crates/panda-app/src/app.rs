@@ -907,6 +907,14 @@ impl Boot {
             // with it: there is one notice at a time and this was it.
             self.notice.toast = None;
             self.notice.phase = NoticePhase::Idle;
+
+            // The fold has to be *sent back*, not merely left where it was. The
+            // navigation rows give up their height in proportion to it, so a
+            // notice switched off while it was docked — which is exactly what
+            // happens the first time somebody tries the switch that governs it —
+            // would otherwise leave the rail permanently compact with nothing
+            // on it to explain why.
+            self.notice.fold.target = 0.0;
             return;
         };
 
