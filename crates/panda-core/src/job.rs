@@ -126,7 +126,7 @@ impl Volume {
                 if raw.is_dir() {
                     return Ok(raw);
                 }
-                Volume::Label(*label).resolve()
+                Volume::Label(label).resolve()
             }
             Volume::Label(label) => device::enumerate()
                 .into_iter()
@@ -256,6 +256,27 @@ impl Request {
 
 // --- actions ----------------------------------------------------------------
 
+/// One EFI volume's store aimed at the kernel another volume holds.
+///
+/// The payload of [`Action::RetargetStore`], which documents why the aiming is
+/// needed at all.
+#[derive(Debug, Clone)]
+pub struct Retarget {
+    /// What the interface says while it runs.
+    pub caption: &'static str,
+    /// The volume whose kernel is being reused, and where that kernel sits
+    /// inside it, spelled the way a store spells it.
+    pub kernel: Volume,
+    pub kernel_image: PathBuf,
+    /// The volume whose store is rewritten, and where that store sits inside
+    /// it.
+    pub store: Volume,
+    pub store_path: PathBuf,
+    /// `diskpart` lends the letters; `bcdedit` rewrites the store and is a
+    /// system tool rather than one of ours.
+    pub tools: ToolPaths,
+}
+
 /// One step of an executed job.
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -323,20 +344,11 @@ pub enum Action {
     /// name a volume at all, taken on loan for the length of the rewrite, and
     /// the identifier of the store's own boot entry, read out of the store
     /// rather than assumed.
-    RetargetStore {
-        caption: &'static str,
-        /// The volume whose kernel is being reused, and where that kernel sits
-        /// inside it, spelled the way a store spells it.
-        kernel: Volume,
-        kernel_image: PathBuf,
-        /// The volume whose store is rewritten, and where that store sits
-        /// inside it.
-        store: Volume,
-        store_path: PathBuf,
-        /// `diskpart` lends the letters; `bcdedit` rewrites the store and is a
-        /// system tool rather than one of ours.
-        tools: ToolPaths,
-    },
+    ///
+    /// Boxed like the other payloads that grew past a caption and a volume: it
+    /// carries four paths where most actions carry none, and one wide variant
+    /// would make every action in a plan as wide as this one.
+    RetargetStore(Box<Retarget>),
 }
 
 impl Action {
@@ -349,8 +361,8 @@ impl Action {
             | Action::Image { caption, .. }
             | Action::Remove { caption, .. }
             | Action::Autorun { caption, .. }
-            | Action::RetargetStore { caption, .. }
             | Action::WriteFile { caption, .. } => caption.to_string(),
+            Action::RetargetStore(retarget) => retarget.caption.to_string(),
             Action::Ventoy(_) => "正在更新 Ventoy 组件".to_string(),
             Action::LocalInstall(_) => "正在写入启动项".to_string(),
             Action::LocalUninstall(_) => "正在移除启动项".to_string(),
@@ -370,7 +382,7 @@ impl Action {
             Action::Replace { .. } => Stage::WriteBoot,
             // Aiming a store is writing the boot path, and fails for the same
             // reasons a boot manager that will not install does.
-            Action::RetargetStore { .. } => Stage::WriteBoot,
+            Action::RetargetStore(_) => Stage::WriteBoot,
             Action::Image { .. } => Stage::BuildImage,
             Action::Ventoy(_) => Stage::WriteBoot,
             Action::LocalInstall(_) => Stage::RegisterBoot,
@@ -552,14 +564,14 @@ fn efi_actions(layout: &LayoutRequest, data_root: &Path, tools: &ToolPaths) -> V
 
 /// The action that aims a later EFI volume's store at the first one's kernel.
 fn retarget(kernel: Volume, store: Volume, tools: &ToolPaths) -> Action {
-    Action::RetargetStore {
+    Action::RetargetStore(Box::new(Retarget {
         caption: "指向共享内核",
         kernel,
         kernel_image: payload::image_path(),
         store,
         store_path: payload::store_path(),
         tools: tools.clone(),
-    }
+    }))
 }
 
 /// Whether the choice leaves the kernel on the first EFI volume alone.
@@ -805,14 +817,14 @@ fn run_action(
             })?;
             Ok(())
         }
-        Action::RetargetStore {
-            kernel,
-            kernel_image,
-            store,
-            store_path,
-            tools,
-            ..
-        } => run_retarget(kernel, kernel_image, store, store_path, tools, job),
+        Action::RetargetStore(retarget) => run_retarget(
+            &retarget.kernel,
+            &retarget.kernel_image,
+            &retarget.store,
+            &retarget.store_path,
+            &retarget.tools,
+            job,
+        ),
         Action::Image {
             command, digest, ..
         } => {
@@ -931,7 +943,7 @@ impl<'a> LetterLender<'a> {
             Volume::Root(root) => Ok(root.clone()),
             // A volume Windows has already mounted is used where it stands, so
             // the letter the user knows it by is the one that gets written.
-            Volume::Label(label) => Volume::Label(*label).resolve(),
+            Volume::Label(label) => Volume::Label(label).resolve(),
             Volume::Partition { .. } => {
                 let (disk, partition) = volume
                     .partition_number()
@@ -1926,13 +1938,12 @@ mod tests {
         let (kernel, store, image, store_path) = actions
             .iter()
             .find_map(|action| match action {
-                Action::RetargetStore {
-                    kernel,
-                    store,
-                    kernel_image,
-                    store_path,
-                    ..
-                } => Some((kernel, store, kernel_image, store_path)),
+                Action::RetargetStore(retarget) => Some((
+                    &retarget.kernel,
+                    &retarget.store,
+                    &retarget.kernel_image,
+                    &retarget.store_path,
+                )),
                 _ => None,
             })
             .expect("a shared drive has to point its second volume somewhere");
@@ -1963,10 +1974,7 @@ mod tests {
         assert_eq!(store_path, &payload::store_path());
 
         // And it runs last, because it rewrites what the second copy put down.
-        assert!(matches!(
-            actions.last(),
-            Some(Action::RetargetStore { .. })
-        ));
+        assert!(matches!(actions.last(), Some(Action::RetargetStore(_))));
         assert_eq!(actions.last().unwrap().stage(), Stage::WriteBoot);
     }
 
@@ -1983,7 +1991,7 @@ mod tests {
         };
 
         let aims_at_a_store =
-            |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::RetargetStore { .. }));
+            |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::RetargetStore(_)));
 
         // Every volume carries its own kernel, so every store points at the
         // volume it sits on and none of them needs aiming anywhere.
@@ -2023,7 +2031,7 @@ mod tests {
         let (kernel, store) = actions
             .iter()
             .find_map(|action| match action {
-                Action::RetargetStore { kernel, store, .. } => Some((kernel, store)),
+                Action::RetargetStore(retarget) => Some((&retarget.kernel, &retarget.store)),
                 _ => None,
             })
             .expect("a shared drive has to be aimed on the way back in too");

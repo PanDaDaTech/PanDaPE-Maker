@@ -371,7 +371,7 @@ mod tests {
         assert!(find_system_tool("no-such-tool-4c1f.exe").is_none());
 
         // A path is taken as given, found or not.
-        assert_eq!(find_system_tool(&found.display().to_string()), Some(found));
+        assert_eq!(find_system_tool(found.display().to_string()), Some(found));
         assert!(find_system_tool(r"C:\no-such-directory\tool.exe").is_none());
     }
 
