@@ -10,9 +10,9 @@
 pub enum PartitionMode {
     /// One partition for everything.
     Single,
-    /// UD + data partition.
+    /// The data partition plus one EFI volume per signing chain.
     Double,
-    /// UD + EFI + data partition.
+    /// The two-partition shape behind a hidden UD area for legacy BIOS boards.
     Triple,
     /// Ventoy layout: a 32 MiB `VTOYEFI` partition plus the data partition.
     Ventoy,
@@ -39,8 +39,8 @@ impl PartitionMode {
     pub fn hint(self) -> &'static str {
         match self {
             PartitionMode::Single => "单分区：整盘一个分区，结构最简单，兼容性一般",
-            PartitionMode::Double => "双分区: UD + 数据区，启动兼容性最好",
-            PartitionMode::Triple => "三分区: UD + EFI + 数据区，UEFI 与 BIOS 都能启动",
+            PartitionMode::Double => "双分区: 数据区 + 每个证书链一个 EFI 分区，UEFI 启动最稳",
+            PartitionMode::Triple => "三分区: 双分区 + UD 隐藏区，UEFI 与老主板 BIOS 都能启动",
             PartitionMode::Ventoy => "Ventoy：可放多个 ISO 直接启动，无需重复制作",
         }
     }
@@ -51,9 +51,19 @@ impl PartitionMode {
         matches!(self, PartitionMode::Ventoy)
     }
 
-    /// Only the three-partition layout exposes the legacy boot-mode selector.
+    /// Only the three-partition layout exposes the legacy boot-mode selector:
+    /// it is the one with a `fbinst` UD area for the BIOS to start from.
     pub fn exposes_boot_mode(self) -> bool {
         matches!(self, PartitionMode::Triple)
+    }
+
+    /// Whether the boot files live on a volume of their own.
+    ///
+    /// `Single` keeps them inside the data partition (the firmware reads
+    /// `\EFI\BOOT` from there), so it is the one layout that has no EFI volume
+    /// to create, hide and activate.
+    pub fn has_efi_volume(self) -> bool {
+        matches!(self, PartitionMode::Double | PartitionMode::Triple)
     }
 }
 
@@ -156,7 +166,7 @@ impl CertPlan {
             }
             CertPlan::MultiCert => {
                 "PCA 2011 + CA 2023 双证书同盘，新旧电脑通吃。\n\
-                 两条证书链写在同一个 EFI 分区里，启动时由菜单选择，不需要为它多分一个区。"
+                 两条证书链各占一个 EFI 分区，由固件启动时直接选择，不需要在菜单里挑。"
             }
         }
     }
@@ -178,6 +188,171 @@ impl CertPlan {
     /// The 2011 chain is present either on its own or alongside 2023.
     pub fn includes_2011(self) -> bool {
         matches!(self, CertPlan::DefaultPca2011 | CertPlan::MultiCert)
+    }
+
+    /// The chains this choice writes, in the order the EFI volumes take them.
+    ///
+    /// The order is fixed rather than following the user's "lead" chain: the
+    /// PCA 2011 volume always comes first, so a drive built with one setting
+    /// and re-made with another does not swap its partitions around.
+    pub fn chains(self) -> Vec<bool> {
+        let mut chains = Vec::new();
+        if self.includes_2011() {
+            chains.push(false);
+        }
+        if self.includes_2023() {
+            chains.push(true);
+        }
+        chains
+    }
+}
+
+/// Which program carries out the partitioning.
+///
+/// All three produce the same layout; they differ in what the host system can
+/// offer. `Diskpart` is the modern one and the only one that can shrink an
+/// existing volume, `Pecmd` is the payload's own script host and works back to
+/// Windows 7, and `Gdisk32` is the last resort on systems where neither of the
+/// other two is usable. The order of [`Engine::ALL`] is the order they are
+/// preferred in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Engine {
+    Diskpart,
+    Pecmd,
+    Gdisk32,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 3] = [Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::Diskpart => "diskpart",
+            Engine::Pecmd => "PECMD",
+            Engine::Gdisk32 => "Gdisk32",
+        }
+    }
+
+    /// What the choice means, in the row under the dropdown.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Engine::Diskpart => "系统自带 diskpart，Win10 1703 及以上可用，最稳",
+            Engine::Pecmd => "内置 PECMD 分区与格式化，Win7 及以上都能用",
+            Engine::Gdisk32 => "内置 Gdisk32，最后的兜底方案，老系统上更可靠",
+        }
+    }
+
+    /// Whether this engine can run on `version` at all.
+    ///
+    /// `diskpart` only became able to shrink a mounted volume in the 1703
+    /// release of Windows 10, and the layout needs that to carve the EFI
+    /// volumes out of the data partition; before it, the two payload engines
+    /// take over. This is the version half of the decision — whether the
+    /// program is actually on disk is [`Engine::is_present`].
+    pub fn runs_on(self, version: crate::os::WindowsVersion) -> bool {
+        match self {
+            Engine::Diskpart => version.major >= 10 && version.build >= DISKPART_MIN_BUILD,
+            Engine::Pecmd | Engine::Gdisk32 => true,
+        }
+    }
+
+    /// The engines worth offering on `version`, in preference order.
+    pub fn available_on(version: crate::os::WindowsVersion) -> Vec<Engine> {
+        Engine::ALL
+            .into_iter()
+            .filter(|engine| engine.runs_on(version))
+            .collect()
+    }
+
+    /// Whether the program this engine drives is on disk.
+    ///
+    /// A host can be new enough for `diskpart` and still not carry it — a
+    /// stripped-down PE image, for instance — so the file is checked as well
+    /// as the version. `diskpart` is a system tool and is looked up the way
+    /// Windows looks it up; a bare `Path::exists` on the name would answer for
+    /// the current directory instead.
+    ///
+    /// The writer this program follows probes a **marker file** instead —
+    /// `Bin\2` for its `PECMD` engine and `Bin\3` for its `Gdisk32` one — so a
+    /// distribution can ship the marker without the program and still count as
+    /// supporting the engine. That is a packaging answer to a packaging
+    /// question, and this build answers the same question by looking for the
+    /// program itself: both engines' executables sit in `Bin\tools` and are
+    /// packaged from there, so a marker beside them could only ever disagree
+    /// with the thing it is standing in for.
+    pub fn is_present(self, tools: &crate::partition::ToolPaths) -> bool {
+        match self {
+            Engine::Diskpart => crate::paths::find_system_tool(&tools.diskpart).is_some(),
+            Engine::Pecmd => tools.pecmd.is_file(),
+            Engine::Gdisk32 => tools.gdisk32.is_file(),
+        }
+    }
+
+    /// Whether this engine can lay out `mode` at all.
+    ///
+    /// `Gdisk32` places partitions by taking successive free space and has no
+    /// way to say where one starts, so it cannot keep the ten megabytes at the
+    /// front of the disk that `fbinst`'s UD area needs in the three-partition
+    /// layout. That layout is therefore offered with the other two engines
+    /// only, rather than with a sequence that would produce a drive whose
+    /// legacy BIOS path has nowhere to live.
+    pub fn supports(self, mode: PartitionMode) -> bool {
+        match self {
+            Engine::Gdisk32 => mode != PartitionMode::Triple,
+            Engine::Diskpart | Engine::Pecmd => true,
+        }
+    }
+
+    /// The first engine that both suits the host and is on disk.
+    pub fn preferred_for(
+        version: crate::os::WindowsVersion,
+        tools: &crate::partition::ToolPaths,
+    ) -> Option<Engine> {
+        Engine::available_on(version)
+            .into_iter()
+            .find(|engine| engine.is_present(tools))
+    }
+}
+
+/// `15063` is the build number of Windows 10 version 1703, the first release
+/// whose `diskpart` can `shrink` a volume that is in use.
+pub const DISKPART_MIN_BUILD: u32 = 15_063;
+
+/// Whether the second EFI volume carries its own copy of the kernel.
+///
+/// A prepared drive boots one PE image from each EFI volume, and that image is
+/// the bulk of what goes on one. Writing the same image twice is therefore the
+/// single largest cost of the two-volume layout — worth paying only when the
+/// two volumes may end up on different machines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BootPlan {
+    /// Each EFI volume holds a complete boot tree, kernel included.
+    Independent,
+    /// The kernel lives on the first volume only, and the second volume's
+    /// store is pointed at it. Saves a full copy of `boot.wim`.
+    Shared,
+}
+
+impl BootPlan {
+    pub const ALL: [BootPlan; 2] = [BootPlan::Independent, BootPlan::Shared];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BootPlan::Independent => "独立内核",
+            BootPlan::Shared => "共享内核",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            BootPlan::Independent => "每个 EFI 分区各放一份完整内核，互不依赖，可单独使用",
+            BootPlan::Shared => "内核只放一份，2023 分区指向 2011 分区，省下一份内核空间",
+        }
+    }
+
+    /// Whether a volume beyond the first still needs the kernel written to it.
+    pub fn writes_kernel_to_every_volume(self) -> bool {
+        matches!(self, BootPlan::Independent)
     }
 }
 
@@ -585,6 +760,8 @@ displayed_as_label!(
     FsType,
     BootType,
     CertPlan,
+    Engine,
+    BootPlan,
     ChecksumAlgorithm,
     Section,
     LogLevel,
@@ -657,5 +834,95 @@ mod tests {
             ThemeMode::ALL.map(ThemeMode::label),
             ["跟随系统", "浅色", "深色"]
         );
+    }
+
+    #[test]
+    fn the_engine_list_follows_the_host_build() {
+        use crate::os::WindowsVersion;
+
+        // Windows 10 from 1703 onwards: all three, `diskpart` first.
+        for build in [15_063, 19_041, 22_621] {
+            let version = WindowsVersion::new(10, 0, build);
+            assert_eq!(
+                Engine::available_on(version),
+                vec![Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32],
+                "build {build}"
+            );
+        }
+
+        // Windows 10 1607 and earlier, and everything back to Windows 7: no
+        // `diskpart`, because the layout has to shrink a mounted volume.
+        for version in [
+            WindowsVersion::new(10, 0, 14_393), // 1607
+            WindowsVersion::new(10, 0, 10_586), // 1511
+            WindowsVersion::new(6, 3, 9_600),   // 8.1
+            WindowsVersion::new(6, 1, 7_601),   // 7
+        ] {
+            assert_eq!(
+                Engine::available_on(version),
+                vec![Engine::Pecmd, Engine::Gdisk32],
+                "{version:?}"
+            );
+        }
+
+        // A machine with no engine at all never happens, and `ALL` is what the
+        // dropdown is built from, so the two must not drift apart.
+        assert_eq!(Engine::ALL.len(), 3);
+        assert_eq!(Engine::ALL[0], Engine::Diskpart);
+    }
+
+    #[test]
+    fn an_engine_is_offered_only_when_its_program_is_really_there() {
+        use crate::partition::ToolPaths;
+        use std::path::PathBuf;
+
+        // `diskpart` and `bcdedit` are the host's, and are named rather than
+        // pathed. Asking whether the *name* exists is not the same question as
+        // asking whether the program does — it answers for the current
+        // directory — so the search has to be the one Windows would make.
+        let bundled = ToolPaths::bundled();
+        assert!(
+            Engine::Diskpart.is_present(&bundled),
+            "diskpart.exe is part of Windows"
+        );
+
+        let absent = ToolPaths {
+            diskpart: PathBuf::from("no-such-diskpart-7b2e.exe"),
+            pecmd: PathBuf::from(r"C:\no-such-directory\PECMD.EXE"),
+            gdisk32: PathBuf::from(r"C:\no-such-directory\gdisk32.exe"),
+            bcdedit: PathBuf::from("no-such-bcdedit-7b2e.exe"),
+            ..ToolPaths::bundled()
+        };
+        // A stripped-down image that carries neither the program nor the
+        // tool: nothing is offered, rather than a program that would fail to
+        // start halfway through laying out a disk.
+        for engine in [Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32] {
+            assert!(!engine.is_present(&absent), "{engine:?} claimed to be there");
+        }
+        assert_eq!(Engine::preferred_for(crate::os::detect(), &absent), None);
+        assert!(
+            Engine::preferred_for(crate::os::detect(), &bundled).is_some(),
+            "this machine has to be able to build a disk with something"
+        );
+    }
+
+    #[test]
+    fn a_certificate_choice_writes_its_chains_in_a_fixed_order() {
+        // 2011 first, always — so a drive made with one setting and re-made
+        // with another keeps its EFI volumes in the same order.
+        assert_eq!(CertPlan::DefaultPca2011.chains(), vec![false]);
+        assert_eq!(CertPlan::NewCa2023.chains(), vec![true]);
+        assert_eq!(CertPlan::MultiCert.chains(), vec![false, true]);
+    }
+
+    #[test]
+    fn the_layout_decides_whether_there_is_an_efi_volume() {
+        // `Single` keeps the boot files inside the data partition; the other
+        // two put them on volumes of their own. Ventoy is not ours to lay out.
+        assert!(!PartitionMode::Single.has_efi_volume());
+        assert!(PartitionMode::Double.has_efi_volume());
+        assert!(PartitionMode::Triple.has_efi_volume());
+        assert!(!PartitionMode::Ventoy.has_efi_volume());
+        assert!(PartitionMode::Ventoy.uses_internal_layout());
     }
 }

@@ -88,52 +88,123 @@ pub const KERNEL: &str = r"BOOT\boot.wim";
 /// Where the ramdisk descriptor ends up inside a prepared volume.
 pub const DESCRIPTOR: &str = r"BOOT\boot.sdi";
 
-/// Files the EFI boot directory carries whichever chain is selected.
-///
-/// `bootx64.efi` is the shim the firmware actually starts, `grubx64.efi` the
-/// loader the shim hands over to, `grub.cfg` the menu that loader shows,
-/// `boot.stl` the revocation list it checks, and `bcd`/`boot.sdi` the store
-/// and ramdisk descriptor both chains read. None of them belongs to a
-/// particular certificate, so none of them moves when the choice changes.
-const EFI_SHARED: [&str; 6] = [
-    "bootx64.efi",
-    "grubx64.efi",
-    "grub.cfg",
-    "boot.stl",
-    "bcd",
-    "boot.sdi",
-];
+/// The one directory UEFI firmware looks in, relative to a volume root.
+const EFI_BOOT: &str = r"EFI\BOOT";
 
-/// What the EFI system partition carries.
+/// Where the store looks for the kernel, as the template's own `bcd` spells
+/// it.
 ///
-/// One EFI volume holds both signing chains, laid out exactly as the
-/// `2011_2023双证书启动模板` ships them: the shim starts GRUB, GRUB shows a
-/// menu, and each entry chain-loads the boot manager for that chain. So it is
-/// the firmware that chooses a certificate at boot — from a menu — instead of
-/// the tooling choosing a partition up front, and a multi-certificate drive
-/// no longer needs a second EFI volume beside the first.
-///
-/// `ca_2023` and `dual` are the interface's two switches: `dual` is
-/// `多证书支持`, and with it off the one chain `ca_2023` names is written.
-pub fn efi_entries(ca_2023: bool, dual: bool) -> Vec<Entry> {
-    let mut names: Vec<&str> = EFI_SHARED.to_vec();
-    if dual {
-        names.push("2011.efi");
-        names.push("2023.efi");
-    } else {
-        names.push(if ca_2023 { "2023.efi" } else { "2011.efi" });
-    }
+/// FAT32 is case-insensitive, so this names the same directory as [`EFI_BOOT`]
+/// — it is written the way the store writes it so the two are easy to compare
+/// when something stops booting.
+const EFI_IMAGE: &str = r"efi\boot";
 
+/// Files an EFI volume carries whichever chain it is given.
+///
+/// None of them belongs to a certificate: `bcd` is the store the boot manager
+/// reads, `boot.sdi` the ramdisk descriptor beside it, and `boot.stl` the
+/// revocation list it checks. The same bytes go on every volume, which is why
+/// they are described once.
+const EFI_STORE: [&str; 3] = ["bcd", "boot.sdi", "boot.stl"];
+
+/// The files that make the GRUB menu work.
+///
+/// Only the single-partition layout uses these. It has one boot directory for
+/// both chains, so the firmware is given a shim, GRUB and a menu to pick with;
+/// a layout with an EFI volume per chain hands the firmware the chain it wants
+/// directly and needs no menu at all.
+const EFI_MENU: [&str; 3] = ["bootx64.efi", "grubx64.efi", "grub.cfg"];
+
+/// Where an EFI volume keeps the store, as a path inside that volume.
+///
+/// The shared-kernel plan needs this by name because it has to *rewrite* the
+/// store rather than copy it: the second volume's store is aimed at the first
+/// volume's kernel once it is on disk. See [`crate::job::Action::RetargetStore`].
+pub(crate) fn store_path() -> PathBuf {
+    PathBuf::from(EFI_BOOT).join("bcd")
+}
+
+/// Where a store looks for the kernel, spelled the way a store spells it.
+///
+/// `[boot]` — the volume the store itself sits on — is what the template
+/// names, so a volume without a kernel of its own has to be told otherwise.
+pub(crate) fn image_path() -> PathBuf {
+    PathBuf::from(EFI_IMAGE).join("boot.wim")
+}
+
+/// The store's own neighbours, straight out of the template.
+fn store_entries() -> Vec<Entry> {
     let boot = crate::paths::efi_boot_dir();
-    names
+    EFI_STORE
         .into_iter()
-        .map(|name| {
-            Entry::required(
-                boot.join(name),
-                PathBuf::from(r"EFI\BOOT").join(name),
-            )
-        })
+        .map(|name| Entry::required(boot.join(name), PathBuf::from(EFI_BOOT).join(name)))
         .collect()
+}
+
+/// The boot manager for one chain, at the one path firmware reads.
+///
+/// The template ships it under the chain's own name — `2011.efi`, `2023.efi` —
+/// because both chains sit side by side in one directory there. A volume that
+/// carries a single chain has one name it may use instead, and this is it.
+fn boot_manager(ca_2023: bool) -> Entry {
+    Entry::required(
+        crate::paths::uefi_boot_manager(ca_2023),
+        PathBuf::from(EFI_BOOT).join("BOOTX64.EFI"),
+    )
+}
+
+/// The kernel, which the store looks for beside itself rather than beside the
+/// data partition's own copy: the two are different volumes.
+///
+/// It comes from `Bin\boot\BOOT` — one file in one place on the build machine,
+/// however many volumes a particular layout writes it to.
+fn kernel_entry() -> Entry {
+    Entry::required(
+        crate::paths::boot_wim(),
+        PathBuf::from(EFI_IMAGE).join("boot.wim"),
+    )
+}
+
+/// What one EFI volume carries when it is given exactly one chain.
+///
+/// `with_kernel` is false for the second volume of a shared-kernel drive: its
+/// store is repointed at the first volume's copy of the kernel instead, so the
+/// image is written once instead of twice. See [`crate::model::BootPlan`].
+pub fn efi_chain_entries(ca_2023: bool, with_kernel: bool) -> Vec<Entry> {
+    let mut entries = store_entries();
+    entries.push(boot_manager(ca_2023));
+    if with_kernel {
+        entries.push(kernel_entry());
+    }
+    entries
+}
+
+/// What the single-partition layout's boot directory carries.
+///
+/// One directory holds both chains, so the firmware starts the shim, the shim
+/// starts GRUB, and GRUB's menu chain-loads whichever chain the user picks —
+/// the arrangement the template's own `grub.cfg` already describes. There is
+/// no second volume to put the other chain on, which is the whole reason this
+/// layout is the one that needs a menu.
+///
+/// Both chains keep their template names here, because `grub.cfg` names them.
+pub fn efi_menu_entries(certs: crate::model::CertPlan) -> Vec<Entry> {
+    let boot = crate::paths::efi_boot_dir();
+
+    let mut entries: Vec<Entry> = EFI_MENU
+        .into_iter()
+        .map(|name| Entry::required(boot.join(name), PathBuf::from(EFI_BOOT).join(name)))
+        .collect();
+    entries.extend(store_entries());
+    for chain in certs.chains() {
+        let name = if chain { "2023.efi" } else { "2011.efi" };
+        entries.push(Entry::required(
+            boot.join(name),
+            PathBuf::from(EFI_BOOT).join(name),
+        ));
+    }
+    entries.push(kernel_entry());
+    entries
 }
 
 /// Why a copy did not complete.
@@ -280,6 +351,7 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CertPlan;
     use std::fs;
 
     fn sandbox(tag: &str) -> PathBuf {
@@ -455,60 +527,139 @@ mod tests {
     }
 
     #[test]
-    fn the_efi_payload_follows_the_signing_chain() {
-        // Single-certificate builds carry the one chain they name, plus every
-        // file that is not chain-specific.
+    fn an_efi_volume_carries_its_chain_under_the_one_name_firmware_reads() {
+        // The template ships both chains as `2011.efi`/`2023.efi`; a volume
+        // that gets exactly one of them has to rename it, because
+        // `\EFI\BOOT\BOOTX64.EFI` is the only path firmware looks up.
         for (ca_2023, expected) in [(false, "2011.efi"), (true, "2023.efi")] {
-            let entries = efi_entries(ca_2023, false);
-            assert_eq!(entries.len(), EFI_SHARED.len() + 1);
+            let entries = efi_chain_entries(ca_2023, true);
+            assert_eq!(entries.len(), EFI_STORE.len() + 2);
 
-            let chosen = entries.last().unwrap();
+            let manager = entries
+                .iter()
+                .find(|entry| entry.destination == PathBuf::from(r"EFI\BOOT\BOOTX64.EFI"))
+                .expect("the boot manager lands on the path firmware reads");
             assert!(
-                chosen.source.ends_with(expected),
+                manager.source.ends_with(expected),
                 "got {}",
-                chosen.source.display()
-            );
-            assert_eq!(chosen.destination, PathBuf::from(r"EFI\BOOT").join(expected));
-        }
-    }
-
-    #[test]
-    fn a_multi_certificate_build_carries_both_chains_in_one_partition() {
-        // Both chains land in the same boot directory, which is what lets the
-        // layout drop its second EFI volume: the choice moves to GRUB's menu.
-        let entries = efi_entries(true, true);
-        assert_eq!(entries.len(), EFI_SHARED.len() + 2);
-
-        for chain in ["2011.efi", "2023.efi"] {
-            assert!(
-                entries
-                    .iter()
-                    .any(|entry| entry.destination == PathBuf::from(r"EFI\BOOT").join(chain)),
-                "{chain} is missing from the multi-certificate payload"
+                manager.source.display()
             );
         }
     }
 
     #[test]
-    fn every_efi_file_keeps_the_name_the_template_gives_it() {
-        // `grub.cfg` and `bcd` name their neighbours, so a renamed file is a
-        // drive that stops booting. Source stem and destination name have to
-        // agree for every entry, in every combination of the two switches.
-        for ca_2023 in [false, true] {
-            for dual in [false, true] {
-                for entry in efi_entries(ca_2023, dual) {
-                    assert!(entry.required);
-                    assert_eq!(
-                        entry.source.file_name(),
-                        entry.destination.file_name(),
-                        "{} was renamed on the way to {}",
-                        entry.source.display(),
-                        entry.destination.display()
-                    );
-                    assert!(entry.destination.starts_with(r"EFI\BOOT"));
-                }
+    fn an_efi_volume_carries_the_kernel_its_own_store_looks_for() {
+        // The EFI store points at `\efi\boot\boot.wim`, which lives on a
+        // different volume from the data partition's `\BOOT\boot.wim` — so it
+        // has to be written, and it has to come from the one place it lives on
+        // the build machine.
+        let entries = efi_chain_entries(false, true);
+        let kernel = entries
+            .iter()
+            .find(|entry| entry.destination == PathBuf::from(r"efi\boot\boot.wim"))
+            .expect("the kernel is part of an EFI volume");
+        assert!(
+            kernel.source.ends_with(r"boot\BOOT\boot.wim"),
+            "got {}",
+            kernel.source.display()
+        );
+    }
+
+    #[test]
+    fn a_shared_kernel_volume_leaves_the_image_to_the_first_one() {
+        // The whole point of the shared plan: the second volume gets its boot
+        // chain and nothing else, and its store is repointed at the first
+        // volume's copy instead.
+        let entries = efi_chain_entries(true, false);
+        assert_eq!(entries.len(), EFI_STORE.len() + 1);
+        assert!(
+            entries
+                .iter()
+                .all(|entry| !entry.destination.ends_with("boot.wim")),
+            "a shared volume must not carry a kernel of its own"
+        );
+    }
+
+    #[test]
+    fn the_single_partition_layout_carries_both_chains_and_a_menu_to_pick_with() {
+        // One directory, two chains: the shim and GRUB are what stand between
+        // the firmware and the choice, so they travel with it — and no chain
+        // is renamed, because `grub.cfg` names them.
+        for (plan, chains) in [
+            (CertPlan::DefaultPca2011, vec!["2011.efi"]),
+            (CertPlan::NewCa2023, vec!["2023.efi"]),
+            (CertPlan::MultiCert, vec!["2011.efi", "2023.efi"]),
+        ] {
+            let entries = efi_menu_entries(plan);
+            assert_eq!(
+                entries.len(),
+                EFI_MENU.len() + EFI_STORE.len() + chains.len() + 1,
+                "{plan:?}"
+            );
+
+            for chain in &chains {
+                assert!(
+                    entries.iter().any(|entry| {
+                        entry.destination == PathBuf::from(r"EFI\BOOT").join(chain)
+                            && entry.source.file_name() == Some(std::ffi::OsStr::new(chain))
+                    }),
+                    "{chain} is missing or renamed under {plan:?}"
+                );
+            }
+
+            // …and no renamed boot manager competing with the menu.
+            assert!(!entries
+                .iter()
+                .any(|entry| entry.destination == PathBuf::from(r"EFI\BOOT\BOOTX64.EFI")));
+        }
+    }
+
+    #[test]
+    fn every_efi_file_lands_under_the_boot_directory() {
+        // Whatever the layout, nothing may be written outside `\EFI\BOOT`:
+        // firmware looks nowhere else. FAT32 is case-insensitive, so the
+        // store's lower-case spelling of the path names the same directory.
+        for entries in [
+            efi_chain_entries(false, true),
+            efi_chain_entries(true, true),
+            efi_chain_entries(false, false),
+            efi_menu_entries(CertPlan::MultiCert),
+        ] {
+            for entry in entries {
+                assert!(entry.required);
+                assert!(
+                    entry.destination.starts_with(r"EFI\BOOT")
+                        || entry.destination.starts_with(r"efi\boot"),
+                    "{} escapes the boot directory",
+                    entry.destination.display()
+                );
             }
         }
+    }
+
+    #[test]
+    fn the_store_and_the_kernel_are_named_where_they_actually_land() {
+        // The shared-kernel plan rewrites the store in place and points it at
+        // the kernel by name, so these two paths have to be the same ones the
+        // entries above put the files on — a typo here writes a device that
+        // names nothing, and the failure only shows on a machine that boots
+        // from the second volume.
+        let entries = efi_chain_entries(false, true);
+
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.destination == store_path()),
+            "the store is not where `store_path` says: {}",
+            store_path().display()
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.destination == image_path()),
+            "the kernel is not where `image_path` says: {}",
+            image_path().display()
+        );
     }
 
     #[test]

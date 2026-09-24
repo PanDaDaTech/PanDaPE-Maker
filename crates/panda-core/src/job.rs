@@ -23,19 +23,20 @@
 //!
 //! ## Where the files land
 //!
-//! The partition tools hand out drive letters themselves — `diskpart` assigns
-//! them as it creates each volume — so the planner cannot know in advance which
-//! letter the EFI partition will get. Those destinations are therefore written
-//! as [`Volume::Label`] and resolved against the drive list at run time, once
-//! the volume exists.
+//! The data volume is the one the user picked, so it already has a letter and
+//! is named by it. The EFI volumes do not: a finished drive has them hidden,
+//! and a letter for one is exactly what hiding is meant to prevent. They are
+//! therefore named by their place on the disk — `\\.\HarddiskNPartitionM\` —
+//! with the volume label as the fallback for a drive whose disk number is not
+//! known. See [`Volume`].
 
 use crate::device::{self, DriveInfo};
 use crate::error::{self, Failure, Stage};
 use crate::icon::{self, IconTint};
 use crate::iso::{self, IsoRequest};
 use crate::local::{self, BootIdentifiers, LocalModeRequest};
-use crate::model::{FsType, JobKind, PartitionMode};
-use crate::partition::{self, LayoutRequest, ToolPaths, EFI_LABEL};
+use crate::model::{BootPlan, CertPlan, FsType, JobKind, PartitionMode};
+use crate::partition::{self, LayoutRequest, ToolPaths};
 use crate::paths;
 use crate::payload::{self, Entry};
 use crate::process::{self, CommandSpec, Step};
@@ -83,15 +84,50 @@ const VENTOY_POLL: Duration = Duration::from_millis(400);
 pub enum Volume {
     /// A volume that is already mounted, e.g. `E:\`.
     Root(PathBuf),
-    /// A volume identified by its label, found once the partition exists.
+    /// A volume named only by its label, for the case where nothing else can
+    /// identify it — a letter is not guaranteed on a machine that has not
+    /// mounted it, and a partition path needs the disk and index to be known.
     Label(&'static str),
+    /// One partition of a disk, addressed by where it sits rather than by a
+    /// drive letter.
+    ///
+    /// This is the only way to reach a volume that has none: EFI volumes are
+    /// hidden from Windows once the drive is finished, and are never assigned
+    /// a letter while it is being made. [`Volume::resolve`] tries the raw
+    /// partition path first and falls back to the label, so a volume Windows
+    /// happens to have mounted is reached either way.
+    Partition {
+        /// Zero-based physical disk number.
+        disk: i32,
+        /// Zero-based partition index on that disk, the way a layout counts.
+        index: i32,
+        /// The label to fall back on, which is what identifies the chain the
+        /// volume is supposed to be carrying.
+        label: &'static str,
+    },
+}
+
+/// `\\?\HarddiskNPartitionM\` — the kernel's own name for one partition.
+///
+/// Unlike `\\.\E:`, it exists whether or not Windows mounted the volume, which
+/// is what lets a job write to an EFI partition it has just hidden. The
+/// trailing separator is part of the name: it is what makes it a directory.
+fn partition_path(disk: i32, index: i32) -> String {
+    format!(r"\\?\Harddisk{disk}Partition{}\", index + 1)
 }
 
 impl Volume {
-    /// The mount point, looked up on demand for a labelled volume.
+    /// The mount point, looked up on demand for a volume that has none.
     pub fn resolve(&self) -> Result<PathBuf, Failure> {
         match self {
             Volume::Root(root) => Ok(root.clone()),
+            Volume::Partition { disk, index, label } => {
+                let raw = PathBuf::from(partition_path(*disk, *index));
+                if raw.is_dir() {
+                    return Ok(raw);
+                }
+                Volume::Label(*label).resolve()
+            }
             Volume::Label(label) => device::enumerate()
                 .into_iter()
                 .find(|drive| drive.label.eq_ignore_ascii_case(label))
@@ -106,6 +142,20 @@ impl Volume {
                 }),
         }
     }
+
+    /// The disk and the **one-based** partition number, for a volume named by
+    /// its place on a disk.
+    ///
+    /// `diskpart` and `bcdedit` both count a disk's partitions from one, while
+    /// the rest of the program counts from zero because that is how BOOTICE
+    /// addresses them. The translation lives here so no caller has to remember
+    /// which of the two it is holding.
+    pub fn partition_number(&self) -> Option<(i32, i32)> {
+        match self {
+            Volume::Partition { disk, index, .. } => Some((*disk, index + 1)),
+            Volume::Root(_) | Volume::Label(_) => None,
+        }
+    }
 }
 
 // --- requests ---------------------------------------------------------------
@@ -113,17 +163,13 @@ impl Volume {
 /// A fresh layout plus the payload that goes on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Create {
+    /// Everything about the drive: how many volumes, which engine makes them,
+    /// which chains go on them and whether the kernel is shared. The chain
+    /// choice lives here — [`LayoutRequest::certs`] — rather than beside it,
+    /// so the partitions and the files written into them cannot disagree.
     pub layout: LayoutRequest,
     /// Mount point of the data volume, e.g. `E:\`.
     pub data_root: PathBuf,
-    /// Which signing chain the EFI volume leads with, and the one used when
-    /// [`Create::second_certificate`] is off.
-    pub ca_2023: bool,
-    /// Whether both chains are written into the EFI volume.
-    ///
-    /// The two sit side by side in the one boot directory and GRUB offers them
-    /// as a menu, so this costs no partition — see [`payload::efi_entries`].
-    pub second_certificate: bool,
     pub tools: ToolPaths,
     /// The colours the `Autorun.ico` at the root of the data volume is painted
     /// with. See [`IsoRequest::icon`] for why this rides in the request.
@@ -135,10 +181,29 @@ pub struct Create {
 pub struct Upgrade {
     /// The layout already on the drive, which decides where the kernel lives.
     pub layout: PartitionMode,
+    /// Physical disk the prepared drive is on, when the picker has it.
+    ///
+    /// The recorded drive letter is enough to find the data volume but not the
+    /// EFI ones: a finished drive has them hidden and letter-less, so they are
+    /// reached by their position on the disk. When the device is not in the
+    /// list only the label is left to go on, which still works for any drive
+    /// Windows has mounted.
+    pub disk_index: Option<i32>,
+    /// Which chains the drive was built with. An upgrade refreshes the volumes
+    /// that exist; it does not add one the drive was never made with.
+    pub certs: CertPlan,
+    /// Whether the drive shares one kernel between its EFI volumes.
+    ///
+    /// A shared drive needs refreshing the same way it was built: the second
+    /// volume's store is rewritten from the template, which points at a kernel
+    /// beside itself, so it has to be aimed at the first volume again.
+    pub boot_plan: BootPlan,
     pub data_root: PathBuf,
-    pub ca_2023: bool,
     /// Also drop a fresh `加载外置设置.wcs` on the data volume.
     pub refresh_external_config: bool,
+    /// The tools an upgrade needs. Only the shared plan uses them, for the
+    /// store rewrite above.
+    pub tools: ToolPaths,
 }
 
 /// Rewriting the boot files without touching the partitions.
@@ -246,6 +311,32 @@ pub enum Action {
         path: PathBuf,
         contents: String,
     },
+    /// Aim one EFI volume's store at the kernel another volume holds.
+    ///
+    /// A store names its kernel by volume — `ramdisk=[C:]\efi\boot\boot.wim` —
+    /// so a volume that is handed a signing chain without a kernel beside it is
+    /// handed a store that points at itself and finds nothing there. This is
+    /// what the shared plan does about that. See [`BootPlan::Shared`].
+    ///
+    /// It is an action rather than a [`Step`] because the two things it needs
+    /// only exist once the drive does: the drive letters that let `bcdedit`
+    /// name a volume at all, taken on loan for the length of the rewrite, and
+    /// the identifier of the store's own boot entry, read out of the store
+    /// rather than assumed.
+    RetargetStore {
+        caption: &'static str,
+        /// The volume whose kernel is being reused, and where that kernel sits
+        /// inside it, spelled the way a store spells it.
+        kernel: Volume,
+        kernel_image: PathBuf,
+        /// The volume whose store is rewritten, and where that store sits
+        /// inside it.
+        store: Volume,
+        store_path: PathBuf,
+        /// `diskpart` lends the letters; `bcdedit` rewrites the store and is a
+        /// system tool rather than one of ours.
+        tools: ToolPaths,
+    },
 }
 
 impl Action {
@@ -258,6 +349,7 @@ impl Action {
             | Action::Image { caption, .. }
             | Action::Remove { caption, .. }
             | Action::Autorun { caption, .. }
+            | Action::RetargetStore { caption, .. }
             | Action::WriteFile { caption, .. } => caption.to_string(),
             Action::Ventoy(_) => "正在更新 Ventoy 组件".to_string(),
             Action::LocalInstall(_) => "正在写入启动项".to_string(),
@@ -276,6 +368,9 @@ impl Action {
             // the same thing a copy failure is and reports the same code.
             Action::Autorun { .. } => Stage::CopyFiles,
             Action::Replace { .. } => Stage::WriteBoot,
+            // Aiming a store is writing the boot path, and fails for the same
+            // reasons a boot manager that will not install does.
+            Action::RetargetStore { .. } => Stage::WriteBoot,
             Action::Image { .. } => Stage::BuildImage,
             Action::Ventoy(_) => Stage::WriteBoot,
             Action::LocalInstall(_) => Stage::RegisterBoot,
@@ -366,7 +461,8 @@ pub fn plan(request: &Request) -> Result<Vec<Action>, Failure> {
 }
 
 fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
-    let mut actions: Vec<Action> = partition::plan(&create.layout, &create.tools)?
+    let layout = &create.layout;
+    let mut actions: Vec<Action> = partition::plan(layout, &create.tools)?
         .into_iter()
         .map(Action::Run)
         .collect();
@@ -386,21 +482,105 @@ fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
         tint: create.icon,
     });
 
-    // The single-partition layout boots straight from the data volume and has
-    // no EFI volume at all.
-    if !matches!(create.layout.mode, PartitionMode::Single) {
-        // One volume and one copy, whichever certificates were asked for: both
-        // chains live in the same boot directory and GRUB picks between them
-        // at boot. Writing the second chain no longer means writing to a
-        // second partition.
-        actions.push(Action::Copy {
-            caption: "写入 EFI 引导文件",
-            entries: payload::efi_entries(create.ca_2023, create.second_certificate),
-            volume: Volume::Label(EFI_LABEL),
-        });
-    }
+    actions.extend(efi_actions(layout, &create.data_root, &create.tools));
 
     Ok(actions)
+}
+
+/// The copies that put the boot files on the volumes the layout made.
+///
+/// The two shapes are genuinely different, which is why this branches rather
+/// than looping. A layout with EFI volumes gives each signing chain a volume
+/// of its own, addressed by its place on the disk because it never gets a
+/// drive letter; the single-partition layout keeps both chains in the data
+/// volume's one boot directory and hands the firmware a menu to choose with,
+/// because there is nowhere else for them to go.
+fn efi_actions(layout: &LayoutRequest, data_root: &Path, tools: &ToolPaths) -> Vec<Action> {
+    if !layout.mode.has_efi_volume() {
+        return vec![Action::Copy {
+            caption: "写入 EFI 引导文件",
+            entries: payload::efi_menu_entries(layout.certs),
+            volume: Volume::Root(data_root.to_path_buf()),
+        }];
+    }
+
+    let labels = layout.efi_labels();
+    let chains = layout.certs.chains();
+    let shared = shares_kernel(layout.boot_plan, chains.len());
+
+    let mut actions: Vec<Action> = chains
+        .into_iter()
+        .enumerate()
+        .map(|(index, ca_2023)| Action::Copy {
+            caption: if ca_2023 {
+                "写入 EFI 引导文件（2023）"
+            } else {
+                "写入 EFI 引导文件（2011）"
+            },
+            // Only the first volume carries the kernel unless every volume is
+            // meant to boot on its own.
+            entries: payload::efi_chain_entries(ca_2023, index == 0 || !shared),
+            volume: Volume::Partition {
+                disk: layout.disk_index,
+                index: index as i32 + 1,
+                label: labels[index],
+            },
+        })
+        .collect();
+
+    // A shared drive's second volume was handed a store and no kernel, so it is
+    // aimed at the first volume's copy. This runs after the copies rather than
+    // before them, because it rewrites what the copy has just put down.
+    if shared {
+        actions.push(retarget(
+            Volume::Partition {
+                disk: layout.disk_index,
+                index: 1,
+                label: labels[0],
+            },
+            Volume::Partition {
+                disk: layout.disk_index,
+                index: 2,
+                label: labels[1],
+            },
+            tools,
+        ));
+    }
+
+    actions
+}
+
+/// The action that aims a later EFI volume's store at the first one's kernel.
+fn retarget(kernel: Volume, store: Volume, tools: &ToolPaths) -> Action {
+    Action::RetargetStore {
+        caption: "指向共享内核",
+        kernel,
+        kernel_image: payload::image_path(),
+        store,
+        store_path: payload::store_path(),
+        tools: tools.clone(),
+    }
+}
+
+/// Whether the choice leaves the kernel on the first EFI volume alone.
+///
+/// A second volume is the whole point: with one chain there is nothing to
+/// share with, so the choice means nothing and the kernel goes where it always
+/// goes.
+fn shares_kernel(boot_plan: BootPlan, chains: usize) -> bool {
+    !boot_plan.writes_kernel_to_every_volume() && chains > 1
+}
+
+/// One EFI volume of a disk whose number may not be known.
+///
+/// A fresh layout always knows it — the user picked the device a moment ago —
+/// while an upgrade runs off the recorded drive letter and may not. Falling
+/// back to the label costs a lookup and still finds the volume.
+fn efi_volume(disk: Option<i32>, index: i32, label: &'static str) -> Volume {
+    match disk {
+        Some(disk) => Volume::Partition { disk, index, label },
+        None => Volume::Label(label),
+    }
 }
 
 fn plan_upgrade(upgrade: &Upgrade) -> Result<Vec<Action>, Failure> {
@@ -421,6 +601,41 @@ fn plan_upgrade(upgrade: &Upgrade) -> Result<Vec<Action>, Failure> {
         entries: payload::boot_entries(),
         volume: Volume::Root(upgrade.data_root.clone()),
     }];
+
+    // The EFI volumes carry the other half of the boot files, and they are the
+    // half an upgrade used to miss: they hold the boot manager for their own
+    // signing chain and the store that points the firmware at the kernel.
+    // They are reached by position, because a finished drive has them hidden
+    // and Windows never gave them a letter.
+    if upgrade.layout.has_efi_volume() {
+        // `certs` describes the drive as it was built, so a chain that was
+        // never written has no volume to refresh and none is invented here.
+        let labels = partition::efi_labels(upgrade.certs);
+        for (position, ca_2023) in upgrade.certs.chains().into_iter().enumerate() {
+            let with_kernel = position == 0 || upgrade.boot_plan.writes_kernel_to_every_volume();
+            actions.push(Action::Copy {
+                caption: if ca_2023 {
+                    "更新 EFI 引导文件（2023）"
+                } else {
+                    "更新 EFI 引导文件（2011）"
+                },
+                entries: payload::efi_chain_entries(ca_2023, with_kernel),
+                volume: efi_volume(upgrade.disk_index, position as i32 + 1, labels[position]),
+            });
+        }
+
+        // A shared drive is refreshed into the shape it was built in. The copy
+        // above has just put the template's store back on the second volume,
+        // and that store points at the volume it sits on — which is the one
+        // volume on the drive without a kernel on it.
+        if shares_kernel(upgrade.boot_plan, labels.len()) {
+            actions.push(retarget(
+                efi_volume(upgrade.disk_index, 1, labels[0]),
+                efi_volume(upgrade.disk_index, 2, labels[1]),
+                &upgrade.tools,
+            ));
+        }
+    }
 
     if upgrade.refresh_external_config {
         actions.push(Action::Replace {
@@ -590,6 +805,14 @@ fn run_action(
             })?;
             Ok(())
         }
+        Action::RetargetStore {
+            kernel,
+            kernel_image,
+            store,
+            store_path,
+            tools,
+            ..
+        } => run_retarget(kernel, kernel_image, store, store_path, tools, job),
         Action::Image {
             command, digest, ..
         } => {
@@ -646,6 +869,292 @@ fn run_step(step: &Step, job: JobKind) -> Result<(), Failure> {
         code_for(job, step.stage),
         describe_failure(step.label, &output),
     ))
+}
+
+// --- aiming a store at another volume's kernel ------------------------------
+
+/// Takes the drive letters a rewrite needs, aims the store at the kernel, and
+/// gives the letters back.
+///
+/// The giving back is not conditional. A letter left on a partition that is
+/// about to be hidden is a volume the user watches appear and then wonders
+/// about, and a rewrite that failed is not a reason to leave one there.
+fn run_retarget(
+    kernel: &Volume,
+    kernel_image: &Path,
+    store: &Volume,
+    store_path: &Path,
+    tools: &ToolPaths,
+    job: JobKind,
+) -> Result<(), Failure> {
+    let mut lender = LetterLender::new(&tools.diskpart);
+    let outcome = aim_store(
+        &mut lender,
+        kernel,
+        kernel_image,
+        store,
+        store_path,
+        tools,
+        job,
+    );
+    lender.give_back(job);
+    outcome
+}
+
+/// The drive letters currently on loan, and the partitions they came from.
+///
+/// A struct rather than a bare `Vec` so that nothing can borrow a letter
+/// without the caller having something to hand back at the end: every mount
+/// goes through [`LetterLender::mount`], which either uses a letter the volume
+/// already has or takes one and records where from.
+struct LetterLender<'a> {
+    /// `diskpart`, which lends them.
+    diskpart: &'a Path,
+    /// The free letters, in the order they should be taken.
+    spare: Vec<char>,
+    /// Each loan, as the disk and one-based partition it was made to.
+    lent: Vec<(i32, i32, char)>,
+}
+
+impl<'a> LetterLender<'a> {
+    fn new(diskpart: &'a Path) -> Self {
+        Self {
+            diskpart,
+            spare: spare_letters(),
+            lent: Vec::new(),
+        }
+    }
+
+    /// The root of `volume`, borrowing a letter when it has none.
+    fn mount(&mut self, volume: &Volume, job: JobKind) -> Result<PathBuf, Failure> {
+        match volume {
+            Volume::Root(root) => Ok(root.clone()),
+            // A volume Windows has already mounted is used where it stands, so
+            // the letter the user knows it by is the one that gets written.
+            Volume::Label(label) => Volume::Label(*label).resolve(),
+            Volume::Partition { .. } => {
+                let (disk, partition) = volume
+                    .partition_number()
+                    .expect("the arm above is the only one with a place on a disk");
+                let letter = self.spare.pop().ok_or_else(|| {
+                    failure(
+                        code_for(job, Stage::WriteBoot),
+                        format!("没有空闲的盘符可以借给第 {partition} 分区，请先断开一两个网络驱动器再试"),
+                    )
+                })?;
+                let step = partition::lend_letter(self.diskpart, disk, partition, letter);
+                run_step(&step, job)?;
+                self.lent.push((disk, partition, letter));
+                Ok(PathBuf::from(format!("{letter}:\\")))
+            }
+        }
+    }
+
+    /// Hands every letter back, newest first.
+    fn give_back(&mut self, job: JobKind) {
+        for (disk, partition, letter) in std::mem::take(&mut self.lent).into_iter().rev() {
+            let step = partition::return_letter(self.diskpart, disk, partition, letter);
+            // A letter that will not come back is not worth failing a job over:
+            // the drive boots either way, and one can be removed by hand.
+            let _ = run_step(&step, job);
+        }
+    }
+}
+
+/// Points one store at the kernel another volume holds.
+fn aim_store(
+    lender: &mut LetterLender<'_>,
+    kernel: &Volume,
+    kernel_image: &Path,
+    store: &Volume,
+    store_path: &Path,
+    tools: &ToolPaths,
+    job: JobKind,
+) -> Result<(), Failure> {
+    let kernel_root = lender.mount(kernel, job)?;
+    let store_root = lender.mount(store, job)?;
+
+    // Nothing may be pointed at a kernel that is not there. Checking beats
+    // trusting the plan: the two volumes are written in one order and aimed in
+    // another, and getting that wrong is a drive that only fails once someone
+    // tries to boot it.
+    let image = kernel_root.join(kernel_image);
+    if !image.is_file() {
+        return Err(failure(
+            code_for(job, Stage::WriteBoot),
+            format!("共享内核的卷上没有 {}，无法指向它", image.display()),
+        ));
+    }
+    let kernel_letter = root_letter(&kernel_root)?;
+    let store_file = store_root.join(store_path);
+
+    let report = process::run(&bcdedit_query(&tools.bcdedit, &store_file));
+    if !report.started || report.exit_code != 0 {
+        return Err(failure(
+            code_for(job, Stage::WriteBoot),
+            describe_failure("无法读取 EFI 启动存储", &report),
+        ));
+    }
+
+    let entries = boot_entries_in(&report.output);
+    if entries.is_empty() {
+        return Err(failure(
+            code_for(job, Stage::WriteBoot),
+            format!(
+                "{} 里没有可以指向的启动项，无法共享内核",
+                store_file.display()
+            ),
+        ));
+    }
+
+    let commands = retarget_commands(&tools.bcdedit, &store_file, &entries, kernel_letter, kernel_image);
+    for command in commands {
+        let output = process::run(&command);
+        if !output.started || output.exit_code != 0 {
+            return Err(failure(
+                code_for(job, Stage::WriteBoot),
+                describe_failure("指向共享内核失败", &output),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// The letters nothing is using, in the order they should be taken.
+///
+/// From `Z` down, because the letters a user is likeliest to have plans for
+/// are the ones near the front, and one of these sits on a hidden partition
+/// for a second or two at most.
+fn spare_letters() -> Vec<char> {
+    let taken: Vec<char> = device::enumerate()
+        .into_iter()
+        .map(|drive| drive.letter)
+        .collect();
+
+    ('D'..='Z')
+        .rev()
+        .filter(|letter| !taken.iter().any(|used| used.eq_ignore_ascii_case(letter)))
+        .collect()
+}
+
+/// The letter a volume is mounted at — `E:\` gives `E`.
+fn root_letter(root: &Path) -> Result<char, Failure> {
+    root.to_string_lossy()
+        .chars()
+        .next()
+        .filter(|letter| letter.is_ascii_alphabetic())
+        .ok_or_else(|| {
+            failure(
+                "PD-1007",
+                format!("无法确定 {} 的盘符，不能把它写进启动存储", root.display()),
+            )
+        })
+}
+
+/// `bcdedit /store <store> /enum osloader`.
+fn bcdedit_query(bcdedit: &Path, store: &Path) -> CommandSpec {
+    CommandSpec::new(bcdedit)
+        .args(["/store"])
+        .arg(store)
+        .args(["/enum", "osloader"])
+}
+
+/// The `bcdedit` calls that aim a store at another volume's kernel.
+///
+/// Two per boot entry — the firmware reads one and Windows re-reads the other,
+/// and a store carrying one but not the other boots once and then stops — plus
+/// one for the ramdisk options, which say where the descriptor beside the
+/// kernel is read from. The path in each one stays exactly as the template
+/// spells it; only the volume in front of it changes.
+///
+/// The options are named as `{ramdiskoptions}` rather than by the GUID that
+/// follows the comma in the store. That name is one of `bcdedit`'s own
+/// aliases, it always resolves to the options object beside the entry, and
+/// using it means not reading a GUID out of the report only to paste it back
+/// in.
+fn retarget_commands(
+    bcdedit: &Path,
+    store: &Path,
+    entries: &[String],
+    kernel_letter: char,
+    kernel_image: &Path,
+) -> Vec<CommandSpec> {
+    let demand = format!(r"ramdisk=[{kernel_letter}:]\{}", kernel_image.display());
+    let mut commands = Vec::new();
+
+    for entry in entries {
+        for field in ["device", "osdevice"] {
+            commands.push(
+                CommandSpec::new(bcdedit)
+                    .args(["/store"])
+                    .arg(store)
+                    .args(["/set"])
+                    .arg(entry)
+                    .args([field, demand.as_str()]),
+            );
+        }
+    }
+
+    commands.push(
+        CommandSpec::new(bcdedit)
+            .args(["/store"])
+            .arg(store)
+            .args(["/set", "{ramdiskoptions}", "ramdisksdidevice"])
+            .arg(format!("partition={kernel_letter}:")),
+    );
+
+    commands
+}
+
+/// The boot entries a store holds, read out of `bcdedit /enum osloader`.
+///
+/// The report is localized — `标识符` on a Chinese machine, `identifier`
+/// elsewhere — so the field names cannot be what this goes by. Every entry is
+/// printed as a block under a line of dashes and the identifier opens the
+/// block, which leaves the separator and the *shape* of the value as the two
+/// things that hold in any language.
+fn boot_entries_in(report: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut opening_line = false;
+
+    for line in report.lines() {
+        let trimmed = line.trim();
+        if is_rule(trimmed) {
+            opening_line = true;
+            continue;
+        }
+        if !opening_line || trimmed.is_empty() {
+            continue;
+        }
+        // Only the first line of a block is the identifier. Everything after
+        // it — the device, the description — names other objects, and aiming
+        // the kernel at one of those would be aiming it at nothing.
+        opening_line = false;
+        if let Some(identifier) = trailing_identifier(trimmed) {
+            if !entries.contains(&identifier) {
+                entries.push(identifier);
+            }
+        }
+    }
+
+    entries
+}
+
+/// The line of dashes `bcdedit` prints above every entry.
+fn is_rule(line: &str) -> bool {
+    line.len() >= 5 && line.chars().all(|character| character == '-')
+}
+
+/// The `{...}` a line ends with, when it is a boot entry's own identifier.
+///
+/// `{bootmgr}` and `{ramdiskoptions}` are aliases rather than entries, and
+/// neither can be aimed at a kernel, so a value without the dashes of a GUID
+/// is not one of these.
+fn trailing_identifier(line: &str) -> Option<String> {
+    let last = line.split_whitespace().next_back()?;
+    let inner = last.strip_prefix('{')?.strip_suffix('}')?;
+    (!inner.is_empty() && inner.contains('-')).then(|| last.to_string())
 }
 
 /// A one-line explanation that prefers what the tool actually said.
@@ -923,14 +1432,16 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
                 preferences.effective_fs(),
                 preferences.usb_label.clone(),
             )
-            .with_boot_type(preferences.boot_type);
+            .with_boot_type(preferences.boot_type)
+            .with_engine(preferences.effective_engine())
+            .with_certs(preferences.cert_plan)
+            .with_boot_plan(preferences.effective_boot_plan())
+            // The payload engines divide the disk up by its own size instead of
+            // shrinking what is on it, so they are told the capacity here; the
+            // `diskpart` engine ignores it.
+            .with_disk_size(device.total_bytes / (1024 * 1024));
 
             Ok(Request::Create(Box::new(Create {
-                second_certificate: matches!(
-                    preferences.cert_plan,
-                    crate::model::CertPlan::MultiCert
-                ),
-                ca_2023: preferences.cert_plan.includes_2023(),
                 layout,
                 data_root: volume_root(device),
                 tools: ToolPaths::bundled(),
@@ -950,9 +1461,22 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
             let layout = inputs.state.prepared_mode.unwrap_or(preferences.partition_mode);
             Ok(Request::Upgrade(Box::new(Upgrade {
                 layout,
+                // The picker may hold nothing — an upgrade runs off the
+                // recorded letter — so the disk number is optional.
+                disk_index: inputs
+                    .device
+                    .map(|device| device.physical_disk)
+                    .filter(|disk| *disk >= 0),
+                // What the drive was built with, which is what its volumes
+                // hold — not what the form is set to now.
+                certs: inputs.state.prepared_cert.unwrap_or(preferences.cert_plan),
+                boot_plan: inputs
+                    .state
+                    .prepared_boot_plan
+                    .unwrap_or(BootPlan::Independent),
                 data_root: prepared_root(inputs, layout)?,
-                ca_2023: preferences.cert_plan.includes_2023(),
                 refresh_external_config: true,
+                tools: ToolPaths::bundled(),
             })))
         }
 
@@ -1185,16 +1709,53 @@ mod tests {
     }
 
     fn create_request(mode: PartitionMode) -> Request {
-        let layout =
-            LayoutRequest::new(3, mode, FsType::Fat32, "PanDaPE-USB").with_boot_type(BootType::UsbHdd);
+        create_with(
+            LayoutRequest::new(3, mode, FsType::Fat32, "PanDaPE-USB")
+                .with_boot_type(BootType::UsbHdd)
+                .with_disk_size(32 * 1024),
+        )
+    }
+
+    fn create_with(layout: LayoutRequest) -> Request {
         Request::Create(Box::new(Create {
             layout,
             data_root: PathBuf::from(r"E:\"),
-            ca_2023: false,
-            second_certificate: false,
             tools: ToolPaths::bundled(),
             icon: IconTint::default(),
         }))
+    }
+
+    /// Every volume the plan copies boot files onto, in order.
+    fn copy_volumes(actions: &[Action]) -> Vec<Volume> {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Copy { volume, .. } => Some(volume.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The entry list of one copy, found by the caption the progress line
+    /// shows — the copies onto the data and EFI volumes are the same shape, so
+    /// the volume alone does not tell them apart.
+    fn entries_captioned<'a>(actions: &'a [Action], caption: &str) -> &'a [Entry] {
+        actions
+            .iter()
+            .find_map(|action| match action {
+                Action::Copy {
+                    caption: text,
+                    entries,
+                    ..
+                } if *text == caption => Some(entries.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no copy captioned {caption}"))
+    }
+
+    /// Whether any copy carries a source with this file name.
+    fn copies_any(entries: &[Entry], name: &str) -> bool {
+        entries.iter().any(|entry| entry.source.ends_with(name))
     }
 
     /// The stage each action belongs to, in order — the shape a plan test reads.
@@ -1242,7 +1803,16 @@ mod tests {
             .collect();
         assert_eq!(
             volumes,
-            vec![&Volume::Root(PathBuf::from(r"E:\")), &Volume::Label("EFI")]
+            vec![
+                &Volume::Root(PathBuf::from(r"E:\")),
+                // The EFI volume is reached by its place on the disk: it is
+                // hidden by the time the copy runs, so it has no drive letter.
+                &Volume::Partition {
+                    disk: 3,
+                    index: 1,
+                    label: "EFI2011",
+                },
+            ]
         );
 
         // The data volume gets the drive's picture, and only the data volume:
@@ -1260,99 +1830,389 @@ mod tests {
     #[test]
     fn the_single_partition_layout_has_no_efi_volume() {
         let actions = plan(&create_request(PartitionMode::Single)).unwrap();
-        assert!(
-            !actions.iter().any(|action| matches!(
-                action,
-                Action::Copy {
-                    volume: Volume::Label(_),
-                    ..
-                }
-            )),
-            "a single-partition stick boots from the data volume: {:?}",
-            captions(&actions)
-        );
+
+        // One volume for everything: the boot files live inside the data
+        // partition, so no copy is addressed by disk position or by label.
+        for volume in copy_volumes(&actions) {
+            assert_eq!(volume, Volume::Root(PathBuf::from(r"E:\")));
+        }
+
+        // What goes there is the menu — one directory holding a chain and the
+        // shim and GRUB that start it — because a layout with one volume has
+        // no partition for the firmware to be pointed at instead.
+        let menu = entries_captioned(&actions, "写入 EFI 引导文件");
+        assert!(copies_any(menu, "grub.cfg"));
+        assert!(copies_any(menu, "grubx64.efi"));
     }
 
     #[test]
-    fn the_multi_certificate_layout_writes_both_chains_to_one_efi_volume() {
-        // Both chains land in the one EFI volume, so the plan copies to a
-        // single label instead of growing a partition for the second chain.
-        let layout = LayoutRequest::new(3, PartitionMode::Triple, FsType::Fat32, "PanDaPE-USB");
-        let request = Request::Create(Box::new(Create {
-            layout,
-            data_root: PathBuf::from(r"E:\"),
-            ca_2023: true,
-            second_certificate: true,
-            tools: ToolPaths::bundled(),
-            icon: IconTint::default(),
-        }));
+    fn each_certificate_chain_gets_a_volume_of_its_own() {
+        // The whole point of 多证书支持: two chains, two partitions, and the
+        // firmware picks one by picking a partition rather than from a menu.
+        let actions = plan(&create_with(
+            LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+                .with_disk_size(32 * 1024)
+                .with_certs(CertPlan::MultiCert),
+        ))
+        .unwrap();
 
-        let actions = plan(&request).unwrap();
-        let labels: Vec<&'static str> = actions
-            .iter()
-            .filter_map(|action| match action {
-                Action::Copy {
-                    volume: Volume::Label(label),
-                    ..
-                } => Some(*label),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(labels, vec![EFI_LABEL]);
+        assert_eq!(
+            copy_volumes(&actions),
+            vec![
+                Volume::Root(PathBuf::from(r"E:\")),
+                Volume::Partition {
+                    disk: 3,
+                    index: 1,
+                    label: "EFI2011",
+                },
+                Volume::Partition {
+                    disk: 3,
+                    index: 2,
+                    label: "EFI2023",
+                },
+            ]
+        );
 
-        let efi = actions
-            .iter()
-            .find_map(|action| match action {
-                Action::Copy {
-                    volume: Volume::Label(EFI_LABEL),
-                    entries,
-                    ..
-                } => Some(entries),
-                _ => None,
-            })
-            .expect("the EFI volume is written");
-
-        for chain in ["2011.efi", "2023.efi"] {
+        // Each volume gets its own chain's boot manager and nothing of the
+        // other's, and each carries a kernel of its own.
+        for (caption, wanted, unwanted) in [
+            ("写入 EFI 引导文件（2011）", "2011.efi", "2023.efi"),
+            ("写入 EFI 引导文件（2023）", "2023.efi", "2011.efi"),
+        ] {
+            let entries = entries_captioned(&actions, caption);
+            assert!(copies_any(entries, wanted), "{wanted} is missing");
+            assert!(!copies_any(entries, unwanted), "{unwanted} should not be here");
             assert!(
-                efi.iter().any(|entry| entry.source.ends_with(chain)),
-                "{chain} is missing from the EFI copy: {:?}",
-                efi.iter().map(|entry| entry.source.clone()).collect::<Vec<_>>()
+                copies_any(entries, "boot.wim"),
+                "an independent volume carries its own kernel"
             );
         }
     }
 
     #[test]
-    fn the_single_certificate_layout_writes_only_the_chain_it_chose() {
-        // The switch has to mean something: with 多证书支持 off, the chain
-        // `ca_2023` did not name must not be on the volume at all.
-        for (ca_2023, wanted, unwanted) in [(false, "2011.efi", "2023.efi"), (true, "2023.efi", "2011.efi")] {
-            let layout = LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB");
-            let request = Request::Create(Box::new(Create {
-                layout,
-                data_root: PathBuf::from(r"E:\"),
-                ca_2023,
-                second_certificate: false,
-                tools: ToolPaths::bundled(),
-                icon: IconTint::default(),
-            }));
+    fn a_shared_kernel_is_written_to_one_volume_only() {
+        let actions = plan(&create_with(
+            LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+                .with_disk_size(32 * 1024)
+                .with_certs(CertPlan::MultiCert)
+                .with_boot_plan(BootPlan::Shared),
+        ))
+        .unwrap();
 
-            let actions = plan(&request).unwrap();
-            let efi = actions
-                .iter()
-                .find_map(|action| match action {
-                    Action::Copy {
-                        volume: Volume::Label(EFI_LABEL),
-                        entries,
-                        ..
-                    } => Some(entries),
-                    _ => None,
-                })
-                .expect("the EFI volume is written");
+        // The second volume's store is pointed at the first volume's kernel, so
+        // a copy of it there would be several hundred megabytes of dead weight
+        // — and the size it is created at is what tells the two arrangements
+        // apart when the drive is read back later.
+        assert!(copies_any(
+            entries_captioned(&actions, "写入 EFI 引导文件（2011）"),
+            "boot.wim"
+        ));
+        assert!(!copies_any(
+            entries_captioned(&actions, "写入 EFI 引导文件（2023）"),
+            "boot.wim"
+        ));
+    }
 
-            assert!(efi.iter().any(|entry| entry.source.ends_with(wanted)));
+    #[test]
+    fn a_shared_drive_aims_its_second_store_at_the_first_volume() {
+        let actions = plan(&create_with(
+            LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+                .with_disk_size(32 * 1024)
+                .with_certs(CertPlan::MultiCert)
+                .with_boot_plan(BootPlan::Shared),
+        ))
+        .unwrap();
+
+        let (kernel, store, image, store_path) = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::RetargetStore {
+                    kernel,
+                    store,
+                    kernel_image,
+                    store_path,
+                    ..
+                } => Some((kernel, store, kernel_image, store_path)),
+                _ => None,
+            })
+            .expect("a shared drive has to point its second volume somewhere");
+
+        // The kernel stays on the first volume and the store that gets
+        // rewritten is the second — the order the chains were written in, which
+        // is what ties `EFI2011` to the volume holding the kernel.
+        assert_eq!(
+            kernel,
+            &Volume::Partition {
+                disk: 3,
+                index: 1,
+                label: "EFI2011",
+            }
+        );
+        assert_eq!(
+            store,
+            &Volume::Partition {
+                disk: 3,
+                index: 2,
+                label: "EFI2023",
+            }
+        );
+
+        // The two names are the ones the copies above have just written, so the
+        // store can point at a kernel that is really there.
+        assert_eq!(image, &payload::image_path());
+        assert_eq!(store_path, &payload::store_path());
+
+        // And it runs last, because it rewrites what the second copy put down.
+        assert!(matches!(
+            actions.last(),
+            Some(Action::RetargetStore { .. })
+        ));
+        assert_eq!(actions.last().unwrap().stage(), Stage::WriteBoot);
+    }
+
+    #[test]
+    fn a_drive_with_nothing_to_share_never_rewrites_a_store() {
+        let without = |boot_plan, certs| {
+            plan(&create_with(
+                LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+                    .with_disk_size(32 * 1024)
+                    .with_certs(certs)
+                    .with_boot_plan(boot_plan),
+            ))
+            .unwrap()
+        };
+
+        let aims_at_a_store =
+            |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::RetargetStore { .. }));
+
+        // Every volume carries its own kernel, so every store points at the
+        // volume it sits on and none of them needs aiming anywhere.
+        assert!(!aims_at_a_store(&without(BootPlan::Independent, CertPlan::MultiCert)));
+        // One chain means one EFI volume, so there is nothing to share with and
+        // the choice means nothing.
+        assert!(!aims_at_a_store(&without(BootPlan::Shared, CertPlan::DefaultPca2011)));
+        // A layout whose boot files live inside the data partition has no
+        // volume of its own to point at either.
+        let menu = plan(&create_with(
+            LayoutRequest::new(3, PartitionMode::Single, FsType::Fat32, "PanDaPE-USB")
+                .with_disk_size(32 * 1024)
+                .with_certs(CertPlan::MultiCert)
+                .with_boot_plan(BootPlan::Shared),
+        ))
+        .unwrap();
+        assert!(!aims_at_a_store(&menu));
+    }
+
+    #[test]
+    fn an_upgrade_refreshes_a_shared_drive_back_into_its_own_shape() {
+        // The refresh copies the template's store onto the second volume, and
+        // that store points at the volume it sits on — the one volume on the
+        // drive without a kernel. So the refresh has to aim it again, or a
+        // shared drive stops booting the first time it is upgraded.
+        let actions = plan(&Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Double,
+            disk_index: None,
+            certs: CertPlan::MultiCert,
+            boot_plan: BootPlan::Shared,
+            data_root: PathBuf::from(r"E:\"),
+            refresh_external_config: false,
+            tools: ToolPaths::bundled(),
+        })))
+        .unwrap();
+
+        let (kernel, store) = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::RetargetStore { kernel, store, .. } => Some((kernel, store)),
+                _ => None,
+            })
+            .expect("a shared drive has to be aimed on the way back in too");
+        // The drive letter is all an upgrade has, so the volumes are named by
+        // their labels — the one thing on them that survives being hidden.
+        assert_eq!(kernel, &Volume::Label("EFI2011"));
+        assert_eq!(store, &Volume::Label("EFI2023"));
+    }
+
+    #[test]
+    fn the_boot_entries_are_read_out_of_a_report_in_any_language() {
+        // `bcdedit` prints localized field names, so neither the heading above
+        // an entry nor the name of its identifier field is what the reader can
+        // go by. These are the two shapes the same report takes.
+        let chinese = "Windows 启动加载器\r\n\
+             --------------------\r\n\
+             标识符                  {7a1b2c3d-4e5f-6789-abcd-ef0123456789}\r\n\
+             device                  ramdisk=[C:]\\efi\\boot\\boot.wim,{7619dcc8-fafe-11d9-b411-000476eba25f}\r\n\
+             description             Windows PE\r\n\
+             \r\n\
+             Windows 启动加载器\r\n\
+             --------------------\r\n\
+             标识符                  {9f8e7d6c-5b4a-3210-fedc-ba9876543210}\r\n\
+             device                  partition=C:\r\n";
+
+        assert_eq!(
+            boot_entries_in(chinese),
+            vec![
+                "{7a1b2c3d-4e5f-6789-abcd-ef0123456789}".to_string(),
+                "{9f8e7d6c-5b4a-3210-fedc-ba9876543210}".to_string(),
+            ]
+        );
+
+        let english = "Windows Boot Loader\r\n\
+                       -------------------\r\n\
+                       identifier              {7a1b2c3d-4e5f-6789-abcd-ef0123456789}\r\n\
+                       device                  ramdisk=[C:]\\efi\\boot\\boot.wim,{7619dcc8-fafe-11d9-b411-000476eba25f}\r\n";
+        assert_eq!(
+            boot_entries_in(english),
+            vec!["{7a1b2c3d-4e5f-6789-abcd-ef0123456789}".to_string()]
+        );
+
+        // The ramdisk options a `device` line names are an alias, not an entry,
+        // and aiming a kernel at one would be aiming it at nothing — which is
+        // why the reader stops at the first line of each block.
+        assert!(!boot_entries_in(english)
+            .iter()
+            .any(|entry| entry.contains("7619dcc8")));
+
+        // A store with no entry in it is one nothing can be aimed at, and that
+        // has to be distinguishable from a store that could not be read.
+        assert!(boot_entries_in("Windows 启动管理器\r\n--------------------\r\n").is_empty());
+        assert!(boot_entries_in("").is_empty());
+    }
+
+    #[test]
+    fn aiming_a_store_rewrites_both_devices_and_the_ramdisk_volume() {
+        let store = PathBuf::from(r"Y:\EFI\BOOT\bcd");
+        let identifier = "{7a1b2c3d-4e5f-6789-abcd-ef0123456789}".to_string();
+        let commands = retarget_commands(
+            Path::new("bcdedit.exe"),
+            &store,
+            std::slice::from_ref(&identifier),
+            'Z',
+            &payload::image_path(),
+        );
+
+        let lines: Vec<String> = commands.iter().map(CommandSpec::describe).collect();
+        assert_eq!(lines.len(), 3, "got {lines:?}");
+
+        // The firmware reads one of these and Windows re-reads the other; a
+        // store carrying one but not the other boots once and then stops.
+        for (line, field) in lines.iter().zip(["device", "osdevice"]) {
             assert!(
-                !efi.iter().any(|entry| entry.source.ends_with(unwanted)),
-                "{unwanted} was written even though it was not asked for"
+                line.contains(&format!(" /set {identifier} {field} ")),
+                "got {line}"
+            );
+            assert!(
+                line.contains(r"ramdisk=[Z:]\efi\boot\boot.wim"),
+                "got {line}"
+            );
+            assert!(line.contains(r"Y:\EFI\BOOT\bcd"), "got {line}");
+        }
+
+        // The descriptor sits beside the kernel, and the store says which
+        // volume to read it from one element along from the entry.
+        assert!(
+            lines[2].contains("/set {ramdiskoptions} ramdisksdidevice partition=Z:"),
+            "got {}",
+            lines[2]
+        );
+    }
+
+    #[test]
+    fn a_borrowed_letter_comes_from_the_back_of_the_alphabet() {
+        let spare = spare_letters();
+        let in_use: Vec<char> = device::enumerate()
+            .into_iter()
+            .map(|drive| drive.letter)
+            .collect();
+
+        // Whatever is already mounted is never offered, which is what keeps the
+        // rewrite from taking a letter a drive of the user's own is using.
+        assert!(
+            spare
+                .iter()
+                .all(|letter| !in_use.iter().any(|used| used.eq_ignore_ascii_case(letter))),
+            "offered a letter that is taken: {spare:?} against {in_use:?}"
+        );
+        // From `Z` down, so the letters a user is likeliest to have plans for
+        // are the last ones touched; and never `A`, `B` or `C`.
+        let highest_free = ('D'..='Z')
+            .rev()
+            .find(|letter| !in_use.iter().any(|used| used.eq_ignore_ascii_case(letter)));
+        assert_eq!(spare.first().copied(), highest_free);
+        assert!(spare.iter().all(|letter| ('D'..='Z').contains(letter)));
+        assert!(spare.windows(2).all(|pair| pair[0] > pair[1]), "got {spare:?}");
+
+        // A root gives up its letter, and that letter is what gets written into
+        // the store.
+        assert_eq!(root_letter(Path::new(r"Z:\")), Ok('Z'));
+        assert!(root_letter(Path::new(r"\\?\Harddisk3Partition2\")).is_err());
+    }
+
+    #[test]
+    fn a_partition_is_numbered_the_way_diskpart_counts_it() {
+        // `diskpart` and `bcdedit` count a disk's partitions from one; the rest
+        // of the program counts from zero because that is how BOOTICE addresses
+        // them, and a layout's first EFI volume sits behind the data volume.
+        assert_eq!(
+            Volume::Partition {
+                disk: 3,
+                index: 1,
+                label: "EFI2011",
+            }
+            .partition_number(),
+            Some((3, 2))
+        );
+        // A volume nobody can place on a disk has no number to lend a letter
+        // to, which is the case the lender has to fall back to a label for.
+        assert_eq!(Volume::Root(PathBuf::from(r"E:\")).partition_number(), None);
+        assert_eq!(Volume::Label("EFI2011").partition_number(), None);
+    }
+
+    #[test]
+    fn the_single_certificate_layout_writes_only_the_chain_it_chose() {
+        // The switch has to mean something: a single-chain drive must not carry
+        // the other chain, and must still have exactly one EFI volume.
+        for (certs, label, caption, wanted, unwanted) in [
+            (
+                CertPlan::DefaultPca2011,
+                "EFI2011",
+                "写入 EFI 引导文件（2011）",
+                "2011.efi",
+                "2023.efi",
+            ),
+            (
+                CertPlan::NewCa2023,
+                "EFI2023",
+                "写入 EFI 引导文件（2023）",
+                "2023.efi",
+                "2011.efi",
+            ),
+        ] {
+            let actions = plan(&create_with(
+                LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+                    .with_disk_size(32 * 1024)
+                    .with_certs(certs),
+            ))
+            .unwrap();
+
+            assert_eq!(
+                copy_volumes(&actions),
+                vec![
+                    Volume::Root(PathBuf::from(r"E:\")),
+                    Volume::Partition {
+                        disk: 3,
+                        index: 1,
+                        label,
+                    },
+                ],
+                "{certs:?}"
+            );
+
+            let entries = entries_captioned(&actions, caption);
+            assert!(copies_any(entries, wanted), "{certs:?}");
+            assert!(
+                !copies_any(entries, unwanted),
+                "{certs:?} wrote {unwanted} even though it was not asked for"
             );
         }
     }
@@ -1361,15 +2221,21 @@ mod tests {
     fn an_upgrade_refreshes_the_whole_boot_tree_from_bin_boot() {
         let single = Request::Upgrade(Box::new(Upgrade {
             layout: PartitionMode::Single,
+            disk_index: Some(3),
+            certs: CertPlan::DefaultPca2011,
+            boot_plan: BootPlan::Independent,
             data_root: PathBuf::from(r"E:\"),
-            ca_2023: false,
             refresh_external_config: false,
+            tools: ToolPaths::bundled(),
         }));
         let hidden = Request::Upgrade(Box::new(Upgrade {
             layout: PartitionMode::Double,
+            disk_index: Some(3),
+            certs: CertPlan::DefaultPca2011,
+            boot_plan: BootPlan::Independent,
             data_root: PathBuf::from(r"E:\"),
-            ca_2023: false,
             refresh_external_config: false,
+            tools: ToolPaths::bundled(),
         }));
 
         let single = plan(&single).unwrap();
@@ -1381,7 +2247,6 @@ mod tests {
         // what let everything beside the kernel go stale on a drive that was
         // upgraded rather than remade.
         for actions in [&single, &hidden] {
-            assert_eq!(actions.len(), 1);
             match &actions[0] {
                 Action::Copy {
                     entries, volume, ..
@@ -1401,31 +2266,89 @@ mod tests {
             }
         }
 
+        // The single-partition shape keeps its boot files inside the data
+        // volume, so the data copy is the whole of what it has.
+        assert_eq!(single.len(), 1);
+        // A partitioned one also has EFI volumes to refresh — one per chain,
+        // reached by position because a finished drive hides them.
+        assert_eq!(hidden.len(), 2);
+        assert_eq!(
+            copy_volumes(&hidden),
+            vec![
+                Volume::Root(PathBuf::from(r"E:\")),
+                Volume::Partition {
+                    disk: 3,
+                    index: 1,
+                    label: "EFI2011",
+                },
+            ]
+        );
+
         // Nothing is partitioned: an upgrade never touches the layout.
-        assert!(stages(&single)
-            .iter()
-            .all(|stage| *stage != Stage::Partition));
+        for actions in [&single, &hidden] {
+            assert!(stages(actions)
+                .iter()
+                .all(|stage| *stage != Stage::Partition));
+        }
     }
 
     #[test]
     fn an_upgrade_can_refresh_the_external_configuration() {
-        let with = Request::Upgrade(Box::new(Upgrade {
-            layout: PartitionMode::Double,
-            data_root: PathBuf::from(r"E:\"),
-            ca_2023: false,
-            refresh_external_config: true,
-        }));
-        let without = Request::Upgrade(Box::new(Upgrade {
-            layout: PartitionMode::Double,
-            data_root: PathBuf::from(r"E:\"),
-            ca_2023: false,
-            refresh_external_config: false,
-        }));
+        let make = |refresh_external_config| {
+            Request::Upgrade(Box::new(Upgrade {
+                layout: PartitionMode::Double,
+                disk_index: None,
+                certs: CertPlan::DefaultPca2011,
+                boot_plan: BootPlan::Independent,
+                data_root: PathBuf::from(r"E:\"),
+                refresh_external_config,
+                tools: ToolPaths::bundled(),
+            }))
+        };
 
-        assert_eq!(plan(&with).unwrap().len(), plan(&without).unwrap().len() + 1);
-        assert!(captions(&plan(&with).unwrap())
+        assert_eq!(
+            plan(&make(true)).unwrap().len(),
+            plan(&make(false)).unwrap().len() + 1
+        );
+        assert!(captions(&plan(&make(true)).unwrap())
             .iter()
             .any(|caption| caption == "更新外部配置"));
+    }
+
+    #[test]
+    fn an_upgrade_without_the_device_in_the_list_falls_back_to_the_label() {
+        // An upgrade runs off the recorded drive letter, so the physical disk
+        // may not be known. The label still finds the volume on any drive
+        // Windows has mounted, which is the best that can be done — and is
+        // exactly what the writer's own tools fall back to.
+        let actions = plan(&Request::Upgrade(Box::new(Upgrade {
+            layout: PartitionMode::Double,
+            disk_index: None,
+            certs: CertPlan::MultiCert,
+            boot_plan: BootPlan::Shared,
+            data_root: PathBuf::from(r"E:\"),
+            refresh_external_config: false,
+            tools: ToolPaths::bundled(),
+        })))
+        .unwrap();
+
+        assert_eq!(
+            copy_volumes(&actions),
+            vec![
+                Volume::Root(PathBuf::from(r"E:\")),
+                Volume::Label("EFI2011"),
+                Volume::Label("EFI2023"),
+            ]
+        );
+        // The drive shares one kernel, so the refresh does too.
+        assert!(copies_any(
+            entries_captioned(&actions, "更新 EFI 引导文件（2011）"),
+            "boot.wim"
+        ));
+        assert!(!copies_any(
+            entries_captioned(&actions, "更新 EFI 引导文件（2023）"),
+            "boot.wim"
+        ));
     }
 
     #[test]
@@ -1439,9 +2362,12 @@ mod tests {
 
         let upgrade = plan(&Request::Upgrade(Box::new(Upgrade {
             layout: PartitionMode::Single,
+            disk_index: Some(3),
+            certs: CertPlan::DefaultPca2011,
+            boot_plan: BootPlan::Independent,
             data_root: PathBuf::from(r"E:\"),
-            ca_2023: false,
             refresh_external_config: true,
+            tools: ToolPaths::bundled(),
         })))
         .unwrap();
         let optional: Vec<bool> = upgrade
@@ -1740,8 +2666,16 @@ mod tests {
                 assert_eq!(create.layout.data_label, "我的盘");
                 assert_eq!(create.layout.fs, FsType::Ntfs);
                 assert_eq!(create.layout.boot_type, BootType::UsbZip);
-                assert!(create.second_certificate);
-                assert!(create.ca_2023);
+                assert_eq!(create.layout.certs, CertPlan::MultiCert);
+                assert_eq!(
+                    create.layout.disk_size_mib,
+                    32 * 1024,
+                    "the payload engines divide the disk up by its own size"
+                );
+                assert!(
+                    create.layout.engine.supports(PartitionMode::Triple),
+                    "the engine the form resolved must be able to build the layout it chose"
+                );
                 assert_eq!(create.data_root, PathBuf::from(r"F:\"));
             }
             other => panic!("expected a create request, got {other:?}"),

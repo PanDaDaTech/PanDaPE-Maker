@@ -10,8 +10,8 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use panda_core::brand;
 use panda_core::device::DriveInfo;
 use panda_core::model::{
-    BootType, CertPlan, ChecksumAlgorithm, FsType, JobKind, PartitionMode, Section,
-    SettingsGroup, SidebarStyle, ThemeMode,
+    BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, PartitionMode,
+    Section, SettingsGroup, SidebarStyle, ThemeMode,
 };
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::settings::Preferences;
@@ -451,10 +451,22 @@ fn usb<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
 
     // Only the fields live in here: "制作参数" is a section heading of the
     // page, not a line inside the card, and the shell puts it in place.
+    //
+    // The order is the one the writer's own tool uses — which certificates,
+    // which layout, how the volumes are filled, which program does it — so the
+    // two read the same way to anyone who has used either.
     let mut rows: Vec<Element<'a, App>> = vec![
         cert_row(prefs.cert_plan, skin),
         mode_row(prefs.partition_mode, skin),
     ];
+
+    if prefs.exposes_boot_plan() {
+        rows.push(boot_plan_row(prefs.effective_boot_plan(), skin));
+    }
+
+    if prefs.exposes_engine() {
+        rows.push(engine_row(prefs, skin));
+    }
 
     if prefs.exposes_boot_type() {
         rows.push(boot_row(prefs.boot_type, skin));
@@ -645,7 +657,55 @@ fn mode_row<'a>(chosen: PartitionMode, skin: Skin) -> Element<'a, App> {
     .spacing(8.0)
     .width(Length::Fill);
 
-    widgets::field("制作模式", control.into(), skin)
+    widgets::field("分区方案", control.into(), skin)
+}
+
+/// 独立内核 / 共享内核.
+///
+/// Only offered when there is a second EFI volume for the question to be about
+/// — see [`Preferences::exposes_boot_plan`] — and it is the row that decides
+/// whether several hundred megabytes of kernel are written once or twice.
+fn boot_plan_row<'a>(chosen: BootPlan, skin: Skin) -> Element<'a, App> {
+    let options: Vec<(&'static str, BootPlan)> = BootPlan::ALL
+        .iter()
+        .map(|plan| (plan.label(), *plan))
+        .collect();
+
+    let control = Column::with_children(vec![
+        widgets::segmented(&options, chosen, skin, |value| {
+            msg(Core::SetBootPlan(value))
+        }),
+        widgets::hint(chosen.hint(), skin),
+    ])
+    .spacing(8.0)
+    .width(Length::Fill);
+
+    widgets::field("启动方案", control.into(), skin)
+}
+
+/// diskpart / PECMD / Gdisk32.
+///
+/// What is listed is what this host can actually run: `diskpart` needs
+/// Windows 10 1703, `Gdisk32` cannot keep the front of the disk free for the
+/// UD area that the three-partition layout needs, and either payload engine
+/// has to be present in `Bin\tools` at all. Showing a program the job would
+/// then refuse to use is worse than not showing it.
+fn engine_row<'a>(prefs: &Preferences, skin: Skin) -> Element<'a, App> {
+    let chosen = prefs.effective_engine();
+    let options: Vec<(&'static str, Engine)> = prefs
+        .usable_engines()
+        .into_iter()
+        .map(|engine| (engine.label(), engine))
+        .collect();
+
+    let control = Column::with_children(vec![
+        widgets::segmented(&options, chosen, skin, |value| msg(Core::SetEngine(value))),
+        widgets::hint(chosen.hint(), skin),
+    ])
+    .spacing(8.0)
+    .width(Length::Fill);
+
+    widgets::field("制作方案", control.into(), skin)
 }
 
 fn boot_row<'a>(chosen: BootType, skin: Skin) -> Element<'a, App> {

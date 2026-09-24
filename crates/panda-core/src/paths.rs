@@ -126,6 +126,39 @@ pub fn shutdown_executable() -> PathBuf {
     PathBuf::from("shutdown.exe")
 }
 
+/// Where a system tool actually is, resolved the way Windows resolves it.
+///
+/// The three system tools above are named rather than pathed so that the
+/// machine's own copy is used, and `CreateProcess` finds that copy through
+/// `PATH`. That is fine for *running* one and useless for *asking whether it
+/// is there*, which is what the interface has to do before offering an option
+/// that cannot work — and a bare name handed to `Path::exists` does not look
+/// on `PATH` at all, it looks in the current directory.
+///
+/// `%SystemRoot%\System32` is searched first: it is where these tools live,
+/// and it is routinely missing from a `PATH` that something has rewritten.
+/// The comparison is case-insensitive because that is what Windows does.
+pub fn find_system_tool(name: impl AsRef<Path>) -> Option<PathBuf> {
+    let named = name.as_ref();
+    if named.components().count() > 1 {
+        // Already a path; trust the caller rather than searching for it.
+        return named.is_file().then(|| named.to_path_buf());
+    }
+
+    let mut directories: Vec<PathBuf> = Vec::new();
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        directories.push(PathBuf::from(system_root).join("System32"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        directories.extend(std::env::split_paths(&path));
+    }
+
+    directories
+        .into_iter()
+        .map(|directory| directory.join(named))
+        .find(|candidate| candidate.is_file())
+}
+
 /// `Bin\tools\fbinst.exe` — lays down and feeds the UD area.
 pub fn fbinst_executable() -> PathBuf {
     tools_dir().join("fbinst.exe")
@@ -134,6 +167,24 @@ pub fn fbinst_executable() -> PathBuf {
 /// `Bin\tools\fatio.exe` — sets the volume label of the single-partition layout.
 pub fn fatio_executable() -> PathBuf {
     tools_dir().join("fatio.exe")
+}
+
+/// `Bin\tools\PECMD.EXE` — the script host whose `PART`, `DFMT` and `SHOW`
+/// commands carry out the layout on systems that have no usable `diskpart`.
+///
+/// It ships in the payload rather than being borrowed from the host because
+/// the whole point of this engine is the machines the host cannot serve:
+/// Windows 7, 8 and 8.1, and the 1607 build of Windows 10.
+pub fn pecmd_executable() -> PathBuf {
+    tools_dir().join("PECMD.EXE")
+}
+
+/// `Bin\tools\gdisk32.exe` — the oldest of the three partition engines.
+///
+/// It addresses a disk by a **one-based** number, which is why every command
+/// built for it adds one to the index the rest of the program uses.
+pub fn gdisk32_executable() -> PathBuf {
+    tools_dir().join("gdisk32.exe")
 }
 
 /// `Bin\tools\ud.fba` — the UD image loaded into the hidden area.
@@ -159,9 +210,10 @@ pub fn efisys_image(cert_2023: bool) -> PathBuf {
 /// `Bin\pack\EFI\BOOT\2011.efi` or `2023.efi` — the signed boot manager for
 /// one signing chain.
 ///
-/// Both chains live in the same EFI volume now, and the names are the ones
-/// the template's `grub.cfg` already refers to, so they are not free to
-/// change. See [`crate::payload::efi_entries`].
+/// These are the two files UEFI firmware ultimately runs, and the only two in
+/// the template that differ between the chains: whichever one a volume gets is
+/// renamed to `EFI\BOOT\BOOTX64.EFI`, the single path the firmware looks up.
+/// See [`crate::payload::efi_chain_entries`].
 pub fn uefi_boot_manager(ca_2023: bool) -> PathBuf {
     efi_boot_dir().join(if ca_2023 { "2023.efi" } else { "2011.efi" })
 }
@@ -305,19 +357,42 @@ mod tests {
     }
 
     #[test]
+    fn a_system_tool_is_found_or_admitted_to_be_missing() {
+        // `cmd.exe` is on every Windows machine, and finding it proves the
+        // search reaches `System32` rather than only `PATH`.
+        let found = find_system_tool("cmd.exe").expect("cmd.exe is part of Windows");
+        assert!(found.is_file(), "got {}", found.display());
+
+        // A name that is not there says so. This is the whole reason the
+        // function exists: `Path::new("bcdedit.exe").exists()` answers for the
+        // current directory, so it would report a machine without `bcdedit`
+        // as having one whenever a file of that name happened to be beside
+        // the executable.
+        assert!(find_system_tool("no-such-tool-4c1f.exe").is_none());
+
+        // A path is taken as given, found or not.
+        assert_eq!(find_system_tool(&found.display().to_string()), Some(found));
+        assert!(find_system_tool(r"C:\no-such-directory\tool.exe").is_none());
+    }
+
+    #[test]
     fn the_certificate_choice_selects_the_right_payload_files() {
         // The recovered `bin/` layout carries one file per signing chain, so the
         // choice must map onto a concrete file name.
         assert!(efisys_image(false).ends_with("efisys-2011.bin"));
         assert!(efisys_image(true).ends_with("efisys-2023.bin"));
-        // Both chains sit in the one EFI boot directory the template defines,
-        // under the names its own `grub.cfg` looks them up by.
+        // The template keeps both chains in one directory; which of them a
+        // given EFI volume receives is the layout's business, not this
+        // module's, so both names have to resolve side by side.
         assert!(efi_boot_dir().ends_with(r"Bin\pack\EFI\BOOT"));
         assert!(uefi_boot_manager(false).ends_with(r"Bin\pack\EFI\BOOT\2011.efi"));
         assert!(uefi_boot_manager(true).ends_with(r"Bin\pack\EFI\BOOT\2023.efi"));
         assert!(ud_image().ends_with(r"Bin\tools\ud.fba"));
         assert!(fbinst_executable().ends_with(r"Bin\tools\fbinst.exe"));
         assert!(fatio_executable().ends_with(r"Bin\tools\fatio.exe"));
+        // The two engines that back up `diskpart` on older systems.
+        assert!(pecmd_executable().ends_with(r"Bin\tools\PECMD.EXE"));
+        assert!(gdisk32_executable().ends_with(r"Bin\tools\gdisk32.exe"));
         assert!(external_config_file().ends_with(r"Bin\加载外置设置.wcs"));
         assert!(local_nt5_loader().ends_with(r"Bin\local\FENPE"));
     }

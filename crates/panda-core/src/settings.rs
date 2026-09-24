@@ -15,8 +15,8 @@
 
 use crate::json::{self, Object, Value};
 use crate::model::{
-    BootType, CertPlan, ChecksumAlgorithm, FoldText, FsType, JobKind, LogLevel, LogLimitMb,
-    PartitionMode, SidebarStyle, ThemeMode,
+    BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FoldText, FsType, JobKind, LogLevel,
+    LogLimitMb, PartitionMode, SidebarStyle, ThemeMode,
 };
 use crate::tokens::{DEFAULT_HUE, MAX_CORNER_SCALE};
 use std::fs;
@@ -49,6 +49,12 @@ pub struct Preferences {
     pub cert_plan: CertPlan,
     pub partition_mode: PartitionMode,
     pub boot_type: BootType,
+    /// Which program does the partitioning. Only offered when the host is new
+    /// enough for it and the payload carries it — see [`Engine::available_on`].
+    pub engine: Engine,
+    /// Whether each EFI volume carries its own copy of the kernel or shares
+    /// the first one. Only meaningful where there is more than one volume.
+    pub boot_plan: BootPlan,
     pub fs_type: FsType,
     /// Remembers the file system chosen for the two- and three-partition
     /// layouts, so switching to single-partition and back does not lose it.
@@ -92,6 +98,10 @@ impl Default for Preferences {
             cert_plan: CertPlan::DefaultPca2011,
             partition_mode: PartitionMode::Double,
             boot_type: BootType::UsbHdd,
+            // The modern engine; the build step replaces this with the first
+            // one this host can actually run and the payload actually has.
+            engine: Engine::Diskpart,
+            boot_plan: BootPlan::Independent,
             fs_type: FsType::Fat32,
             fs_memory: FsType::Ntfs,
             usb_label: crate::brand::DEFAULT_USB_LABEL.to_string(),
@@ -133,6 +143,86 @@ impl Preferences {
     /// Whether the boot-type row is offered at all.
     pub fn exposes_boot_type(&self) -> bool {
         self.partition_mode.exposes_boot_mode()
+    }
+
+    /// The engines this host can actually drive, in preference order.
+    ///
+    /// Two things decide it: whether the system is new enough for `diskpart`'s
+    /// `shrink`, and whether the payload ships the program at all. A host can
+    /// qualify on version and still have no `diskpart` — a stripped-down PE
+    /// image, for instance — so both are checked.
+    pub fn available_engines(&self) -> Vec<Engine> {
+        let tools = crate::partition::ToolPaths::bundled();
+        Engine::available_on(crate::os::detect())
+            .into_iter()
+            .filter(|engine| engine.is_present(&tools))
+            .collect()
+    }
+
+    /// The engine a job will actually run.
+    ///
+    /// The stored choice is honoured whenever it is still offerable, so a
+    /// configuration carried from another machine never silently changes
+    /// engine; otherwise the first one this host offers takes over.
+    pub fn effective_engine(&self) -> Engine {
+        let usable = self.usable_engines();
+        if usable.contains(&self.engine) {
+            self.engine
+        } else {
+            usable.first().copied().unwrap_or(Engine::Pecmd)
+        }
+    }
+
+    /// The engines worth offering for the layout on screen.
+    ///
+    /// Same list as [`Preferences::available_engines`], less the ones that
+    /// cannot build this particular layout.
+    pub fn usable_engines(&self) -> Vec<Engine> {
+        self.available_engines()
+            .into_iter()
+            .filter(|engine| engine.supports(self.partition_mode))
+            .collect()
+    }
+
+    /// Whether the engine row is offered at all.
+    ///
+    /// Only a layout that goes through an engine: the single-partition shape
+    /// is `fbinst`'s whole disk and Ventoy partitions itself, so neither has
+    /// anything for the row to choose. It also goes away when this host has no
+    /// engine left to run, which only happens with an incomplete payload.
+    pub fn exposes_engine(&self) -> bool {
+        self.partition_mode.has_efi_volume() && !self.usable_engines().is_empty()
+    }
+
+    /// Whether the kernel-sharing row is offered at all.
+    ///
+    /// It only means something when there is a second EFI volume to leave the
+    /// kernel off: one certificate, or a layout whose boot files live inside
+    /// the data partition, makes the question moot.
+    ///
+    /// Two system tools have to be there as well. Sharing works by rewriting
+    /// the second volume's store, and a store names its kernel by volume —
+    /// `ramdisk=[C:]\efi\boot\boot.wim` — which `bcdedit` can only be told
+    /// through a drive letter that `diskpart` lends it. A host without either
+    /// gets the independent plan, which asks nothing of the host beyond the
+    /// payload, rather than an option that fails halfway through making a
+    /// drive. The reference writer checks for `bcdedit` in exactly the same
+    /// place, for exactly this reason.
+    pub fn exposes_boot_plan(&self) -> bool {
+        if !self.partition_mode.has_efi_volume() || self.cert_plan.chains().len() < 2 {
+            return false;
+        }
+        crate::paths::find_system_tool(crate::paths::diskpart_executable()).is_some()
+            && crate::paths::find_system_tool(crate::paths::bcdedit_executable()).is_some()
+    }
+
+    /// The sharing plan a job will actually use.
+    pub fn effective_boot_plan(&self) -> BootPlan {
+        if self.exposes_boot_plan() {
+            self.boot_plan
+        } else {
+            BootPlan::Independent
+        }
     }
 
     /// Default output path for a generated image.
@@ -196,6 +286,11 @@ impl Preferences {
             Value::String(partition_name(self.partition_mode).into()),
         );
         object.insert("bootType".into(), Value::String(boot_name(self.boot_type).into()));
+        object.insert("engine".into(), Value::String(engine_name(self.engine).into()));
+        object.insert(
+            "bootPlan".into(),
+            Value::String(boot_plan_name(self.boot_plan).into()),
+        );
         object.insert("fsType".into(), Value::String(fs_name(self.fs_type).into()));
         object.insert("fsMemory".into(), Value::String(fs_name(self.fs_memory).into()));
         object.insert("usbLabel".into(), Value::String(self.usb_label.clone()));
@@ -297,6 +392,19 @@ impl Preferences {
                 _ => BootType::UsbHdd,
             };
         }
+        if let Some(value) = text("engine") {
+            prefs.engine = match value {
+                "pecmd" => Engine::Pecmd,
+                "gdisk32" => Engine::Gdisk32,
+                _ => Engine::Diskpart,
+            };
+        }
+        if let Some(value) = text("bootPlan") {
+            prefs.boot_plan = match value {
+                "shared" => BootPlan::Shared,
+                _ => BootPlan::Independent,
+            };
+        }
         if let Some(value) = text("fsType").and_then(parse_fs) {
             prefs.fs_type = value;
         }
@@ -364,6 +472,10 @@ pub struct AppState {
     pub prepared_mode: Option<PartitionMode>,
     /// Which certificate combination was written.
     pub prepared_cert: Option<CertPlan>,
+    /// Whether each EFI volume was given its own copy of the kernel. An
+    /// upgrade needs this to know whether a volume beyond the first is
+    /// supposed to carry one.
+    pub prepared_boot_plan: Option<BootPlan>,
     /// Which file system the data partition was formatted with.
     pub prepared_fs: Option<FsType>,
     /// Kernel version currently on the device.
@@ -388,6 +500,7 @@ impl Default for AppState {
             prepared_target: String::new(),
             prepared_mode: None,
             prepared_cert: None,
+            prepared_boot_plan: None,
             prepared_fs: None,
             prepared_kernel: String::new(),
             bundled_kernel: crate::brand::VERSION.to_string(),
@@ -440,6 +553,15 @@ impl AppState {
             Value::String(self.prepared_cert.map(cert_name).unwrap_or_default().to_string()),
         );
         object.insert(
+            "preparedBootPlan".into(),
+            Value::String(
+                self.prepared_boot_plan
+                    .map(boot_plan_name)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+        );
+        object.insert(
             "preparedFs".into(),
             Value::String(self.prepared_fs.map(fs_name).unwrap_or_default().to_string()),
         );
@@ -473,6 +595,11 @@ impl AppState {
             "pca2011" => Some(CertPlan::DefaultPca2011),
             "ca2023" => Some(CertPlan::NewCa2023),
             "multi" => Some(CertPlan::MultiCert),
+            _ => None,
+        };
+        state.prepared_boot_plan = match text("preparedBootPlan") {
+            "independent" => Some(BootPlan::Independent),
+            "shared" => Some(BootPlan::Shared),
             _ => None,
         };
         state.prepared_fs = parse_fs(text("preparedFs"));
@@ -666,6 +793,21 @@ fn boot_name(boot: BootType) -> &'static str {
         BootType::UsbZip => "usbzip",
         BootType::Chs => "chs",
         BootType::ZipChs => "zipchs",
+    }
+}
+
+fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Diskpart => "diskpart",
+        Engine::Pecmd => "pecmd",
+        Engine::Gdisk32 => "gdisk32",
+    }
+}
+
+fn boot_plan_name(plan: BootPlan) -> &'static str {
+    match plan {
+        BootPlan::Independent => "independent",
+        BootPlan::Shared => "shared",
     }
 }
 

@@ -283,6 +283,8 @@ pub enum Message {
     // USB form
     SetCertPlan(CertPlan),
     SetPartitionMode(PartitionMode),
+    SetBootPlan(BootPlan),
+    SetEngine(Engine),
     SetBootType(BootType),
     SetFileSystem(FsType),
     SetUsbLabel(String),
@@ -974,6 +976,25 @@ impl Session {
                 self.prefs.set_partition_mode(mode);
                 vec![Effect::SavePreferences]
             }
+            // Changing the certificate plan can take the sharing row away —
+            // one chain means one volume, and there is nothing to share with.
+            // The stored choice is kept; only what the job uses changes.
+            Message::SetBootPlan(plan) => {
+                self.prefs.boot_plan = plan;
+                vec![Effect::SavePreferences]
+            }
+            // The engine choice is honoured only while the host can still run
+            // it: a configuration carried from a newer machine must not leave
+            // the form pointing at a program this one does not have, or the
+            // page would offer a layout it cannot build.
+            Message::SetEngine(engine) => {
+                if self.prefs.available_engines().contains(&engine) {
+                    self.prefs.engine = engine;
+                    vec![Effect::SavePreferences]
+                } else {
+                    Vec::new()
+                }
+            }
             Message::SetBootType(boot) => {
                 self.prefs.boot_type = boot;
                 vec![Effect::SavePreferences]
@@ -1364,6 +1385,7 @@ impl Session {
                     .unwrap_or_default();
                 self.state.prepared_mode = Some(self.prefs.partition_mode);
                 self.state.prepared_cert = Some(self.prefs.cert_plan);
+                self.state.prepared_boot_plan = Some(self.prefs.effective_boot_plan());
                 self.state.prepared_fs = Some(self.prefs.effective_fs());
                 self.state.prepared_kernel = badge.clone();
                 (
@@ -1834,6 +1856,51 @@ mod tests {
         let effects = session.update(Message::SetUsbLabel("我的盘".to_string()));
         assert!(effects.is_empty());
         assert_eq!(session.prefs.usb_label, "我的盘");
+    }
+
+    #[test]
+    fn the_sharing_choice_is_kept_but_only_used_when_there_is_something_to_share() {
+        let mut session = session("boot-plan");
+        session.update(Message::SetPartitionMode(PartitionMode::Double));
+        session.update(Message::SetCertPlan(CertPlan::MultiCert));
+        assert!(session.prefs.exposes_boot_plan());
+
+        let effects = session.update(Message::SetBootPlan(BootPlan::Shared));
+        assert_eq!(effects, vec![Effect::SavePreferences]);
+        assert_eq!(session.prefs.effective_boot_plan(), BootPlan::Shared);
+
+        // One chain means one volume: the row goes away and the choice with it,
+        // but the stored value is left alone so switching back restores it.
+        session.update(Message::SetCertPlan(CertPlan::DefaultPca2011));
+        assert!(!session.prefs.exposes_boot_plan());
+        assert_eq!(session.prefs.effective_boot_plan(), BootPlan::Independent);
+        assert_eq!(session.prefs.boot_plan, BootPlan::Shared);
+    }
+
+    #[test]
+    fn an_engine_this_host_cannot_run_is_refused_rather_than_stored() {
+        let mut session = session("engine");
+        let usable = session.prefs.usable_engines();
+        assert!(!usable.is_empty(), "the payload always offers one engine");
+
+        // Something outside the list — a `Gdisk32` on a three-partition layout,
+        // or a `diskpart` on a system too old for it — must not become the
+        // form's answer, or the page would offer a layout the job refuses.
+        let unusable = Engine::ALL
+            .into_iter()
+            .find(|engine| !usable.contains(engine));
+        if let Some(engine) = unusable {
+            let before = session.prefs.engine;
+            assert!(session.update(Message::SetEngine(engine)).is_empty());
+            assert_eq!(session.prefs.engine, before);
+        }
+
+        let engine = usable[0];
+        assert_eq!(
+            session.update(Message::SetEngine(engine)),
+            vec![Effect::SavePreferences]
+        );
+        assert_eq!(session.prefs.effective_engine(), engine);
     }
 
     #[test]
