@@ -72,12 +72,24 @@ jobs:
       # The interface is checked before it is built so a lint error surfaces
       # with a file/line instead of only failing the linker step.
       #
-      # `--all-targets` because `src/notice.rs` holds the only test module in
-      # this crate, and without it that code is not even type checked: the
-      # tests never run on CI, so a compile error there would sit unnoticed
-      # until somebody tried to run them by hand.
+      # `--all-targets` so the test modules are type checked too, which is a
+      # backstop for the step below rather than a substitute for it.
       - name: Lint
         run: cargo clippy -p panda-app --all-targets
+
+      # This crate's tests used to never run anywhere: `panda-core` is what
+      # `cargo test` was pointed at, so a `#[test]` here only compiled if
+      # somebody remembered to ask for `--all-targets`, and it ran if somebody
+      # remembered to run it by hand.
+      #
+      # Both of the bugs that prompted this were of exactly that kind — an
+      # animation whose amount no clock ever advanced, and a colour token that
+      # dropped its alpha — and neither was reachable from `panda-core`, because
+      # neither is about the engine. They are here because this is the crate
+      # they are about, and they are run because a test nobody runs is a comment
+      # with syntax.
+      - name: Test
+        run: cargo test -p panda-app
 
       # Release profile comes from the workspace manifest: thin LTO, one codegen
       # unit, symbols stripped, panic = abort. That is what ships.

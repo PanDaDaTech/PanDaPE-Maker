@@ -304,3 +304,62 @@ impl Glyph {
         }
     }
 }
+
+// --- tests ------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Skin;
+    use panda_core::model::ThemeMode;
+
+    /// A tone carries its alpha into the art token, and an opaque colour does
+    /// not carry a redundant one.
+    ///
+    /// The palette's whole text hierarchy — `t90` down to `t40` — is black with
+    /// an alpha rather than five greys, so a colour that loses its alpha here is
+    /// not "a little darker": it is a different colour, and a much harder one.
+    /// That is the bug this covers — every glyph drawn in a tone came out solid
+    /// black, which is why the floating notice's close glyph stayed hard black
+    /// while the notice it sat on was faded to nothing.
+    #[test]
+    fn a_tone_keeps_its_alpha_in_the_art_token() {
+        // Half alpha is the case the tokens are built on, and 0x80 is what
+        // rounding 127.5 gives; the two ends are here for the branch either
+        // side of it.
+        assert_eq!(hex(Color::from_rgba(0.0, 0.0, 0.0, 0.5)), "#00000080");
+        assert_eq!(hex(Color::from_rgba(0.0, 0.0, 0.0, 1.0)), "#000000");
+        assert_eq!(hex(Color::from_rgba(0.0, 0.0, 0.0, 0.0)), "#00000000");
+
+        // And an accent, which is opaque and so keeps the six digits it has
+        // always had: the accent is the overwhelmingly common ink.
+        assert_eq!(hex(Color::from_rgb(0.67, 0.53, 0.91)), "#ab87e8");
+    }
+
+    /// The same token, against the colours the interface actually hands it.
+    #[test]
+    fn the_palette_tone_reaches_the_token_intact() {
+        let skin = Skin::new(ThemeMode::Light, 300.0, 1.0);
+
+        for (name, tone) in [
+            ("t90", skin.t90()),
+            ("t75", skin.t75()),
+            ("t60", skin.t60()),
+            ("t50", skin.t50()),
+            ("t40", skin.t40()),
+        ] {
+            let token = hex(tone);
+
+            assert!(tone.a < 1.0, "`{name}` is a tone, not a solid: {tone:?}");
+            assert!(
+                token.starts_with("#000000"),
+                "`{name}` is not the palette's black: {token}"
+            );
+            assert_eq!(
+                token.len(),
+                9,
+                "`{name}` reached the token without its alpha: {token}"
+            );
+        }
+    }
+}

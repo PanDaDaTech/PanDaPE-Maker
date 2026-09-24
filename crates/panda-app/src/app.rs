@@ -2320,3 +2320,101 @@ pub fn glyph_for(section: Section) -> Glyph {
         Section::About => Glyph::Info,
     }
 }
+
+// --- tests ------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every amount [`Boot::animating`] names has to be advanced by
+    /// [`App::Tick`], and for two of them that was not true.
+    ///
+    /// The failure was as quiet as they come. A notice's entrance is painted
+    /// through `Skin::faded`, and `faded(0)` is not "invisible" in the sense of
+    /// a widget that is missing: every opaque colour in the palette comes back
+    /// equal to the page's own background — that is how the blend fades
+    /// something out, since the renderer has no opacity to spend — so the pill
+    /// was still laid out, still the right size and still in the right place,
+    /// and simply had no colour of its own. The one thing legible on it was the
+    /// single glyph drawn in a tone rather than in a palette colour. Meanwhile
+    /// `animating` was asking for frames sixty times a second, so the clock ran
+    /// with nobody listening to it.
+    ///
+    /// Asserting on the amounts rather than on a rendering is deliberate: this
+    /// is the layer the bug was in, and the only layer a test can reach.
+    #[test]
+    fn a_tick_advances_every_amount_the_clock_runs_for() {
+        let (mut boot, _) = Boot::start();
+
+        // The clock is what is under test, so the easing has to be on. Turned
+        // off, `update` snaps every amount to its target on the way out, and a
+        // snap hides a missing step exactly as well as it hides the animation.
+        boot.session.prefs.animate = true;
+
+        // Start from a quiet session. `Session::new` can raise a notice of its
+        // own — a machine missing a tool it needs, say — and `sync_notice`
+        // answers one arriving by restarting the entrance and pinning the fold
+        // back to zero, after the amounts below are set and before the tick,
+        // which is precisely the step under test.
+        boot.session.toast = None;
+        boot.sync_notice();
+
+        // Every quantity `animating` names, out of its resting place at once.
+        //
+        // `rail` is the one left out, and it has to be: `update` re-reads its
+        // target from the saved preferences after every message, so a target
+        // set here would be gone before the tick below. It starts settled at
+        // the saved width, and the fold it would be animating is what the last
+        // entry covers.
+        boot.fade.restart();
+        boot.dialog_fade.restart();
+        boot.theme.restart();
+        boot.notice.arrive.restart();
+        boot.notice.fold.target = 1.0;
+
+        // A stopped clock, so the step under test is a whole tick rather than
+        // the microseconds between two calls in a row: `Ease::step` closes a
+        // fraction of the gap proportional to the time it is handed, and handed
+        // nothing it closes nothing.
+        boot.frame = None;
+
+        let before = [
+            boot.fade.current,
+            boot.dialog_fade.current,
+            boot.theme.current,
+            boot.notice.arrive.current,
+            boot.notice.fold.current,
+        ];
+        assert!(
+            before.iter().all(|value| *value == 0.0),
+            "every amount should have been put back to nothing: {before:?}"
+        );
+
+        let _ = boot.update(App::Tick(Instant::now()));
+
+        let after = [
+            boot.fade.current,
+            boot.dialog_fade.current,
+            boot.theme.current,
+            boot.notice.arrive.current,
+            boot.notice.fold.current,
+        ];
+
+        // Named in the order of the arrays, so a failure says which one.
+        const NAMES: [&str; 5] = [
+            "fade",
+            "dialog_fade",
+            "theme",
+            "notice.arrive",
+            "notice.fold",
+        ];
+
+        for ((name, before), after) in NAMES.iter().zip(before).zip(after) {
+            assert!(
+                after > before,
+                "`{name}` did not move on a tick: {before} -> {after}"
+            );
+        }
+    }
+}
