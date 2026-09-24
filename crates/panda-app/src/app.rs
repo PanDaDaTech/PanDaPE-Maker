@@ -17,7 +17,7 @@ use iced::{
 
 use panda_core::brand;
 use panda_core::chrome;
-use panda_core::model::{FoldText, Section, SettingsGroup, ThemeMode};
+use panda_core::model::{FoldText, Section, SettingsGroup, ThemeMode, ToastKind};
 use panda_core::os;
 use panda_core::paths;
 use panda_core::process;
@@ -82,6 +82,26 @@ pub enum App {
     /// one, so this message exists to close that gap: see
     /// [`Boot::watch_countdown`].
     Countdown,
+    /// One step of a 灵动通知's wait has elapsed.
+    ///
+    /// Like [`App::Countdown`], and for the same reason: the wait is a clock,
+    /// the session has no clock, and what the notice does when the wait runs
+    /// out — fold into the rail, or go away — is decided here. See
+    /// [`Boot::watch_notice`].
+    NoticeTick,
+    /// The folded notice in the rail was clicked.
+    ///
+    /// Folding it away is not the same as answering it, so the offer is still
+    /// there to be looked at: pressing the strip unfolds it again and restarts
+    /// its wait. That is also what separates the two forms of the same notice —
+    /// one is asking for attention, the other is a note on the rail.
+    IslandUnfold,
+    /// The window saw a device arrive or be removed.
+    ///
+    /// Raised from [`device_watch`] rather than by the window procedure itself,
+    /// which runs on the message thread and may not touch the session. See
+    /// `panda_core::chrome`.
+    DevicesChanged,
 }
 
 /// What the content area is showing.
@@ -186,6 +206,21 @@ impl Ease {
         Self {
             current: 1.0,
             target: 1.0,
+            settled: EASE_SETTLED_AMOUNT,
+            tau: EASE_TAU,
+        }
+    }
+
+    /// A 0..1 amount that is not a fade, resting at `at`.
+    ///
+    /// The threshold is the fade's rather than the rail's, and that is the whole
+    /// reason this exists: the fold is an amount, so a 0.4pixel threshold would
+    /// call it settled forty per cent of the way into the rail and the animation
+    /// would stop there.
+    const fn amount(at: f32) -> Self {
+        Self {
+            current: at,
+            target: at,
             settled: EASE_SETTLED_AMOUNT,
             tau: EASE_TAU,
         }
@@ -376,6 +411,163 @@ fn next_countdown_step() -> Task<App> {
     )
 }
 
+/// How long one step of a 灵动通知's wait lasts.
+///
+/// A quarter of a second, which is finer than the design's ten-second fold
+/// needs and still cheap: the wait is drawn as nothing, so the only thing the
+/// resolution buys is that the fold happens when the sentence said it would
+/// rather than up to a second later. It is deliberately *not* the frame clock —
+/// that one is a subscription which exists exactly as long as an animation does,
+/// and a notice can sit still for ten seconds in the middle of one.
+const NOTICE_STEP: Duration = Duration::from_millis(250);
+
+/// Schedules the next step of a 灵动通知's wait.
+///
+/// A one-shot that re-arms from [`Boot::update`], like [`next_countdown_step`]
+/// and for the same reasons — including the one about `thread::sleep` blocking
+/// whatever else shares its batch. Nothing on the critical path shares this one:
+/// it is armed only while a notice is unfolded and counting, and the messages it
+/// produces carry no effects.
+fn next_notice_step() -> Task<App> {
+    Task::perform(
+        async {
+            std::thread::sleep(NOTICE_STEP);
+        },
+        |()| App::NoticeTick,
+    )
+}
+
+/// How often the window asks whether the machine has grown a drive.
+///
+/// There is no clock to hang this on, unlike the theme poll: the notification is
+/// a broadcast (`WM_DEVICECHANGE`) rather than a value, so the work is done by
+/// the window procedure hook in `panda_core::chrome` and all this does is look
+/// at the flag it raises. A quarter of a second is the resolution of "the moment
+/// you plug it in", and an idle check is one relaxed atomic swap with nothing
+/// else in it — see [`device_watch`] for why that matters.
+const DEVICE_POLL: Duration = Duration::from_millis(250);
+
+/// The device-change watcher, as a subscription rather than a task.
+///
+/// It has to run for the whole life of the window: a drive can be plugged in at
+/// any moment, and nothing in the state says when to start looking. So it is a
+/// loop of its own rather than a one-shot that re-arms itself.
+///
+/// What it must **not** do is produce a message four times a second. A message
+/// always repaints, and an idle window waking twenty-five times a second to
+/// paint identical frames is precisely what the theme poll had to be argued out
+/// of — it is tolerable there only because it stops the moment the appearance is
+/// pinned. This one never stops, so the stream yields *only* when the flag has
+/// actually been raised. The cost of an idle pass is one relaxed atomic swap and
+/// a sleep.
+fn device_watch() -> Subscription<App> {
+    Subscription::run(|| {
+        iced::stream::channel(1, |mut output| async move {
+            use iced::futures::SinkExt;
+
+            loop {
+                std::thread::sleep(DEVICE_POLL);
+
+                if !chrome::device_change_seen() {
+                    continue;
+                }
+
+                if output.send(()).await.is_err() {
+                    break;
+                }
+            }
+        })
+    })
+    .map(|()| App::DevicesChanged)
+}
+
+/// Where the 灵动通知 on screen is in its life.
+///
+/// The session owns what a notice *says* and which switch governs it. Where it
+/// is on screen, and how much of its wait is left, belong here, because both are
+/// clocks — and a clock is a thing a window has and the session deliberately
+/// does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticePhase {
+    /// Nothing on screen.
+    Idle,
+    /// The pill, unfolded over the top of the content column, counting down.
+    Unfolded,
+    /// The strip, folded into the top of the rail. It stays until it is
+    /// dismissed: it is an offer, and the whole point of folding it rather than
+    /// closing it is that it does not expire.
+    Folded,
+}
+
+/// The 灵动通知, in flight.
+#[derive(Debug)]
+struct Notice {
+    /// What is on screen.
+    ///
+    /// A copy rather than a live read of `session.toast`: the session's copy is
+    /// replaced and cleared from a dozen places, and a window that followed it
+    /// frame by frame would have the pill vanish in the middle of its own
+    /// animation. The two are reconciled once per message by
+    /// [`Boot::sync_notice`].
+    toast: Option<Toast>,
+    phase: NoticePhase,
+    /// Seconds left before it folds or closes. Only meaningful while unfolded.
+    remaining: f32,
+    /// The entrance: 0 is a pill that has just appeared, 1 is one that is simply
+    /// there.
+    arrive: Ease,
+    /// How far the fold has gone — 0 is the pill over the workspace, 1 is the
+    /// strip in the rail.
+    ///
+    /// One value drives three things, and that is the point of it: the pill's
+    /// shrink and fade, the strip's growth, and the shrinking of the navigation
+    /// rows it is making room among. Animated separately they would arrive at
+    /// three different times and the gesture would read as three.
+    fold: Ease,
+}
+
+impl Notice {
+    fn idle() -> Self {
+        Self {
+            toast: None,
+            phase: NoticePhase::Idle,
+            remaining: 0.0,
+            arrive: Ease::shown(),
+            fold: Ease::amount(0.0),
+        }
+    }
+}
+
+/// How long a notice waits before it folds or closes, in seconds.
+///
+/// Zero means "not at all", which is how `不自动收起` reads from the waiting
+/// loop's side: a wait of zero is a wait that is already over, so no clock is
+/// armed and the notice simply sits where it is until it is dismissed by hand.
+fn fold_wait(timeout: NoticeTimeout) -> f32 {
+    timeout.seconds().unwrap_or(0.0)
+}
+
+/// A glyph for each kind of notice, for the folded form where there is no room
+/// for a sentence.
+///
+/// Shape before wording: the strip is read at a glance, and the four offers are
+/// told apart by which part of the product they are about rather than by the two
+/// words next to the glyph.
+///
+/// Shared with the settings page, which lists the same kinds in the same order:
+/// a category that is drawn as a USB plug on the rail must not be drawn as
+/// anything else in the row that switches it off.
+pub(crate) fn notice_glyph(kind: ToastKind) -> Glyph {
+    match kind {
+        ToastKind::Device => Glyph::UsbDown,
+        ToastKind::Kernel => Glyph::Update,
+        ToastKind::Ventoy => Glyph::Disc,
+        ToastKind::Maker => Glyph::Install,
+        ToastKind::Signature => Glyph::Shield,
+        ToastKind::General => Glyph::Bell,
+    }
+}
+
 pub struct Boot {
     session: Session,
     id: Option<window::Id>,
@@ -452,6 +644,10 @@ pub struct Boot {
     watching: bool,
     /// Whether a countdown step is in flight, for the same reason.
     counting: bool,
+    /// The 灵动通知, in flight.
+    notice: Notice,
+    /// Whether a notice step is in flight, for the same reason as `counting`.
+    notice_waiting: bool,
 }
 
 pub fn run() -> iced::Result {
@@ -561,6 +757,8 @@ impl Boot {
                 system_dark,
                 watching: false,
                 counting: false,
+                notice: Notice::idle(),
+                notice_waiting: false,
             },
             window::get_oldest().map(App::Window),
         )
@@ -633,24 +831,20 @@ impl Boot {
         self.skin().iced_theme()
     }
 
-    /// What the window is listening to: the frame clock, while anything is
-    /// moving, and nothing at all otherwise.
+    /// What the window is listening to: the frame clock while anything is
+    /// moving, and the device-change flag for as long as the window exists.
     ///
-    /// iced re-reads this after every message and starts or stops each stream
-    /// to match, so the clock costs a 60Hz thread only for as long as an
-    /// animation lasts. An idle window has no subscription at all, which is
-    /// what keeps it from repainting sixty times a second for nothing.
-    ///
-    /// Gating on [`Boot::animating`] rather than on the animation that happens
-    /// to be starting is deliberate: the clock serves the rail, the page fade,
-    /// the dialog, the crossfade and the start-up chrome retry, and every one of
-    /// them wants the same 16ms.
+    /// The two are batched rather than chosen between. The clock is the 60Hz
+    /// thread and stops the moment nothing is moving; the device watch is a
+    /// quarter-second loop that says nothing until there is something to say.
     fn subscription(&self) -> Subscription<App> {
-        if self.animating() {
+        let clock = if self.animating() {
             clock()
         } else {
             Subscription::none()
-        }
+        };
+
+        Subscription::batch([clock, device_watch()])
     }
 
     /// Whether a confirmation is still waiting out its countdown.
@@ -688,6 +882,137 @@ impl Boot {
         next_countdown_step()
     }
 
+    // --- the 灵动通知 --------------------------------------------------------
+
+    /// Brings the window's copy of the notice in line with the session's.
+    ///
+    /// Called after every message rather than at each of the dozen places that
+    /// can raise, replace, switch off or dismiss a notice — the same arrangement
+    /// the page fade and the dialog entrance use, and for the same reason: "what
+    /// is on screen now" is one question with one answer.
+    ///
+    /// A notice that is *already* showing and unchanged is left alone, which is
+    /// what keeps the wait from restarting every time an unrelated message
+    /// arrives.
+    fn sync_notice(&mut self) {
+        let wanted = self.session.toast.clone();
+        if wanted == self.notice.toast {
+            return;
+        }
+
+        let Some(toast) = wanted else {
+            // Dismissed, or switched off, from either side. The folded strip goes
+            // with it: there is one notice at a time and this was it.
+            self.notice.toast = None;
+            self.notice.phase = NoticePhase::Idle;
+            return;
+        };
+
+        // A new notice — possibly replacing one that was still unfolded, and
+        // possibly replacing one that had already folded away — so it arrives
+        // from the beginning and in the unfolded form.
+        self.notice.remaining = fold_wait(self.session.prefs.notice_timeout);
+        self.notice.phase = NoticePhase::Unfolded;
+        self.notice.fold.current = 0.0;
+        self.notice.fold.target = 0.0;
+        self.notice.arrive.restart();
+        self.notice.toast = Some(toast);
+    }
+
+    /// Keeps a notice's wait moving, while there is a wait to keep.
+    ///
+    /// Stops of its own accord in three cases and needs no special case for any
+    /// of them: nothing on screen is showing; the notice has folded, which is
+    /// where an offer stops being timed; or the user asked for no wait at all.
+    fn watch_notice(&mut self) -> Task<App> {
+        // The wait is a whole number of steps by design — five seconds is twenty
+        // of them — but the countdown is read as a range rather than as a value
+        // anyway, and [`Boot::notice_tick`] pins the step that overshoots back to
+        // exactly zero. Subtracting a quarter second forty times is not the place
+        // to assume an `f32` lands on its endpoint.
+        let counting = self.notice.phase == NoticePhase::Unfolded && self.notice.remaining > 0.0;
+
+        if !counting {
+            self.notice_waiting = false;
+            return Task::none();
+        }
+
+        if self.notice_waiting {
+            return Task::none();
+        }
+
+        self.notice_waiting = true;
+        next_notice_step()
+    }
+
+    /// A step of a notice's wait has landed.
+    fn notice_tick(&mut self) {
+        self.notice_waiting = false;
+
+        if self.notice.phase != NoticePhase::Unfolded {
+            return;
+        }
+
+        self.notice.remaining -= NOTICE_STEP.as_secs_f32();
+        if self.notice.remaining > 0.0 {
+            return;
+        }
+
+        self.notice.remaining = 0.0;
+
+        // What happens now is the notice's own kind's business. An offer folds
+        // into the rail, where it stays until it is answered or dismissed; a
+        // report has said everything it has to say and goes.
+        let folds = self
+            .notice
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.kind.docks());
+
+        if folds {
+            self.notice.phase = NoticePhase::Folded;
+            self.notice.fold.target = 1.0;
+        } else {
+            self.dismiss_notice();
+        }
+    }
+
+    /// Takes the notice off the screen, session and all.
+    ///
+    /// The session's copy is the one that matters — it is what [`Boot::sync_notice`]
+    /// reads — so this goes through the same message a click on the pill has
+    /// always sent rather than clearing the window's copy behind its back.
+    ///
+    /// `DismissToast` is a state change with no effects, so there is nothing for
+    /// the front end to carry out and the task `apply` hands back is empty. It
+    /// is dropped anyway because neither caller — a timer landing, or a click —
+    /// has anywhere to return it to.
+    fn dismiss_notice(&mut self) {
+        if self.session.toast.is_none() {
+            return;
+        }
+
+        let effects = self.session.update(Core::DismissToast);
+        self.apply(effects);
+        self.sync_notice();
+    }
+
+    /// Unfolds a notice that had folded into the rail.
+    ///
+    /// The wait starts over rather than resuming: the point of unfolding it is
+    /// to read it again, and a notice that folded a second ago and folds again
+    /// immediately would be unreadable.
+    fn unfold_notice(&mut self) {
+        if self.notice.phase != NoticePhase::Folded {
+            return;
+        }
+
+        self.notice.phase = NoticePhase::Unfolded;
+        self.notice.fold.target = 0.0;
+        self.notice.remaining = fold_wait(self.session.prefs.notice_timeout);
+        self.notice.arrive.restart();
+    }
+
     /// Whether anything is still in flight: the rail, the page fade, the
     /// dialog's entrance, the light/dark crossfade, or the start-up retry that
     /// arranges the native window chrome.
@@ -701,6 +1026,8 @@ impl Boot {
             || self.fade.running()
             || self.dialog_fade.running()
             || self.theme.running()
+            || self.notice.arrive.running()
+            || self.notice.fold.running()
             || self.chrome.is_none()
     }
 
@@ -773,11 +1100,18 @@ impl Boot {
         // its own.
         self.sync_theme();
 
+        // And the notice, from the same place again: any message can raise,
+        // replace, switch off or dismiss one, and the window keeps its own copy
+        // of what it is showing.
+        self.sync_notice();
+
         if !self.session.prefs.animate {
             self.rail.current = self.rail.target;
             self.fade.current = self.fade.target;
             self.dialog_fade.current = self.dialog_fade.target;
             self.theme.current = self.theme.target;
+            self.notice.arrive.current = self.notice.arrive.target;
+            self.notice.fold.current = self.notice.fold.target;
             self.frame = None;
         }
 
@@ -788,6 +1122,10 @@ impl Boot {
         // The same arrangement for the wait in front of a confirmation: armed
         // while the dialog is counting, gone the moment it is not.
         let countdown = self.watch_countdown();
+
+        // And for a notice's wait, one step coarser: it serves the fold, which
+        // is the only timed thing in the interface that outlives the clock.
+        let notice = self.watch_notice();
 
         // The clock is a subscription now, so there is nothing to re-arm here —
         // but a clock that has *started* has to forget when it last ticked.
@@ -813,7 +1151,7 @@ impl Boot {
 
         self.clock_running = animating;
 
-        Task::batch([task, watch, countdown])
+        Task::batch([task, watch, countdown, notice])
     }
 
     /// Which view the content area is showing.
@@ -875,6 +1213,25 @@ impl Boot {
                 // and the wait stops where it was.
                 self.counting = false;
                 let effects = self.session.update(Core::CountdownTick);
+                self.apply(effects)
+            }
+
+            App::NoticeTick => {
+                self.notice_tick();
+                Task::none()
+            }
+
+            App::IslandUnfold => {
+                self.unfold_notice();
+                Task::none()
+            }
+
+            App::DevicesChanged => {
+                // The window procedure only raised a flag; deciding what to do
+                // about it is the session's, and the answer is to look at the
+                // drives again — which is also what says something if a drive
+                // has just arrived or one the filter hides is sitting there.
+                let effects = self.session.update(Core::RefreshDevices);
                 self.apply(effects)
             }
 
@@ -1133,14 +1490,10 @@ impl Boot {
     }
 
     fn toast(&mut self, text: impl Into<String>, is_error: bool) {
-        self.session.toast = Some(Toast {
-            text: text.into(),
-            is_error,
-            // `None` because every message raised from this side is a report on
-            // something that already happened. A message that wants an answer
-            // is built by Core, where the answer's own wording lives.
-            action: None,
-        });
+        // Raised through the session's own filter rather than by writing the
+        // field, so a message from this side is silenced by the same switches as
+        // one from Core.
+        self.session.raise(ToastKind::General, text, is_error, None);
     }
 
     // --- painting -----------------------------------------------------------
@@ -1163,8 +1516,27 @@ impl Boot {
             stack = stack.push(self.overlay(skin));
         }
 
-        if let Some(toast) = &self.session.toast {
-            stack = stack.push(toast_bar(toast, skin, self.rail.current));
+        // The 灵动通知's pill, while any of it is still over the workspace. The
+        // folded end of the same gesture is drawn *inside* the rail — see
+        // [`Boot::rail`] — and the two hand over as `fold` moves: the pill is
+        // drawn until the fold has landed, the strip from the moment it starts,
+        // and both while it is in flight.
+        //
+        // Read from the window's copy rather than the session's so that every
+        // number the notice is drawn from — the sentence, the kind, the arrival,
+        // the fold — comes out of one struct. [`Boot::sync_notice`] is the only
+        // place the two copies are allowed to differ.
+        let fold = self.notice.fold.current;
+        if let Some(toast) = &self.notice.toast {
+            if fold < 1.0 {
+                stack = stack.push(island_pill(
+                    toast,
+                    skin,
+                    self.notice.arrive.current,
+                    fold,
+                    self.rail.current,
+                ));
+            }
         }
 
         stack.into()
@@ -1289,8 +1661,23 @@ impl Boot {
 
         let mut items: Vec<Element<'_, App>> = vec![self.rail_head(skin, folded, icon_only)];
 
+        // The 灵动通知 once it has folded in here. Between the head and the
+        // navigation group, which is what "the top of the rail" means for
+        // something that is not the rail's own chrome: the fold switch above it
+        // has been in that corner since the first build and is not the notice's
+        // to displace.
+        //
+        // It costs the navigation rows their height while it is here, and that
+        // is the whole gesture — see `NAV_ROW_HEIGHT_COMPACT`.
+        let fold = self.notice.fold.current;
+        if let Some(toast) = &self.notice.toast {
+            if fold > 0.0 {
+                items.push(island_strip(toast, skin, fold, folded, icon_only));
+            }
+        }
+
         for section in Section::PRODUCTION {
-            items.push(self.nav_item(section, skin, folded, icon_only));
+            items.push(self.nav_item(section, skin, folded, icon_only, fold));
         }
 
         items.push(Space::new(Length::Fill, Length::Fill).into());
@@ -1320,7 +1707,7 @@ impl Boot {
         }
 
         for section in Section::PINNED {
-            items.push(self.nav_item(section, skin, folded, icon_only));
+            items.push(self.nav_item(section, skin, folded, icon_only, fold));
         }
 
         container(Column::with_children(items).spacing(2.0))
@@ -1393,26 +1780,35 @@ impl Boot {
             .into()
     }
 
+    /// One navigation row.
+    ///
+    /// `compact` is how far a 灵动通知 has folded into the rail, from 0 to 1.
+    /// The rows give up height in proportion to it, which is what makes the
+    /// island read as the rail contracting around it rather than as one more
+    /// card being inserted into the column. Both ends of the range are the
+    /// approved sizes; only the trip between them is new.
     fn nav_item(
         &self,
         section: Section,
         skin: Skin,
         folded: bool,
         icon_only: bool,
+        compact: f32,
     ) -> Element<'_, App> {
         let chosen = self.session.section == section;
         let glyph = glyph_for(section);
 
-        let tile_size = if folded {
-            metrics::NAV_ICON_TILE_FOLDED
+        // The folded rail already draws its icons oversized — a 40px tile in an
+        // 84px column — so `compact` is measured against the base each shape
+        // starts from rather than against one shared set of numbers.
+        let (base_tile, base_glyph) = if folded {
+            (metrics::NAV_ICON_TILE_FOLDED, metrics::NAV_GLYPH_FOLDED)
         } else {
-            metrics::NAV_ICON_TILE
+            (metrics::NAV_ICON_TILE, metrics::NAV_GLYPH)
         };
-        let glyph_size = if folded {
-            metrics::NAV_GLYPH_FOLDED
-        } else {
-            metrics::NAV_GLYPH
-        };
+        let compact = compact.clamp(0.0, 1.0);
+        let tile_size = lerp(base_tile, metrics::NAV_ICON_TILE_COMPACT, compact);
+        let glyph_size = lerp(base_glyph, metrics::NAV_GLYPH_COMPACT, compact);
 
         // A chosen row fills its tile with the accent and turns the glyph to the
         // accent's foreground — the same treatment the design gives a selected
@@ -1467,7 +1863,10 @@ impl Boot {
 
             button(body)
                 .width(Length::Fill)
-                .padding(Padding::from([9.0, 4.0]))
+                .padding(Padding::from([
+                    lerp(9.0, FOLDED_ROW_PAD_COMPACT, compact),
+                    4.0,
+                ]))
                 .style(style::nav(chosen, skin))
                 .on_press(App::Session(Core::Navigate(section)))
                 .into()
@@ -1484,7 +1883,11 @@ impl Boot {
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .height(Length::Fixed(metrics::NAV_ROW_HEIGHT))
+            .height(Length::Fixed(lerp(
+                metrics::NAV_ROW_HEIGHT,
+                metrics::NAV_ROW_HEIGHT_COMPACT,
+                compact,
+            )))
             .padding(Padding::from([0.0, 8.0]))
             .style(style::nav(chosen, skin))
             .on_press(App::Session(Core::Navigate(section)))
@@ -1654,44 +2057,81 @@ fn chrome_button<'a>(
         .into()
 }
 
-/// The toast, pinned to the bottom left of the workspace.
+/// A straight line between two numbers, for the animations that are not fades.
 ///
-/// It used to be centred in the window, which is exactly where the sticky
-/// action bar is not: the local-mode page's 卸载 / 升级 / 安装 row reaches back
-/// to the middle, and the two overlapped by eight pixels — the toast read as
-/// welded onto the buttons it was reporting about. The left edge of the
-/// workspace is the one part of the layout no action bar reaches, and taking
-/// the rail's *current* width rather than its target keeps the toast beside the
-/// rail while the rail is still animating.
-fn toast_bar<'a>(toast: &'a Toast, skin: Skin, rail: f32) -> Element<'a, App> {
+/// `amount` is clamped rather than trusted: it comes from an easing that closes
+/// the last half per cent in one step, so it arrives at 0.995 as often as at 1.0,
+/// and an interpolation read past its end is how a row ends up a pixel taller
+/// than the design.
+fn lerp(from: f32, to: f32, amount: f32) -> f32 {
+    from + (to - from) * amount.clamp(0.0, 1.0)
+}
+
+/// How much room a folded rail's navigation rows keep above and below their
+/// contents while a 灵动通知 is docked in it.
+///
+/// The unfolded row is a fixed 44px box, so its height is the whole story; the
+/// folded one is a column that sizes itself, and what has to come down is this
+/// padding. 9px is the approved figure and 6 is three less, which is the same
+/// 8px the fixed rows lose once the 5px label gap and the tile are accounted for.
+const FOLDED_ROW_PAD_COMPACT: f32 = 6.0;
+
+/// The 灵动通知 while it is unfolded: a pill floating over the top of the content
+/// column.
+///
+/// It *flies* as it folds. iced has no transform to move a subtree with, so the
+/// journey from the middle of the window to the top of the rail is made by
+/// interpolating the four numbers that decide where it is — the padding on each
+/// side, the width and the fade — against the same clock that shrinks the
+/// navigation rows. At `fold == 1` it has arrived exactly where the strip inside
+/// the rail is drawn, which is what makes the handover between the two invisible.
+///
+/// `rail` is the *current* width rather than the target, for the same reason the
+/// old bottom-left toast used it: folding the rail and raising a notice in the
+/// same breath must not put the pill through the rail on its way out.
+fn island_pill<'a>(
+    toast: &'a Toast,
+    skin: Skin,
+    arrive: f32,
+    fold: f32,
+    rail: f32,
+) -> Element<'a, App> {
+    let fold = fold.clamp(0.0, 1.0);
+
+    // Two things are moving the pill towards invisible — its own entrance and the
+    // fold — and both are amounts of the same colour blend, so they compose by
+    // multiplying. `faded` is a no-op at 1.0, which is the settled case.
+    let visible = (arrive.clamp(0.0, 1.0) * (1.0 - fold)).clamp(0.0, 1.0);
+    let arriving = skin.faded(visible);
+
     let text_colour = if toast.is_error {
-        skin.caution()
+        arriving.caution()
     } else {
-        skin.title()
+        arriving.title()
     };
 
     let badge = container(Space::new(Length::Fill, Length::Fill))
         .width(Length::Fixed(7.0))
         .height(Length::Fixed(7.0))
         .style(style::dot(if toast.is_error {
-            skin.caution()
+            arriving.caution()
         } else {
-            skin.success()
+            arriving.success()
         }));
 
     let mut parts: Vec<Element<'a, App>> = vec![
         badge.into(),
         text(toast.text.clone())
             .size(13)
-            .font(skin.ui_font())
+            .font(arriving.ui_font())
             .color(text_colour)
             .into(),
     ];
 
     // The offer, when the message has one. It is an ordinary button inside the
-    // toast's own `mouse_area`, which is safe: iced hands a press to the
-    // innermost widget that captures it, so pressing the button cannot also
-    // dismiss the toast under it.
+    // pill's own `mouse_area`, which is safe: iced hands a press to the innermost
+    // widget that captures it, so pressing the button cannot also dismiss the
+    // notice underneath it.
     if let Some(action) = toast.action {
         parts.push(
             widgets::action_inline(
@@ -1699,38 +2139,153 @@ fn toast_bar<'a>(toast: &'a Toast, skin: Skin, rail: f32) -> Element<'a, App> {
                 None,
                 Kind::Primary,
                 Length::Shrink,
-                skin,
+                arriving,
                 Some(App::Session(action.message())),
             )
             .into(),
         );
     }
 
+    // A way out that is not the whole pill. Ten seconds is a long time to hold a
+    // sentence you have already read, and pressing the message itself is how the
+    // *wait* is skipped rather than how the notice is answered — which is a
+    // distinction nobody should have to learn.
+    //
+    // The icon is given a `Fill` box to sit in before it meets the button: a
+    // `Button` lays its content out through `layout::padded`, which drops it at
+    // the padding origin and offers no `align_x` of its own, so a plain
+    // `button(icons::icon(..))` would pin an 11px glyph to the top-left of a
+    // 22px box. Same reason `nav_item` wraps its tile — see the comment there.
+    parts.push(
+        button(
+            container(icons::icon(Glyph::Close, 11.0, arriving.t50()))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .width(Length::Fixed(22.0))
+        .height(Length::Fixed(22.0))
+        .padding(Padding::from([0.0, 0.0]))
+        .style(style::button(Kind::Plain, arriving.radius(11.0), arriving))
+        .on_press(App::Session(Core::DismissToast))
+        .into(),
+    );
+
     let bar = container(Row::with_children(parts).spacing(10.0).align_y(Alignment::Center))
         .padding(Padding::from([10.0, 18.0]))
-        .style(style::dialog(skin));
+        .style(style::island(arriving, visible));
 
-    container(mouse_area(bar).on_press(App::Session(Core::DismissToast)))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Alignment::End)
-        .align_x(Alignment::Start)
-        // Lifted off the bottom edge so the bar reads as a floating chip rather
-        // than a status strip welded to the window.
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: TOAST_BOTTOM,
-            left: rail + TOAST_INSET,
-        })
-        .into()
+    // Where it is, as a function of the fold. Both ends are numbers the layout
+    // already uses: unfolded it sits over the content column, level with the top
+    // of the page; folded it sits exactly on the rail's own top-left corner.
+    let left = lerp(rail + metrics::BODY_GAP, metrics::BODY_PADDING, fold);
+    let top = metrics::TITLEBAR_HEIGHT + metrics::ISLAND_TOP * (1.0 - fold);
+    let width = lerp(metrics::ISLAND_WIDTH, rail, fold);
+
+    container(
+        container(mouse_area(bar).on_press(App::Session(Core::DismissToast)))
+            .width(Length::Fixed(width)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Start)
+    .padding(Padding {
+        top,
+        right: metrics::BODY_PADDING,
+        bottom: 0.0,
+        left,
+    })
+    .into()
 }
 
-/// How far the toast floats above the window's bottom edge.
-const TOAST_BOTTOM: f32 = 24.0;
+/// The 灵动通知 once it has folded into the rail: the same notice, in the only
+/// form that fits a column 190 pixels wide.
+///
+/// It grows into place rather than appearing, and `clip` is what makes that
+/// possible: the contents are laid out at their full height from the first frame
+/// and the box around them is what moves, so a half-folded strip is a half-height
+/// strip rather than a squashed one.
+///
+/// The caption is two or three characters — `ToastKind::docked_caption` owns the
+/// wording — because this is the form the notice sits in for the rest of the
+/// session. It is a note left on the rail, not a message to read.
+fn island_strip<'a>(
+    toast: &'a Toast,
+    skin: Skin,
+    fold: f32,
+    folded: bool,
+    icon_only: bool,
+) -> Element<'a, App> {
+    let colour = if toast.is_error {
+        skin.caution()
+    } else {
+        skin.primary()
+    };
+    let caption = toast.kind.docked_caption();
+    // Annotated rather than inferred: `icons::icon` is generic over the message
+    // type and this closure is called from three differently shaped branches, so
+    // the return type is the one place the compiler has nothing to unify against.
+    let glyph = || -> Element<'a, App> {
+        icons::icon(notice_glyph(toast.kind), metrics::ISLAND_GLYPH, colour)
+    };
 
-/// And how far it sits from the left edge of the workspace.
-const TOAST_INSET: f32 = 24.0;
+    let body: Element<'a, App> = if icon_only {
+        // No room for a word, so the glyph is the whole strip and the current
+        // section's name below it is where the rail gets its labels back.
+        container(glyph())
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .into()
+    } else if folded {
+        Column::with_children(vec![
+            glyph(),
+            text(caption)
+                .size(11)
+                .font(skin.ui_font())
+                .color(colour)
+                .into(),
+        ])
+        .spacing(3.0)
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    } else {
+        Row::with_children(vec![
+            glyph(),
+            text(caption)
+                .size(12)
+                .font(skin.ui_font())
+                .color(colour)
+                .into(),
+        ])
+        .spacing(8.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    };
+
+    let card = container(body)
+        .width(Length::Fill)
+        .padding(Padding::from([6.0, 8.0]))
+        .center_y(Length::Fixed(metrics::ISLAND_DOCKED_H))
+        .style(style::docked(skin));
+
+    // Pressing it unfolds: folding a notice away is not the same as answering it,
+    // and an offer that has been folded is still an offer.
+    let pressable = button(card)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, 0.0]))
+        .style(style::button(Kind::Plain, skin.radius(12.0), skin))
+        .on_press(App::IslandUnfold);
+
+    container(pressable)
+        .width(Length::Fill)
+        .height(Length::Fixed(metrics::ISLAND_DOCKED_H * fold.clamp(0.0, 1.0)))
+        .clip(true)
+        .into()
+}
 
 /// The navigation glyph for a section.
 pub fn glyph_for(section: Section) -> Glyph {

@@ -16,7 +16,7 @@
 use crate::json::{self, Object, Value};
 use crate::model::{
     BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FoldText, FsType, JobKind, LogLevel,
-    LogLimitMb, PartitionMode, SidebarStyle, ThemeMode,
+    LogLimitMb, NoticeTimeout, PartitionMode, SidebarStyle, ThemeMode, ToastKind,
 };
 use crate::tokens::{DEFAULT_HUE, MAX_CORNER_SCALE};
 use std::fs;
@@ -40,6 +40,37 @@ pub struct Preferences {
     // --- devices ----------------------------------------------------------
     /// When off, only removable devices up to 256 GB are listed.
     pub show_all_devices: bool,
+
+    // --- notifications ----------------------------------------------------
+    /// Whether the shell raises a notification of its own when a job ends.
+    ///
+    /// The job takes minutes and the window is not in front for all of them, so
+    /// this is the only way the outcome reaches a user who has switched to
+    /// something else. Off is for people who would rather come back and look.
+    pub native_notices: bool,
+    /// Whether the taskbar button carries a progress bar while a job runs.
+    pub taskbar_progress: bool,
+    /// Whether the in-window 灵动通知 are shown at all.
+    ///
+    /// The per-category switches below are only consulted while this is on: it
+    /// is the one switch that means "do not interrupt me", and leaving five
+    /// narrower ones to be turned off one at a time would be a strange way to
+    /// say it.
+    pub island_notices: bool,
+    /// A USB drive has just been plugged in.
+    pub notice_device: bool,
+    /// The kernel on the prepared drive is older than the bundled one.
+    pub notice_kernel: bool,
+    /// The Ventoy component on the drive is older than the bundled one.
+    pub notice_ventoy: bool,
+    /// The maker itself has a newer version. See `ToastKind::Maker`: nothing
+    /// produces this notice yet, and the switch is here so the row exists when
+    /// something does.
+    pub notice_maker: bool,
+    /// What the certificate tool said after a signature query.
+    pub notice_signature: bool,
+    /// How long a 灵动通知 stays before it folds away.
+    pub notice_timeout: NoticeTimeout,
 
     // --- logging ----------------------------------------------------------
     pub log_level: LogLevel,
@@ -91,6 +122,22 @@ impl Default for Preferences {
             animate: true,
 
             show_all_devices: false,
+
+            // Everything speaks until the user says otherwise: a notification
+            // that has to be switched on is one nobody ever sees, and the
+            // window's own notices are the only place a device that just
+            // arrived is ever mentioned.
+            native_notices: true,
+            taskbar_progress: true,
+            island_notices: true,
+            notice_device: true,
+            notice_kernel: true,
+            notice_ventoy: true,
+            notice_maker: true,
+            notice_signature: true,
+            // The design's ten seconds: long enough to read a sentence and
+            // decide, short enough that it is gone before it is in the way.
+            notice_timeout: NoticeTimeout::TenSeconds,
 
             log_level: LogLevel::Info,
             log_limit: LogLimitMb::Mb10,
@@ -225,6 +272,39 @@ impl Preferences {
         }
     }
 
+    /// Whether a kind of 灵动通知 is allowed to speak.
+    ///
+    /// The master switch is checked here rather than at each call site, because
+    /// it means "do not interrupt me": leaving five narrower switches to be
+    /// turned off one at a time would be a strange way to say it. The
+    /// categories with no switch of their own — the one-off reports — are
+    /// governed by the master switch alone, which is what it is for.
+    pub fn notice_enabled(&self, kind: ToastKind) -> bool {
+        self.island_notices && self.notice_switch(kind)
+    }
+
+    /// One category's own switch, with the master switch left out of it.
+    ///
+    /// The settings page reads this rather than [`Preferences::notice_enabled`],
+    /// and the difference is the whole reason it exists: a switch that answers
+    /// with the master switch folded in jumps straight back the instant it is
+    /// pressed while the master is off, which reads as a control that does not
+    /// work. What the user set is what the switch shows; what the master switch
+    /// then does about it is the master switch's business.
+    ///
+    /// `General` has no switch of its own and never reaches that page, so it
+    /// answers `true` — the same answer [`Preferences::notice_enabled`] gives.
+    pub fn notice_switch(&self, kind: ToastKind) -> bool {
+        match kind {
+            ToastKind::Device => self.notice_device,
+            ToastKind::Kernel => self.notice_kernel,
+            ToastKind::Ventoy => self.notice_ventoy,
+            ToastKind::Maker => self.notice_maker,
+            ToastKind::Signature => self.notice_signature,
+            ToastKind::General => true,
+        }
+    }
+
     /// Default output path for a generated image.
     ///
     /// `D:\输出\PanDaPE-ISO-20260919.iso` — the label, the date, nothing else.
@@ -275,6 +355,18 @@ impl Preferences {
         object.insert("sidebarFolded".into(), Value::Bool(self.sidebar_folded));
         object.insert("animate".into(), Value::Bool(self.animate));
         object.insert("showAllDevices".into(), Value::Bool(self.show_all_devices));
+        object.insert("nativeNotices".into(), Value::Bool(self.native_notices));
+        object.insert("taskbarProgress".into(), Value::Bool(self.taskbar_progress));
+        object.insert("islandNotices".into(), Value::Bool(self.island_notices));
+        object.insert("noticeDevice".into(), Value::Bool(self.notice_device));
+        object.insert("noticeKernel".into(), Value::Bool(self.notice_kernel));
+        object.insert("noticeVentoy".into(), Value::Bool(self.notice_ventoy));
+        object.insert("noticeMaker".into(), Value::Bool(self.notice_maker));
+        object.insert("noticeSignature".into(), Value::Bool(self.notice_signature));
+        object.insert(
+            "noticeTimeout".into(),
+            Value::String(self.notice_timeout.stored().into()),
+        );
         object.insert("logLevel".into(), Value::String(log_level_name(self.log_level).into()));
         object.insert(
             "logLimitMb".into(),
@@ -356,6 +448,33 @@ impl Preferences {
         }
         if let Some(value) = flag("showAllDevices") {
             prefs.show_all_devices = value;
+        }
+        if let Some(value) = flag("nativeNotices") {
+            prefs.native_notices = value;
+        }
+        if let Some(value) = flag("taskbarProgress") {
+            prefs.taskbar_progress = value;
+        }
+        if let Some(value) = flag("islandNotices") {
+            prefs.island_notices = value;
+        }
+        if let Some(value) = flag("noticeDevice") {
+            prefs.notice_device = value;
+        }
+        if let Some(value) = flag("noticeKernel") {
+            prefs.notice_kernel = value;
+        }
+        if let Some(value) = flag("noticeVentoy") {
+            prefs.notice_ventoy = value;
+        }
+        if let Some(value) = flag("noticeMaker") {
+            prefs.notice_maker = value;
+        }
+        if let Some(value) = flag("noticeSignature") {
+            prefs.notice_signature = value;
+        }
+        if let Some(value) = text("noticeTimeout").and_then(NoticeTimeout::parse) {
+            prefs.notice_timeout = value;
         }
         if let Some(value) = text("logLevel") {
             prefs.log_level = match value {
@@ -899,6 +1018,17 @@ mod tests {
         assert_eq!(prefs.log_level, LogLevel::Info);
         assert_eq!(prefs.log_limit, LogLimitMb::Mb10);
         assert!(prefs.sidebar_folded, "the rail opens folded");
+        // Every notification speaks to begin with, and the fold waits the
+        // design's ten seconds.
+        assert!(prefs.native_notices);
+        assert!(prefs.taskbar_progress);
+        assert!(prefs.island_notices);
+        assert!(prefs.notice_device);
+        assert!(prefs.notice_kernel);
+        assert!(prefs.notice_ventoy);
+        assert!(prefs.notice_maker);
+        assert!(prefs.notice_signature);
+        assert_eq!(prefs.notice_timeout, NoticeTimeout::TenSeconds);
         assert_eq!(prefs.window_width, 1020.0);
         assert_eq!(prefs.window_height, 716.0);
     }
@@ -933,6 +1063,37 @@ mod tests {
                 ..Preferences::default()
             };
             assert_eq!(Preferences::from_json(&prefs.to_json()).theme, theme);
+        }
+    }
+
+    #[test]
+    fn every_notification_switch_and_timeout_survives_a_save() {
+        // The defaults are all "on", so a serialiser that dropped a key would
+        // still pass a round trip written from `Preferences::default()`. Every
+        // one is therefore flipped before saving.
+        let prefs = Preferences {
+            native_notices: false,
+            taskbar_progress: false,
+            island_notices: false,
+            notice_device: false,
+            notice_kernel: false,
+            notice_ventoy: false,
+            notice_maker: false,
+            notice_signature: false,
+            notice_timeout: NoticeTimeout::Never,
+            ..Preferences::default()
+        };
+
+        let restored = Preferences::from_json(&prefs.to_json());
+        assert_eq!(restored, prefs);
+
+        // And each timeout step individually, for the same reason.
+        for timeout in NoticeTimeout::ALL {
+            let prefs = Preferences {
+                notice_timeout: timeout,
+                ..Preferences::default()
+            };
+            assert_eq!(Preferences::from_json(&prefs.to_json()).notice_timeout, timeout);
         }
     }
 

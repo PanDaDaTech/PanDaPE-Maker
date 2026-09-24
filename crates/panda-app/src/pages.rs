@@ -10,8 +10,8 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use panda_core::brand;
 use panda_core::device::DriveInfo;
 use panda_core::model::{
-    BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, PartitionMode,
-    Section, SettingsGroup, SidebarStyle, ThemeMode,
+    BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, NoticeTimeout,
+    PartitionMode, Section, SettingsGroup, SidebarStyle, ThemeMode, ToastKind,
 };
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::settings::Preferences;
@@ -19,7 +19,7 @@ use panda_core::tokens::{
     hue_caption, metrics, MAX_CORNER_SCALE, PRESET_HUES, RADIUS_LARGE,
 };
 
-use crate::app::App;
+use crate::app::{notice_glyph, App};
 use crate::icons::{self, Glyph};
 use crate::style::{self, Kind};
 use crate::theme::Skin;
@@ -1288,6 +1288,112 @@ fn settings_group<'a>(
             ),
             skin,
         )],
+
+        SettingsGroup::Notification => {
+            // The two system switches are drawn against the window rather than
+            // against a bell: `External` is the notice Windows raises outside
+            // this window and `Panel` is the bar on its taskbar button, which
+            // leaves `Bell` — the plainest notification there is — for the one
+            // notice this window draws itself. See `notice_glyph`.
+            let mut rows: Vec<Element<'a, App>> = vec![
+                widgets::setting(
+                    Glyph::External,
+                    "系统通知",
+                    setting_control(
+                        widgets::switch(
+                            prefs.native_notices,
+                            skin,
+                            msg(Core::SetNativeNotices(!prefs.native_notices)),
+                        ),
+                        Some("任务完成或失败时由 Windows 在右下角弹出通知"),
+                        skin,
+                    ),
+                    skin,
+                ),
+                widgets::setting(
+                    Glyph::Panel,
+                    "任务栏进度",
+                    setting_control(
+                        widgets::switch(
+                            prefs.taskbar_progress,
+                            skin,
+                            msg(Core::SetTaskbarProgress(!prefs.taskbar_progress)),
+                        ),
+                        Some("制作过程中在任务栏按钮上显示进度"),
+                        skin,
+                    ),
+                    skin,
+                ),
+                // The master switch for everything the window itself draws. It
+                // is deliberately *first* of the two halves: the five category
+                // switches below it are the narrower answer to the same
+                // question, and the one-off reports — a copy, an export, a
+                // simulator that would not start — have no switch of their own
+                // and are silenced by this one alone.
+                widgets::setting(
+                    Glyph::Bell,
+                    "灵动通知",
+                    setting_control(
+                        widgets::switch(
+                            prefs.island_notices,
+                            skin,
+                            msg(Core::SetIslandNotices(!prefs.island_notices)),
+                        ),
+                        Some("窗口内的浮动提示；关掉后下面五个分类开关一并失效"),
+                        skin,
+                    ),
+                    skin,
+                ),
+                widgets::setting(
+                    Glyph::Clock,
+                    "自动收起",
+                    setting_control(
+                        // Built from `NoticeTimeout::ALL` so the control and the
+                        // stored values cannot drift, the same way the appearance
+                        // tab's theme picker is built from `ThemeMode::ALL`.
+                        widgets::segmented(
+                            &NoticeTimeout::ALL.map(|step| (step.label(), step)),
+                            prefs.notice_timeout,
+                            skin,
+                            |value| msg(Core::SetNoticeTimeout(value)),
+                        ),
+                        Some("收起后的提示停在侧栏顶部，点一下可以再展开"),
+                        skin,
+                    ),
+                    skin,
+                ),
+            ];
+
+            // One switch per category, in the order `ToastKind::SWITCHED`
+            // gives. That is the same list the core walks when it decides
+            // whether a notice may be raised, which is what keeps a category
+            // from gaining a switch here without gaining one there.
+            //
+            // The switch shows `notice_switch` and not `notice_enabled`: the
+            // latter folds the master switch in, so with 灵动通知 turned off
+            // every category would read as off and pressing one would appear to
+            // do nothing.
+            for kind in ToastKind::SWITCHED {
+                let on = prefs.notice_switch(kind);
+
+                rows.push(widgets::setting(
+                    notice_glyph(kind),
+                    kind.switch_label(),
+                    setting_control(
+                        widgets::switch(
+                            on,
+                            skin,
+                            msg(Core::SetNoticeCategory(kind, !on)),
+                        ),
+                        Some(kind.switch_hint()),
+                        skin,
+                    ),
+                    skin,
+                ));
+            }
+
+            rows
+        }
 
         SettingsGroup::Logging => vec![
             widgets::setting(

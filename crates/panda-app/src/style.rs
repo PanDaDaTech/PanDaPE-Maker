@@ -338,6 +338,53 @@ pub fn dialog_arriving(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container:
     }
 }
 
+/// The 灵动通知's pill: a floating card, like a dialog, at a smaller radius.
+///
+/// The shadow takes the amount for the same reason [`dialog_arriving`] does — a
+/// shadow is not a colour the skin owns, so nothing the caller fades reaches it
+/// and it would otherwise land at full strength a fifth of a second before the
+/// pill it belongs to. The pill is the only surface in the interface that moves
+/// while it is on screen, so it is also the only one where a shadow left behind
+/// is unmistakable.
+pub fn island(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container::Style {
+    let shadow = if skin.is_dark() { 0.45 } else { 0.14 } * amount.clamp(0.0, 1.0);
+
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.card())),
+        border: Border {
+            color: skin.primary_alpha(0.12),
+            width: 1.0,
+            radius: skin.radius(14.0).into(),
+        },
+        shadow: Shadow {
+            color: Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: shadow,
+            },
+            offset: iced::Vector::new(0.0, 6.0),
+            blur_radius: 22.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The 灵动通知 once it has docked into the rail: the pill's card at a smaller
+/// radius, with the shadow gone.
+///
+/// It is inset in the rail rather than floating over the workspace, and a shadow
+/// against the rail's own edge reads as a seam. The wash is mixed over the
+/// *card* rather than the page, because the rail is a card and that is what the
+/// strip sits on — the same 12% the update tab uses for its accent face.
+pub fn docked(skin: Skin) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(skin.on_card(0.12))),
+        border: border(skin.radius(12.0)),
+        ..container::Style::default()
+    }
+}
+
 /// The icon tile in front of a navigation row or a field.
 pub fn icon_tile(filled: bool, skin: Skin) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {

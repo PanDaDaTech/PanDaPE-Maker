@@ -562,15 +562,19 @@ pub enum SettingsGroup {
     Appearance,
     Interface,
     Device,
+    /// Which of the two notification mechanisms are allowed to speak, and how
+    /// long a 灵动通知 stays on screen before it folds away.
+    Notification,
     Logging,
 }
 
 impl SettingsGroup {
     /// Every group, in tab order.
-    pub const ALL: [SettingsGroup; 4] = [
+    pub const ALL: [SettingsGroup; 5] = [
         SettingsGroup::Appearance,
         SettingsGroup::Interface,
         SettingsGroup::Device,
+        SettingsGroup::Notification,
         SettingsGroup::Logging,
     ];
 
@@ -580,7 +584,167 @@ impl SettingsGroup {
             SettingsGroup::Appearance => "外观",
             SettingsGroup::Interface => "界面",
             SettingsGroup::Device => "设备",
+            SettingsGroup::Notification => "通知",
             SettingsGroup::Logging => "日志",
+        }
+    }
+}
+
+/// How long a 灵动通知 stays before it folds away.
+///
+/// Only the *fold* is timed. What happens at the end of it is the notice's own
+/// business — a report disappears, an offer docks into the rail — so this is a
+/// delay and not a lifetime, and `Never` is how a user who dislikes things
+/// moving on their own turns the whole mechanism off without turning the
+/// notices off with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoticeTimeout {
+    /// Fold after five seconds.
+    FiveSeconds,
+    /// Fold after ten seconds. The design's figure, and the one every timed
+    /// notice in the brief was specified against.
+    #[default]
+    TenSeconds,
+    /// Stay put until dismissed by hand.
+    Never,
+}
+
+impl NoticeTimeout {
+    /// Every step, in the order the settings page shows them.
+    pub const ALL: [NoticeTimeout; 3] = [
+        NoticeTimeout::FiveSeconds,
+        NoticeTimeout::TenSeconds,
+        NoticeTimeout::Never,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            NoticeTimeout::FiveSeconds => "5 秒",
+            NoticeTimeout::TenSeconds => "10 秒",
+            NoticeTimeout::Never => "不自动收起",
+        }
+    }
+
+    /// The wait, in seconds, or `None` when there is not to be one.
+    pub const fn seconds(self) -> Option<f32> {
+        match self {
+            NoticeTimeout::FiveSeconds => Some(5.0),
+            NoticeTimeout::TenSeconds => Some(10.0),
+            NoticeTimeout::Never => None,
+        }
+    }
+
+    /// The stored spelling. Seconds rather than an index, so a configuration
+    /// written by a later build that adds a step still reads as *a* wait rather
+    /// than as the wrong one.
+    pub const fn stored(self) -> &'static str {
+        match self {
+            NoticeTimeout::FiveSeconds => "5",
+            NoticeTimeout::TenSeconds => "10",
+            NoticeTimeout::Never => "never",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<NoticeTimeout> {
+        match value {
+            "5" => Some(NoticeTimeout::FiveSeconds),
+            "10" => Some(NoticeTimeout::TenSeconds),
+            "never" => Some(NoticeTimeout::Never),
+            _ => None,
+        }
+    }
+}
+
+/// What a 灵动通知 — the pill that unfolds over the window and then folds down
+/// into the top of the rail — is about.
+///
+/// The kind is what makes one more than a sentence. It decides three things:
+/// which switch on the settings page governs it, whether it folds into the rail
+/// or simply closes, and what the folded form says where there is only room for
+/// a word or two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToastKind {
+    /// A USB drive has just been plugged in.
+    Device,
+    /// The kernel on the prepared drive is older than the bundled one.
+    Kernel,
+    /// The Ventoy component on the drive is older than the bundled one.
+    Ventoy,
+    /// The maker itself has a newer version.
+    ///
+    /// Nothing raises this yet and nothing can: there is no version of "the
+    /// maker" to compare against anywhere on the machine, and the brief was
+    /// explicit that the switch should exist before the source does. It is
+    /// listed with the others rather than left for later because the settings
+    /// page is built from [`ToastKind::SWITCHED`], and a row appended afterwards
+    /// would arrive in the middle of the tab.
+    Maker,
+    /// What the certificate tool said about the machine's EFI variables.
+    Signature,
+    /// Everything else the window has to say for itself: a copy, an export, a
+    /// simulator that would not start. These have no switch of their own — the
+    /// master one is what silences them.
+    General,
+}
+
+impl ToastKind {
+    /// The categories that have a switch of their own, in the order the
+    /// settings page lists them.
+    pub const SWITCHED: [ToastKind; 5] = [
+        ToastKind::Device,
+        ToastKind::Kernel,
+        ToastKind::Ventoy,
+        ToastKind::Maker,
+        ToastKind::Signature,
+    ];
+
+    /// Whether the notice folds into the rail when its time is up.
+    ///
+    /// A report has said everything it has to say and goes away. An *offer* —
+    /// a drive that has just arrived, a component on the drive that is out of
+    /// date — is still worth something after ten seconds, and the rail is where
+    /// a standing offer belongs: there is already a tab at the bottom of it
+    /// doing exactly this for the two components.
+    pub const fn docks(self) -> bool {
+        matches!(
+            self,
+            ToastKind::Device | ToastKind::Kernel | ToastKind::Ventoy | ToastKind::Maker
+        )
+    }
+
+    /// The switch's own label on the settings page.
+    pub const fn switch_label(self) -> &'static str {
+        match self {
+            ToastKind::Device => "接入设备时提示",
+            ToastKind::Kernel => "PE 内核新版本",
+            ToastKind::Ventoy => "Ventoy 组件新版本",
+            ToastKind::Maker => "制作工具新版本",
+            ToastKind::Signature => "签名检测结果",
+            ToastKind::General => "其它提示",
+        }
+    }
+
+    /// What the switch does, in one line, for the row's hint.
+    pub const fn switch_hint(self) -> &'static str {
+        match self {
+            ToastKind::Device => "U 盘或移动硬盘接入时提示",
+            ToastKind::Kernel => "U 盘上的内核比内置版本旧时提示",
+            ToastKind::Ventoy => "U 盘上的 Ventoy 组件有新版本时提示",
+            ToastKind::Maker => "本程序有新版本时提示",
+            ToastKind::Signature => "本地模式的证书状态查询结果",
+            ToastKind::General => "复制、导出与模拟器等其他一次性提示",
+        }
+    }
+
+    /// The line the folded form shows, where there is room for a word or two.
+    pub const fn docked_caption(self) -> &'static str {
+        match self {
+            ToastKind::Device => "新设备",
+            ToastKind::Kernel => "内核可升级",
+            ToastKind::Ventoy => "Ventoy 可更新",
+            ToastKind::Maker => "有新版本",
+            ToastKind::Signature => "证书状态",
+            ToastKind::General => "提示",
         }
     }
 }
@@ -924,5 +1088,36 @@ mod tests {
         assert!(PartitionMode::Triple.has_efi_volume());
         assert!(!PartitionMode::Ventoy.has_efi_volume());
         assert!(PartitionMode::Ventoy.uses_internal_layout());
+    }
+
+    #[test]
+    fn the_notice_timeout_steps_are_all_reachable_and_round_trip() {
+        // The settings page is built from `ALL`, and the stored spelling is what
+        // a configuration file carries, so the two have to agree: a step that
+        // could not be read back would silently become 10 seconds on restart.
+        assert_eq!(NoticeTimeout::default(), NoticeTimeout::TenSeconds);
+        assert!(NoticeTimeout::ALL.contains(&NoticeTimeout::default()));
+
+        for step in NoticeTimeout::ALL {
+            assert_eq!(NoticeTimeout::parse(step.stored()), Some(step));
+        }
+
+        assert_eq!(NoticeTimeout::FiveSeconds.seconds(), Some(5.0));
+        assert_eq!(NoticeTimeout::TenSeconds.seconds(), Some(10.0));
+        // Not zero: "never" means no clock is armed at all, which is a different
+        // thing from a clock that fires immediately.
+        assert_eq!(NoticeTimeout::Never.seconds(), None);
+    }
+
+    #[test]
+    fn the_settings_strip_grew_a_notification_group_without_losing_one() {
+        // Five tabs, each labelled once. The page is driven by `ALL`, so a
+        // duplicate would show two tabs that open the same card.
+        assert_eq!(SettingsGroup::ALL.len(), 5);
+        assert_eq!(
+            SettingsGroup::ALL.map(SettingsGroup::label),
+            ["外观", "界面", "设备", "通知", "日志"]
+        );
+        assert!(SettingsGroup::ALL.contains(&SettingsGroup::Notification));
     }
 }

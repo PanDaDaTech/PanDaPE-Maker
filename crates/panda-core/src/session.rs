@@ -325,6 +325,22 @@ pub enum Message {
     SetFoldText(FoldText),
     SetAnimate(bool),
     SetShowAllDevices(bool),
+    /// Whether the shell may raise a notification of its own when a job ends.
+    SetNativeNotices(bool),
+    /// Whether the taskbar button carries a progress bar while a job runs.
+    SetTaskbarProgress(bool),
+    /// The master 灵动通知 switch: off silences every in-window notice, whatever
+    /// the per-category switches say.
+    SetIslandNotices(bool),
+    /// Turns one category of 灵动通知 on or off.
+    ///
+    /// [`ToastKind::General`] has no row of its own — the master switch is what
+    /// silences those — so passing it here changes nothing. It is not an error
+    /// for the same reason: the switch that governs a notice is looked up from
+    /// its kind, and this message is only ever the settings page's.
+    SetNoticeCategory(ToastKind, bool),
+    /// How long a 灵动通知 stays before it folds away.
+    SetNoticeTimeout(NoticeTimeout),
     SetLogLevel(LogLevel),
     SetLogLimit(LogLimitMb),
     /// Reveal the directory the log report and the settings file are written to.
@@ -405,20 +421,28 @@ pub enum Effect {
     Close,
 }
 
-/// A short-lived message at the bottom of the window.
+/// A short-lived message in the window — the *灵动通知*.
+///
+/// It arrives as a pill over the top of the workspace and, if its kind is one
+/// that docks, folds down into the top of the rail when its time is up. Core
+/// owns what it says and what it is about; how far along that folding is, and
+/// how long is left of the wait, is a clock, and clocks belong to the window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Toast {
     pub text: String,
     pub is_error: bool,
     /// A button on the message itself, for a notice that has an answer.
     ///
-    /// Most toasts only report. The one that does not is the hidden-drive
-    /// offer: it tells the user a drive exists that the current filter is
+    /// Most notices only report. The one that does not is the newly-arrived
+    /// drive: it tells the user a drive exists that the current filter is
     /// hiding, and the only useful thing to do with that sentence is act on it.
     pub action: Option<ToastAction>,
+    /// What it is about. Decides which switch governs it, whether it folds into
+    /// the rail or closes, and what the folded form says.
+    pub kind: ToastKind,
 }
 
-/// What the button on a toast does.
+/// What the button on a notice does.
 ///
 /// It is a value rather than a closure so that `Toast` stays comparable and
 /// `panda-core` stays free of the front end: the interface turns this into the
@@ -430,7 +454,7 @@ pub enum ToastAction {
 }
 
 impl ToastAction {
-    /// The label on the toast's button.
+    /// The label on the notice's button.
     pub fn label(self) -> &'static str {
         match self {
             ToastAction::ShowAllDevices => "显示所有设备",
@@ -462,12 +486,34 @@ pub struct Session {
     pub selected: Option<usize>,
     /// Result of the last signature query on the local-mode entry.
     pub signature: Option<String>,
-    /// The drive letter the "this one is hidden" offer was last made for.
+    /// The drives the previous scan saw, as `(letter, physical disk)`.
+    ///
+    /// Kept so a scan can tell a drive that has just been plugged in from one
+    /// that was already there. The letter and the physical disk rather than the
+    /// whole [`DriveInfo`]: a stick whose free space has moved is the same
+    /// stick, and a different stick that has taken over the same letter is not.
+    seen: Vec<(char, i32)>,
+    /// Whether any scan has happened yet.
+    ///
+    /// The first one is not news — nothing was plugged in while the window was
+    /// opening — so it announces no arrivals. It does still offer a drive the
+    /// filter is hiding, because that is the one thing about the machine the
+    /// window can only ever say once.
+    scanned: bool,
+    /// The drive the "this one is hidden" offer was last made for.
     ///
     /// Kept so a rescan the user asked for does not repeat a notice they have
     /// already read and decided against; unplugging the drive clears it, so
     /// plugging it back in is worth saying again.
-    offered: Option<char>,
+    offered: Option<(char, i32)>,
+    /// The update offer last announced, so a scan that finds the same thing
+    /// twice says it once. See [`Session::announce_updates`].
+    announced: UpdateTip,
+}
+
+/// A drive as the arrival check remembers it.
+fn drive_key(drive: &DriveInfo) -> (char, i32) {
+    (drive.letter, drive.physical_disk)
 }
 
 impl Session {
@@ -508,7 +554,10 @@ impl Session {
             devices: Vec::new(),
             selected: None,
             signature: None,
+            seen: Vec::new(),
+            scanned: false,
             offered: None,
+            announced: UpdateTip::Hidden,
         }
     }
 
@@ -551,17 +600,46 @@ impl Session {
         format!(r"%SystemDrive%\{}", crate::brand::LOCAL_INSTALL_SUBPATH)
     }
 
+    /// A one-off report with no category of its own.
+    ///
+    /// Everything raised from here is news about something that has already
+    /// happened — a copy, an export, a simulator that would not start — so it
+    /// is governed by the master 灵动通知 switch and nothing else.
     fn notify(&mut self, text: impl Into<String>, is_error: bool) {
+        self.raise(ToastKind::General, text, is_error, None);
+    }
+
+    /// Puts a 灵动通知 on the window, unless the user has switched that kind
+    /// off.
+    ///
+    /// The filter lives here rather than at each of the call sites, because a
+    /// switch some notices ignore is worse than no switch at all.
+    ///
+    /// Public because the front end raises notices of its own — the ones about
+    /// things only it can know, such as a location it could not open — and they
+    /// have to be silenced by the same settings. See [`ToastKind::General`].
+    pub fn raise(
+        &mut self,
+        kind: ToastKind,
+        text: impl Into<String>,
+        is_error: bool,
+        action: Option<ToastAction>,
+    ) {
+        if !self.prefs.notice_enabled(kind) {
+            return;
+        }
+
         self.toast = Some(Toast {
             text: text.into(),
             is_error,
-            action: None,
+            action,
+            kind,
         });
     }
 
     // --- device list --------------------------------------------------------
 
-    /// Rescans the drives, and says so when the filter is hiding one.
+    /// Rescans the drives, and says what is new about them.
     ///
     /// The volume list is enumerated once and split two ways: the drives the
     /// picker accepts, and the drives it does not. Enumerating twice would cost
@@ -576,49 +654,136 @@ impl Session {
             .collect();
 
         self.adopt_devices(devices);
-        self.offer_hidden_drive(&all);
+
+        // The update offer first, so a drive that has just arrived wins the one
+        // notice there is room for: it is the one with an answer on it.
+        self.announce_updates();
+        self.announce_arrivals(&all);
     }
 
-    /// Offers to widen the filter when a drive is being hidden by it.
+    /// Says something about the drives that have just turned up.
     ///
-    /// The default filter accepts removable media up to 256 GB, so a USB
-    /// enclosure — how nearly every 移动硬盘 and USB SSD arrives, and which
-    /// reports itself as a fixed disk — is not listed at all. The picker then
-    /// says there is no movable device while one is sitting in the port. Saying
-    /// so once per drive, with the switch that fixes it on the message itself,
-    /// is the difference between a tool that is being careful and a tool that
-    /// looks blind.
+    /// Two different things are worth a notice here, and they are not the same
+    /// thing:
     ///
-    /// Only USB drives are worth mentioning: an internal fixed disk that the
-    /// same filter hides is one the user should *not* be pointed at.
-    fn offer_hidden_drive(&mut self, all: &[DriveInfo]) {
-        if self.prefs.show_all_devices {
+    /// * a USB drive that was not in the previous scan. It has just been
+    ///   plugged in, and the window is otherwise perfectly silent about it — the
+    ///   picker changes, which nobody is looking at.
+    /// * a USB drive the filter is hiding, which has no other way of being
+    ///   mentioned at all. That one is offered once per drive, so a rescan the
+    ///   user asked for does not repeat a sentence they have already read and
+    ///   decided against, and unplugging the drive makes it a fresh subject
+    ///   again.
+    ///
+    /// Only USB drives are considered. An internal disk that a rescan has just
+    /// noticed is not something anybody plugged in, and the same filter hiding
+    /// it is doing the user a favour: the default filter accepts removable
+    /// media up to 256 GB precisely so that an internal fixed disk is not put
+    /// on a list of things to format.
+    fn announce_arrivals(&mut self, all: &[DriveInfo]) {
+        let previous = std::mem::take(&mut self.seen);
+        let first_scan = !self.scanned;
+        self.scanned = true;
+        self.seen = all.iter().map(drive_key).collect();
+
+        let usb: Vec<&DriveInfo> = all.iter().filter(|drive| drive.is_usb()).collect();
+        let hidden: Vec<&DriveInfo> = usb
+            .iter()
+            .copied()
+            .filter(|drive| !drive.accept(self.prefs.show_all_devices))
+            .collect();
+
+        // A drive we offered for that is no longer here stops counting.
+        if self
+            .offered
+            .is_some_and(|key| !usb.iter().any(|drive| drive_key(drive) == key))
+        {
             self.offered = None;
-            return;
         }
 
-        let Some(drive) = all
+        // Hidden first: it is the only case with an answer to offer, so a drive
+        // that is both newly arrived *and* hidden should be asked about rather
+        // than merely announced.
+        let subject = hidden
             .iter()
-            .find(|drive| !drive.accept(false) && drive.is_usb())
-        else {
-            // Nothing hidden any more, so a later plug-in is a fresh subject.
-            self.offered = None;
+            .find(|drive| self.offered != Some(drive_key(drive)))
+            .map(|drive| (*drive, true))
+            .or_else(|| {
+                if first_scan {
+                    // Nothing has been plugged in yet: everything on this scan
+                    // was there before the window opened.
+                    return None;
+                }
+                usb.iter()
+                    .find(|drive| !previous.contains(&drive_key(drive)))
+                    .map(|drive| (*drive, false))
+            });
+
+        let Some((drive, is_hidden)) = subject else {
             return;
         };
 
-        if self.offered == Some(drive.letter) {
+        if is_hidden {
+            self.offered = Some(drive_key(drive));
+        }
+
+        // Two phrasings, because they are two different facts: one is "there is
+        // a drive here that your settings are hiding from you", the other is
+        // "a drive has just been plugged in".
+        let text = if is_hidden {
+            format!(
+                "检测到移动硬盘「{}」，当前设置只列出可移动设备",
+                drive.display_name()
+            )
+        } else {
+            format!("已检测到设备「{}」", drive.display_name())
+        };
+
+        self.raise(
+            ToastKind::Device,
+            text,
+            false,
+            is_hidden.then_some(ToastAction::ShowAllDevices),
+        );
+    }
+
+    /// Says something the first time the drive on the desk turns out to be out
+    /// of date.
+    ///
+    /// The rail carries a standing offer for this and it stays for as long as
+    /// the drive is stale; what this adds is the moment the offer *becomes*
+    /// true, which is otherwise completely silent. `announced` is the value last
+    /// said, so a scan that finds the same thing twice says it once.
+    fn announce_updates(&mut self) {
+        let tip = self.update_tip();
+        if tip == self.announced {
             return;
         }
 
-        self.offered = Some(drive.letter);
-        self.toast = Some(Toast {
-            text: format!(
-                "检测到移动硬盘「{}」，当前设置只列出可移动设备",
-                drive.display_name()
+        // Recorded before the switches are consulted: a notice the user has
+        // switched off has still been *said* as far as this is concerned, so
+        // turning the switch back on must not replay a week-old offer.
+        self.announced = tip;
+
+        let (kind, text) = match tip {
+            UpdateTip::Hidden => return,
+            UpdateTip::Kernel => (ToastKind::Kernel, "检测到 PE 内核新版本，可免格升级"),
+            UpdateTip::Ventoy => (ToastKind::Ventoy, "检测到 Ventoy 组件新版本"),
+            // One sentence covering two components, and two switches governing
+            // it. It is therefore raised if *either* of them is on, through
+            // whichever kind the user left enabled — which is also the kind
+            // that decides whether it folds into the rail.
+            UpdateTip::Both => (
+                if self.prefs.notice_kernel {
+                    ToastKind::Kernel
+                } else {
+                    ToastKind::Ventoy
+                },
+                "检测到 PE 内核与 Ventoy 组件新版本",
             ),
-            is_error: false,
-            action: Some(ToastAction::ShowAllDevices),
-        });
+        };
+
+        self.raise(kind, text, false, None);
     }
 
     /// Replaces the drive list, keeping the current target when it survives.
@@ -1064,7 +1229,7 @@ impl Session {
                     "签名状态查询完成"
                 };
 
-                self.notify(message, is_error);
+                self.raise(ToastKind::Signature, message, is_error, None);
                 Vec::new()
             }
             Message::OpenExternalConfig => {
@@ -1099,8 +1264,50 @@ impl Session {
             }
             Message::SetShowAllDevices(on) => {
                 self.prefs.show_all_devices = on;
+                // Widening the filter is the answer the offer was asking for, so
+                // the offer goes with it: leaving a question on screen after it
+                // has been answered reads as the button not having worked.
+                self.toast = None;
                 self.rescan();
                 vec![Effect::SavePreferences, Effect::Rescan]
+            }
+            Message::SetNativeNotices(on) => {
+                self.prefs.native_notices = on;
+                vec![Effect::SavePreferences]
+            }
+            Message::SetTaskbarProgress(on) => {
+                self.prefs.taskbar_progress = on;
+                vec![Effect::SavePreferences]
+            }
+            Message::SetIslandNotices(on) => {
+                self.prefs.island_notices = on;
+                // A notice that is on screen when the master switch goes off is
+                // one the user has just said they do not want, so it goes at
+                // once rather than sitting there until its time is up.
+                if !on {
+                    self.toast = None;
+                }
+                vec![Effect::SavePreferences]
+            }
+            Message::SetNoticeCategory(kind, on) => {
+                match kind {
+                    ToastKind::Device => self.prefs.notice_device = on,
+                    ToastKind::Kernel => self.prefs.notice_kernel = on,
+                    ToastKind::Ventoy => self.prefs.notice_ventoy = on,
+                    ToastKind::Maker => self.prefs.notice_maker = on,
+                    ToastKind::Signature => self.prefs.notice_signature = on,
+                    ToastKind::General => return Vec::new(),
+                }
+                // Same reason as the master switch: the notice being switched
+                // off is the one most likely to be on screen right now.
+                if !on && self.toast.as_ref().is_some_and(|toast| toast.kind == kind) {
+                    self.toast = None;
+                }
+                vec![Effect::SavePreferences]
+            }
+            Message::SetNoticeTimeout(timeout) => {
+                self.prefs.notice_timeout = timeout;
+                vec![Effect::SavePreferences]
             }
             Message::SetLogLevel(level) => {
                 self.prefs.log_level = level;
@@ -1147,26 +1354,28 @@ impl Session {
                 }
                 // Reported on every step, because core does not know how often
                 // the front end wants to repaint a taskbar button; deciding
-                // that is the front end's business.
-                vec![Effect::Taskbar(TaskbarState::Running { percent })]
+                // that is the front end's business. Whether there is a bar at
+                // all is the user's, and it is answered here rather than in
+                // the front end so that one switch governs it everywhere.
+                if self.prefs.taskbar_progress {
+                    vec![Effect::Taskbar(TaskbarState::Running { percent })]
+                } else {
+                    Vec::new()
+                }
             }
             Message::Succeeded => {
                 let job = self.screen.job().unwrap_or(JobKind::Create);
                 self.record_success(job);
-                let mut effects = vec![Effect::Taskbar(TaskbarState::Done)];
-                if let Some(notice) = self.outcome_notice() {
-                    effects.push(Effect::Notify(notice));
-                }
+                let mut effects = self.taskbar_outcome(TaskbarState::Done);
+                effects.extend(self.native_notice_effect());
                 effects.push(Effect::SaveState);
                 effects
             }
             Message::Failed { code, win32 } => {
                 let job = self.screen.job().unwrap_or(JobKind::Create);
                 self.record_failure(job, code, win32);
-                let mut effects = vec![Effect::Taskbar(TaskbarState::Error)];
-                if let Some(notice) = self.outcome_notice() {
-                    effects.push(Effect::Notify(notice));
-                }
+                let mut effects = self.taskbar_outcome(TaskbarState::Error);
+                effects.extend(self.native_notice_effect());
                 effects.push(Effect::SaveState);
                 effects
             }
@@ -1466,6 +1675,37 @@ impl Session {
                 is_error: true,
             }),
             Screen::Idle | Screen::Running(_) => None,
+        }
+    }
+
+    /// What the shell should be told about the screen that is showing now, as
+    /// an effect — or nothing at all, when the user has turned system
+    /// notifications off.
+    ///
+    /// The switch is consulted here rather than in the front end so that one
+    /// setting governs every notification the shell can raise, including the
+    /// ones a later job adds.
+    fn native_notice_effect(&self) -> Vec<Effect> {
+        if !self.prefs.native_notices {
+            return Vec::new();
+        }
+        self.outcome_notice()
+            .map(Effect::Notify)
+            .into_iter()
+            .collect()
+    }
+
+    /// The taskbar effect for an outcome, unless the user has turned the bar off.
+    ///
+    /// Only the two outcomes are filtered, not the `Clear` that follows them: a
+    /// bar that is on screen when the switch goes off still has to be taken away
+    /// by something, and the message that always arrives after it is the return
+    /// to the page.
+    fn taskbar_outcome(&self, state: TaskbarState) -> Vec<Effect> {
+        if self.prefs.taskbar_progress {
+            vec![Effect::Taskbar(state)]
+        } else {
+            Vec::new()
         }
     }
 }
@@ -2258,13 +2498,13 @@ mod tests {
         assert_eq!(ventoy_job(VentoyAction::Install), JobKind::Create);
     }
 
-    // --- the hidden-drive offer ---------------------------------------------
+    // --- what the window notices on its own ----------------------------------
 
     /// A USB enclosure holding a fixed disk: on the bus, but not `removable`,
     /// so `accept(false)` turns it away and it never reaches the list.
     ///
-    /// This is the shape the offer exists for. An ordinary stick — the
-    /// `devices()` fixture — is listed by default and needs no invitation.
+    /// This is the shape the hidden-drive offer exists for. An ordinary stick —
+    /// the `devices()` fixture — is listed by default and needs no invitation.
     fn portable() -> DriveInfo {
         DriveInfo {
             letter: 'G',
@@ -2293,12 +2533,13 @@ mod tests {
             "…and something `显示所有设备` would reveal"
         );
 
-        session.offer_hidden_drive(&[portable.clone()]);
+        session.announce_arrivals(&[portable.clone()]);
         let toast = session
             .toast
             .as_ref()
             .expect("a hidden drive earns a notice");
         assert_eq!(toast.action, Some(ToastAction::ShowAllDevices));
+        assert_eq!(toast.kind, ToastKind::Device);
         assert!(!toast.is_error, "it is an offer, not a failure");
         // The notice has to say which drive, or the answer is a guess.
         assert!(
@@ -2309,29 +2550,62 @@ mod tests {
 
         // The same drive on the next scan is not news.
         session.toast = None;
-        session.offer_hidden_drive(&[portable.clone()]);
+        session.announce_arrivals(&[portable.clone()]);
         assert!(session.toast.is_none(), "the second scan must stay quiet");
 
         // Unplugging forgets it, so plugging back in is a fresh decision.
-        session.offer_hidden_drive(&[]);
-        session.offer_hidden_drive(&[portable.clone()]);
+        session.announce_arrivals(&[]);
+        session.announce_arrivals(&[portable.clone()]);
         assert!(session.toast.is_some(), "a replugged drive is offered again");
     }
 
     #[test]
-    fn nothing_is_offered_when_every_device_is_already_shown() {
+    fn a_drive_the_filter_shows_is_announced_without_an_offer() {
+        // 显示所有设备 on means nothing is being hidden, so there is no
+        // question to ask — but a drive that has just been plugged in is still
+        // worth saying, and the sentence carries no button.
         let mut session = Session::with_store(temp_store("no-offer-shown"));
-        session.update(Message::SetShowAllDevices(true));
+        session.prefs.show_all_devices = true;
 
-        session.offer_hidden_drive(&[portable()]);
+        // The first scan is what everything after it is news against.
+        session.announce_arrivals(&[]);
+        assert!(session.toast.is_none(), "an empty machine says nothing");
+
+        session.announce_arrivals(&[portable()]);
+        let toast = session
+            .toast
+            .as_ref()
+            .expect("the arrival is still announced");
+        assert_eq!(toast.kind, ToastKind::Device);
         assert!(
-            session.toast.is_none(),
-            "with 显示所有设备 on, nothing is being hidden"
+            toast.action.is_none(),
+            "nothing is hidden, so there is no offer to make"
+        );
+
+        // And the other way round: answering an offer takes it off the screen.
+        // The rescan that follows may raise something else — this machine's own
+        // drives are not part of the fixture — so what is asserted is that the
+        // sentence which asked the question is gone.
+        session.raise(
+            ToastKind::Device,
+            "x",
+            false,
+            Some(ToastAction::ShowAllDevices),
+        );
+        session.update(Message::SetShowAllDevices(true));
+        assert_ne!(
+            session.toast.as_ref().map(|toast| toast.text.as_str()),
+            Some("x"),
+            "the answer takes the question off the screen"
         );
     }
 
     #[test]
-    fn an_ordinary_stick_is_never_offered() {
+    fn a_stick_the_filter_lists_is_not_offered_on_the_first_scan() {
+        // Nothing has been *plugged in* yet — the drive was there before the
+        // window opened — and the filter is not hiding it either, so there is
+        // nothing to say. A notice here would greet every start-up with a
+        // sentence about a drive the user can already see in the picker.
         let mut session = Session::with_store(temp_store("no-offer-stick"));
         let stick = devices()
             .into_iter()
@@ -2339,7 +2613,269 @@ mod tests {
             .expect("the fixture has a stick in it");
         assert!(stick.accept(false), "a 32 GB stick is listed by default");
 
-        session.offer_hidden_drive(&[stick]);
+        session.announce_arrivals(&[stick]);
         assert!(session.toast.is_none());
+    }
+
+    #[test]
+    fn a_stick_plugged_in_later_is_announced_whatever_the_filter_says() {
+        // The first scan has to happen before an arrival can be one.
+        let mut session = Session::with_store(temp_store("arrival"));
+        session.announce_arrivals(&[]);
+        assert!(session.toast.is_none(), "an empty machine says nothing");
+
+        let stick = devices()
+            .into_iter()
+            .next()
+            .expect("the fixture has a stick in it");
+        session.announce_arrivals(&[stick.clone()]);
+
+        let toast = session.toast.as_ref().expect("a new drive is worth saying");
+        assert_eq!(toast.kind, ToastKind::Device);
+        assert!(
+            toast.action.is_none(),
+            "a drive the picker already lists needs no invitation"
+        );
+        assert!(
+            toast.text.contains("金士顿 DTX") && toast.text.contains('E'),
+            "got {}",
+            toast.text
+        );
+
+        // A rescan that finds the same drive again is not a second arrival.
+        session.toast = None;
+        session.announce_arrivals(&[stick]);
+        assert!(session.toast.is_none());
+    }
+
+    #[test]
+    fn a_drive_that_moves_to_another_physical_disk_counts_as_a_new_one() {
+        // Two enclosures can wear the same letter over a session's lifetime.
+        // Keyed on the letter alone, the second one would be passed off as the
+        // drive that has just been unplugged.
+        let mut session = Session::with_store(temp_store("arrival-key"));
+        session.announce_arrivals(&[]);
+
+        let mut first = portable();
+        first.letter = 'E';
+        first.physical_disk = 1;
+        session.announce_arrivals(&[first]);
+        assert!(session.toast.is_some());
+
+        let mut second = portable();
+        second.letter = 'E';
+        second.physical_disk = 2;
+        session.toast = None;
+        session.announce_arrivals(&[second]);
+        assert!(
+            session.toast.is_some(),
+            "a different drive on the same letter has still just arrived"
+        );
+    }
+
+    #[test]
+    fn an_internal_disk_is_never_announced() {
+        // A rescan notices internal volumes too, and one of them appearing is
+        // not something anybody plugged in.
+        let mut session = Session::with_store(temp_store("arrival-internal"));
+        session.announce_arrivals(&[]);
+
+        let mut internal = devices()
+            .into_iter()
+            .next()
+            .expect("the fixture has a stick in it");
+        internal.bus = device::BusType::Sata;
+        session.announce_arrivals(&[internal]);
+        assert!(session.toast.is_none());
+    }
+
+    #[test]
+    fn a_stale_drive_is_announced_once_and_the_second_scan_is_quiet() {
+        let mut session = Session::with_store(temp_store("update-notice"));
+        session.state = state_for(PartitionMode::Double, true, false);
+
+        session.announce_updates();
+        let toast = session.toast.as_ref().expect("a stale kernel is news");
+        assert_eq!(toast.kind, ToastKind::Kernel);
+        assert!(toast.kind.docks(), "an offer folds into the rail");
+        assert!(toast.text.contains("内核"), "got {}", toast.text);
+
+        session.toast = None;
+        session.announce_updates();
+        assert!(session.toast.is_none(), "the same offer is not made twice");
+
+        // A drive that is brought up to date, and then goes stale again, is
+        // worth saying again: the tip left and came back.
+        session.state = AppState::default();
+        session.announce_updates();
+        assert!(session.toast.is_none(), "nothing to offer is not news");
+
+        session.state = state_for(PartitionMode::Double, true, false);
+        session.announce_updates();
+        assert!(session.toast.is_some());
+    }
+
+    #[test]
+    fn both_components_stale_is_one_sentence_raised_if_either_switch_is_on() {
+        let mut session = Session::with_store(temp_store("update-both"));
+        session.state = state_for(PartitionMode::Ventoy, true, true);
+        assert_eq!(session.update_tip(), UpdateTip::Both);
+
+        session.announce_updates();
+        let toast = session.toast.as_ref().expect("both stale is news");
+        assert!(
+            toast.text.contains("内核") && toast.text.contains("Ventoy"),
+            "the sentence has to name both, got {}",
+            toast.text
+        );
+
+        // With the kernel switched off the same sentence still arrives, because
+        // the other switch governs it — the rail tab opens a chooser for both.
+        let mut session = Session::with_store(temp_store("update-both-one"));
+        session.state = state_for(PartitionMode::Ventoy, true, true);
+        session.update(Message::SetNoticeCategory(ToastKind::Kernel, false));
+        session.announce_updates();
+        let toast = session.toast.as_ref().expect("Ventoy is still on");
+        assert_eq!(toast.kind, ToastKind::Ventoy);
+
+        // Both off, and the update offer goes back to being a tab and nothing
+        // else.
+        let mut session = Session::with_store(temp_store("update-both-off"));
+        session.state = state_for(PartitionMode::Ventoy, true, true);
+        session.update(Message::SetNoticeCategory(ToastKind::Kernel, false));
+        session.update(Message::SetNoticeCategory(ToastKind::Ventoy, false));
+        session.announce_updates();
+        assert!(session.toast.is_none());
+    }
+
+    // --- the notification switches -------------------------------------------
+
+    #[test]
+    fn the_master_switch_silences_every_kind() {
+        let mut session = Session::with_store(temp_store("master-off"));
+        session.update(Message::SetIslandNotices(false));
+
+        for kind in ToastKind::SWITCHED.into_iter().chain([ToastKind::General]) {
+            session.raise(kind, "x", false, None);
+            assert!(session.toast.is_none(), "{kind:?} spoke with the master off");
+        }
+
+        // The five narrow switches are left alone by it, so turning the master
+        // back on restores every category that had been left on.
+        session.update(Message::SetIslandNotices(true));
+        assert!(ToastKind::SWITCHED
+            .into_iter()
+            .all(|kind| session.prefs.notice_enabled(kind)));
+    }
+
+    #[test]
+    fn each_category_switch_silences_its_own_notices_and_nothing_else() {
+        let mut session = Session::with_store(temp_store("categories"));
+        session.update(Message::SetNoticeCategory(ToastKind::Device, false));
+
+        session.raise(ToastKind::Device, "x", false, None);
+        assert!(session.toast.is_none(), "the device switch is off");
+
+        session.raise(ToastKind::Signature, "x", false, None);
+        assert!(session.toast.is_some(), "a different category is unaffected");
+    }
+
+    #[test]
+    fn switching_a_category_off_takes_its_notice_off_the_screen() {
+        // The notice being switched off is the one most likely to be on screen:
+        // the row is read while the pill it governs is still up.
+        let mut session = Session::with_store(temp_store("categories-live"));
+        session.raise(ToastKind::Device, "x", false, None);
+        assert!(session.toast.is_some());
+
+        session.update(Message::SetNoticeCategory(ToastKind::Device, false));
+        assert!(session.toast.is_none());
+
+        // A notice of another kind is left where it is.
+        session.raise(ToastKind::General, "x", false, None);
+        session.update(Message::SetNoticeCategory(ToastKind::Device, true));
+        assert!(session.toast.is_some());
+    }
+
+    #[test]
+    fn the_signature_report_keeps_its_own_category_and_its_own_switch() {
+        let mut session = Session::with_store(temp_store("signature-kind"));
+
+        session.update(Message::SignatureReported(Box::new(
+            crate::signature::Report::from_output(""),
+        )));
+        let toast = session.toast.as_ref().expect("the query reports back");
+        assert_eq!(toast.kind, ToastKind::Signature);
+        assert!(
+            !toast.kind.docks(),
+            "a report has said all it has to say and closes"
+        );
+        assert_eq!(toast.text, "签名状态查询完成");
+
+        session.update(Message::SetNoticeCategory(ToastKind::Signature, false));
+        session.update(Message::SignatureReported(Box::new(
+            crate::signature::Report::from_output(""),
+        )));
+        assert!(session.toast.is_none(), "the row silences it");
+    }
+
+    #[test]
+    fn every_switched_kind_has_a_label_a_hint_and_a_folded_caption() {
+        // The settings page is built from `SWITCHED`, and the folded rail shows
+        // `docked_caption`. A blank one would be a row with no name or an
+        // island with an empty strip.
+        for kind in ToastKind::SWITCHED {
+            assert!(!kind.switch_label().is_empty(), "{kind:?}");
+            assert!(!kind.switch_hint().is_empty(), "{kind:?}");
+        }
+        assert!(!ToastKind::General.docked_caption().is_empty());
+
+        // Exactly the four that carry an offer fold away.
+        assert_eq!(
+            ToastKind::SWITCHED
+                .into_iter()
+                .filter(|kind| kind.docks())
+                .collect::<Vec<_>>(),
+            vec![
+                ToastKind::Device,
+                ToastKind::Kernel,
+                ToastKind::Ventoy,
+                ToastKind::Maker
+            ]
+        );
+    }
+
+    #[test]
+    fn the_two_system_notifications_can_be_turned_off_separately() {
+        // The shell's own notification and the taskbar bar are two different
+        // interruptions, and the brief asks for the bar to have a switch even
+        // though the shell notification is the louder of the two.
+        let mut session = session("system-notices");
+        running(&mut session, JobKind::Create);
+
+        let effects = session.update(Message::Progress {
+            percent: 0.5,
+            remaining: String::new(),
+        });
+        assert!(matches!(effects.as_slice(), [Effect::Taskbar(_)]));
+
+        session.update(Message::SetTaskbarProgress(false));
+        let effects = session.update(Message::Progress {
+            percent: 0.6,
+            remaining: String::new(),
+        });
+        assert!(effects.is_empty(), "the bar is off: {effects:?}");
+        // The window still follows the job, which is the point of the split.
+        match &session.screen {
+            Screen::Running(running) => assert_eq!(running.percent, 0.6),
+            other => panic!("expected a running job, got {other:?}"),
+        }
+
+        session.update(Message::SetNativeNotices(false));
+        let effects = session.update(Message::Succeeded);
+        assert!(
+            !effects.iter().any(|effect| matches!(effect, Effect::Notify(_))),
+            "system notifications are off: {effects:?}"
+        );
     }
 }

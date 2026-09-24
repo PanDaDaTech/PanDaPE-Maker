@@ -97,6 +97,10 @@ pub enum Glyph {
     Clock,
     External,
 
+    // the floating notice, which is the one kind that is not about any part of
+    // the product: a plain bell, not a picture of a device or a component.
+    Bell,
+
     // the round icon at the head of a confirmation
     DialogUp,
     DialogPlay,
@@ -260,6 +264,7 @@ impl Glyph {
             Glyph::WarnRing => "<circle cx=\"12\" cy=\"12\" r=\"9\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 7.5v6.2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"12\" cy=\"17.3\" r=\"1.3\" fill=\"{FG}\" stroke=\"none\"/>",
             Glyph::Clock => "<circle cx=\"12\" cy=\"12\" r=\"8.3\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 7.2v5.2l4 2.2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
             Glyph::External => "<path d=\"M13.4 5.2h5.4v5.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M18.8 5.2l-7.2 7.2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M16 13.8v5H5.2V8h5\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            Glyph::Bell => "<path d=\"M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M10.3 21a1.94 1.94 0 0 0 3.4 0\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
 
             Glyph::DialogUp => "<circle cx=\"12\" cy=\"12\" r=\"8.6\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 16.4V8\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M8.5 11.5L12 8l3.5 3.5\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
             Glyph::DialogPlay => "<circle cx=\"12\" cy=\"12\" r=\"8.6\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M10.4 8.6l5 3.4-5 3.4z\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",

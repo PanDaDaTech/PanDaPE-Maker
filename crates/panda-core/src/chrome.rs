@@ -20,11 +20,19 @@
 //!   "rounded on 11, square everywhere else" the design asks for, so this
 //!   needs no version check.
 //!
+//! That subclass then earns its keep a second time. Devices being plugged in
+//! and pulled out are announced by `WM_DEVICECHANGE`, which Windows broadcasts
+//! to every top-level window — there is nothing to subscribe to, and no way to
+//! ask for it from `DeviceIoControl`. iced owns the window procedure, so the
+//! broadcast is invisible to the application; the hook is the one place it can
+//! be caught. It raises a flag and says nothing else, because a window
+//! procedure runs on the message thread and may not touch the session.
+//!
 //! The module is deliberately thin: every decision that can be a pure function
 //! is one, so the behaviour is testable without a window.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicIsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 /// What [`adopt`] managed to arrange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,6 +47,23 @@ pub struct Applied {
 
 /// The window procedure this one replaced, so messages can be passed on.
 static ORIGINAL_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// Whether something has been plugged in or pulled out since this was last
+/// asked.
+///
+/// A flag rather than a queue: the answer to either event is the same — look at
+/// the drives again — so two arrivals in the same frame are one rescan, and an
+/// event nobody got round to reading before the next one is not lost.
+static DEVICE_CHANGE: AtomicBool = AtomicBool::new(false);
+
+/// Takes the pending device-change flag, if there is one.
+///
+/// Swapping rather than reading is what makes this the whole handshake: the
+/// caller either has a reason to rescan or has not, and either way there is
+/// nothing left over for the next caller to find twice.
+pub fn device_change_seen() -> bool {
+    DEVICE_CHANGE.swap(false, Ordering::Relaxed)
+}
 
 // --- style arithmetic (pure, so it can be tested anywhere) ------------------
 
@@ -60,6 +85,27 @@ pub fn is_maximize_command(message: u32, wparam: usize) -> bool {
     const SC_MASK: usize = 0xFFF0;
 
     message == WM_SYSCOMMAND && (wparam & SC_MASK) == SC_MAXIMIZE
+}
+
+/// `WM_DEVICECHANGE`.
+const WM_DEVICECHANGE: u32 = 0x0219;
+
+/// `DBT_DEVNODES_CHANGED` — a device arrived or was removed.
+///
+/// The one `WM_DEVICECHANGE` code that needs no registration: Windows broadcasts
+/// it to every top-level window, so it costs nothing to receive. The ones that
+/// say *what* arrived — `DBT_DEVICEARRIVAL` with a volume or an interface —
+/// are only delivered to a window that has called `RegisterDeviceNotification`
+/// for the right class, and the answer here is "look at the drives again"
+/// rather than "this particular volume arrived", so the cheap one is enough.
+///
+/// It is also broader in the useful direction: a card reader with nothing in it,
+/// a phone switching between MTP modes, and a drive being pulled out all raise
+/// it, and the rescan that follows tells the truth about all three.
+fn is_device_change(message: u32, wparam: usize) -> bool {
+    const DBT_DEVNODES_CHANGED: usize = 0x0007;
+
+    message == WM_DEVICECHANGE && wparam == DBT_DEVNODES_CHANGED
 }
 
 // --- Win32 ------------------------------------------------------------------
@@ -246,11 +292,17 @@ pub fn main_window() -> Hwnd {
     }
 }
 
-/// Drops every request to maximise.
+/// Drops every request to maximise, and notes that a device came or went.
 ///
 /// `WM_SYSCOMMAND`/`SC_MAXIMIZE` is swallowed; everything else — including the
 /// non-client button messages winit sends to start a drag — is passed on
 /// untouched.
+///
+/// The device flag is raised *and* the message is passed on, unlike the
+/// maximise command: this procedure is not the one that answers it, and
+/// swallowing a broadcast every window in the process receives would be a
+/// strange thing to do on the strength of a hook that is only here to take a
+/// title-bar button away.
 extern "system" fn guarded_proc(
     window: Hwnd,
     message: u32,
@@ -259,6 +311,10 @@ extern "system" fn guarded_proc(
 ) -> isize {
     if is_maximize_command(message, wparam) || message == WM_NCLBUTTONDBLCLK {
         return 0;
+    }
+
+    if is_device_change(message, wparam) {
+        DEVICE_CHANGE.store(true, Ordering::Relaxed);
     }
 
     let previous = ORIGINAL_PROC.load(Ordering::Relaxed);
@@ -354,5 +410,37 @@ mod tests {
         assert!(!is_maximize_command(WM_SYSCOMMAND, SC_RESTORE));
         assert!(!is_maximize_command(WM_SYSCOMMAND, SC_MINIMIZE));
         assert!(!is_maximize_command(0x0001, SC_MAXIMIZE));
+    }
+
+    #[test]
+    fn only_the_nodes_changed_broadcast_counts_as_a_device_change() {
+        // The three codes Windows can send in the same message mean different
+        // things, and two of them arrive only for a window that registered for
+        // the class in question. Matching the wrong one would either rescan on
+        // nothing or miss the event entirely.
+        const WM_DEVICECHANGE: u32 = 0x0219;
+        const DBT_DEVICEARRIVAL: usize = 0x8000;
+        const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+        const DBT_DEVNODES_CHANGED: usize = 0x0007;
+
+        assert!(is_device_change(WM_DEVICECHANGE, DBT_DEVNODES_CHANGED));
+        assert!(!is_device_change(WM_DEVICECHANGE, DBT_DEVICEARRIVAL));
+        assert!(!is_device_change(WM_DEVICECHANGE, DBT_DEVICEREMOVECOMPLETE));
+
+        // And nothing else in the message stream is mistaken for it.
+        assert!(!is_device_change(0x0112, DBT_DEVNODES_CHANGED));
+        assert!(!is_device_change(0x0000, 0));
+    }
+
+    #[test]
+    fn the_device_flag_is_taken_exactly_once() {
+        // The whole handshake: whoever asks gets the answer, and nobody is told
+        // twice about the same event.
+        let _ = device_change_seen();
+
+        assert!(!device_change_seen(), "nothing has happened yet");
+        DEVICE_CHANGE.store(true, Ordering::Relaxed);
+        assert!(device_change_seen());
+        assert!(!device_change_seen(), "the second reader has nothing to do");
     }
 }
