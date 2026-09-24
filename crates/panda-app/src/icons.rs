@@ -204,9 +204,29 @@ fn render(art: Art, size: f32, ink: Color, hole: Color) -> String {
     )
 }
 
+/// The colour as a token for one of the art strings' `{FG}`/`{HOLE}` slots.
+///
+/// The alpha has to travel with it. Every tone in the palette — `t90` down to
+/// `t40` — *is* black with an alpha, which is what lets one colour cover the
+/// whole text hierarchy; dropping it here made every glyph drawn in a tone
+/// opaque black instead of a soft grey. That is not a subtle difference: it is
+/// why the floating notice's close glyph stayed hard black while the notice
+/// itself was faded to nothing, and why the title bar's buttons, the page back
+/// arrow and the rail's fold chevron all read darker than the labels beside
+/// them.
+///
+/// Eight hex digits rather than `rgba(...)`: a slot sits inside a `stroke` *or*
+/// a `fill` attribute, and one bare token keeps every art string unchanged.
+/// `svgtypes` 0.15 parses `#rrggbbaa` (CSS Color 4 hex notation), which is what
+/// `usvg` reads these documents with. Six digits when the colour is opaque, so
+/// the overwhelmingly common case keeps the document it has always had.
 fn hex(color: Color) -> String {
-    let [red, green, blue, _] = color.into_rgba8();
-    format!("#{red:02x}{green:02x}{blue:02x}")
+    let [red, green, blue, alpha] = color.into_rgba8();
+    if alpha == 0xff {
+        format!("#{red:02x}{green:02x}{blue:02x}")
+    } else {
+        format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}")
+    }
 }
 
 impl Glyph {

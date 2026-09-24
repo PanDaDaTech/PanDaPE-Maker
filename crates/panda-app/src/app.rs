@@ -1205,6 +1205,18 @@ impl Boot {
                 self.fade.step(elapsed);
                 self.dialog_fade.step(elapsed);
                 self.theme.step(elapsed);
+                // The notice's two amounts travel on this clock as well, and
+                // they are the ones easy to leave out, because a notice does
+                // not *look* like an animation until the missing step shows:
+                // the entrance is a `faded()` blend and the fold is a width,
+                // and both of them rest at a value that renders as nothing at
+                // all. Unstepped, `arrive` sits at the zero `sync_notice` sets
+                // it to and the pill is painted entirely in the page's own
+                // colour — legible only where its card covers something, plus
+                // its close glyph. [`Boot::animating`] already asks for these
+                // frames; the clock was running with nobody listening.
+                self.notice.arrive.step(elapsed);
+                self.notice.fold.step(elapsed);
                 self.settle_chrome();
                 Task::none()
             }
