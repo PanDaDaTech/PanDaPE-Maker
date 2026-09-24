@@ -17,7 +17,9 @@ use iced::{
 
 use panda_core::brand;
 use panda_core::chrome;
-use panda_core::model::{FoldText, Section, SettingsGroup, ThemeMode, ToastKind};
+use panda_core::model::{
+    FoldText, NoticeTimeout, Section, SettingsGroup, ThemeMode, ToastKind,
+};
 use panda_core::os;
 use panda_core::paths;
 use panda_core::process;
