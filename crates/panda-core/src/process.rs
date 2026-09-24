@@ -91,6 +91,14 @@ pub struct Step {
     /// Short caption for the progress log.
     pub label: &'static str,
     pub command: CommandSpec,
+    /// True when a non-zero exit is **not** the job's failure.
+    ///
+    /// Everything that has to work leaves this false. The one exception is the
+    /// last thing a layout does to an EFI volume — take its drive letter away —
+    /// because a volume Windows never mounted has no letter to take, and the
+    /// drive is finished either way. Reporting a finished drive as a failed job
+    /// would send the user looking for a fault that is not there.
+    pub best_effort: bool,
 }
 
 impl Step {
@@ -99,7 +107,14 @@ impl Step {
             stage,
             label,
             command,
+            best_effort: false,
         }
+    }
+
+    /// The same step, with a failure that is not the job's failure.
+    pub fn best_effort(mut self) -> Self {
+        self.best_effort = true;
+        self
     }
 }
 

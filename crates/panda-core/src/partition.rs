@@ -211,6 +211,14 @@ impl ToolPaths {
         // table of its own.
         self.require(&mut required, "BOOTICE", &self.bootice);
 
+        // `SHOW -` takes the drive letter off an EFI volume once it has been
+        // hidden, and `PECMD` is the only tool here that can, so every layout
+        // with an EFI volume needs it rather than only the engine that
+        // partitions with it. At most one copy is added in either case.
+        if matches!(mode, PartitionMode::Double | PartitionMode::Triple) {
+            self.require(&mut required, "PECMD", &self.pecmd);
+        }
+
         required
     }
 
@@ -988,8 +996,9 @@ fn diskpart_script(request: &LayoutRequest) -> (String, PartitionLayout) {
 /// takes both the boot flag and a partition boot record, which is what makes
 /// the volume holding the 2011 chain startable in either firmware mode.
 ///
-/// Every EFI volume is hidden last, because a stray drive letter on one
-/// invites the user to delete the boot files.
+/// Every EFI volume is hidden last, and its drive letter taken away straight
+/// after, because a stray letter on one invites the user to delete the boot
+/// files that are the only reason the volume exists.
 fn post_process(request: &LayoutRequest, tools: &ToolPaths, layout: &PartitionLayout) -> Vec<Step> {
     let disk = request.disk_index;
     let mut steps = Vec::new();
@@ -1027,6 +1036,29 @@ fn post_process(request: &LayoutRequest, tools: &ToolPaths, layout: &PartitionLa
             "隐藏 EFI 分区",
             bootice_hide(tools, disk, *partition),
         ));
+        // Hiding changes the partition type; it does not unmount anything, and
+        // a volume Windows has already mounted keeps its letter. So the letter
+        // is taken away here, the way the batch this program replaces does it —
+        // every `PART ... 0x1C` there is followed by a `SHOW -`. `PECMD` is the
+        // only tool in the payload that can, which is why it is required on
+        // every layout that has an EFI volume rather than only by its own
+        // engine. Best effort, because a volume Windows never mounted has no
+        // letter to take and that is not a reason to call a finished drive
+        // broken.
+        // BOOTICE counts a disk's partitions from zero and `PECMD` counts them
+        // from one, and this list is in BOOTICE's numbering — the same one the
+        // hide step above was just handed. `job::Volume::partition_number` does
+        // the same translation for the layer above.
+        let number = partition + 1;
+        steps.push(
+            pecmd_step(
+                Stage::WriteBoot,
+                "移除 EFI 分区盘符",
+                tools,
+                format!("SHOW - {disk}#{number}"),
+            )
+            .best_effort(),
+        );
     }
 
     steps
@@ -1290,6 +1322,66 @@ mod tests {
             .find(|step| step.label == "激活 EFI 分区")
             .expect("a volume is activated");
         assert_eq!(args_of(&activation.command)[0], "/DEVICE=1:1");
+    }
+
+    #[test]
+    fn every_hidden_efi_volume_has_its_drive_letter_taken_away() {
+        // Hiding a partition changes its type; it does not unmount anything, so
+        // the letter Windows handed out when the volume was formatted survives.
+        // An `EFI2011` drive sitting in the user's Explorer window is an
+        // invitation to delete the boot files that are the only reason the
+        // volume exists, so the letter goes too — the same pairing the batch
+        // this program replaces writes, where every `PART ... 0x1C` is followed
+        // by a `SHOW -`.
+        for engine in [Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32] {
+            let steps = plan(
+                &request(PartitionMode::Double, FsType::Ntfs)
+                    .with_certs(CertPlan::MultiCert)
+                    .with_engine(engine),
+                &tools(),
+            )
+            .unwrap();
+
+            let cleaning: Vec<&str> = labels(&steps)
+                .into_iter()
+                .filter(|label| label.starts_with("隐藏") || label.starts_with("移除"))
+                .collect();
+            assert_eq!(
+                cleaning,
+                vec![
+                    "隐藏 EFI 分区",
+                    "移除 EFI 分区盘符",
+                    "隐藏 EFI 分区",
+                    "移除 EFI 分区盘符",
+                ],
+                "{engine:?}"
+            );
+
+            let unmounting: Vec<&Step> = steps
+                .iter()
+                .filter(|step| step.label == "移除 EFI 分区盘符")
+                .collect();
+            // Named the way `PECMD` names a partition — `disk#partition`, both
+            // counted from one — and run through the payload's own script host,
+            // which is the only tool in it that can do this.
+            let named: Vec<Vec<String>> = unmounting
+                .iter()
+                .map(|step| args_of(&step.command))
+                .collect();
+            assert_eq!(
+                named,
+                vec![vec!["SHOW", "-", "1#2"], vec!["SHOW", "-", "1#3"]],
+                "{engine:?}"
+            );
+
+            // A volume Windows never mounted has no letter to take, and that is
+            // not a reason to call a drive that is otherwise finished broken —
+            // so these steps, and only these, may fail without failing the job.
+            for step in &steps {
+                let unmounts = step.label == "移除 EFI 分区盘符";
+                assert_eq!(step.best_effort, unmounts, "{engine:?}: {}", step.label);
+            }
+        }
     }
 
     #[test]
@@ -1659,12 +1751,17 @@ mod tests {
         }
 
         // The single-partition shape never runs an engine, so requiring one
-        // would refuse a drive the layout can build perfectly well.
+        // would refuse a drive the layout can build perfectly well. It has no
+        // EFI volume of its own either, so it needs nothing to unmount one.
         let single = names(PartitionMode::Single, Engine::Diskpart);
         assert!(!single.contains(&"diskpart"), "{single:?}");
+        assert!(!single.contains(&"PECMD"), "{single:?}");
         assert_eq!(single, vec!["fbinst", "fatio", "BOOTICE"]);
 
-        // Each engine brings its own partitioner and nothing else's.
+        // Each engine brings its own partitioner, and `PECMD` is on every
+        // layout with an EFI volume besides — it is the only tool here that can
+        // take the drive letter off one after it has been hidden. See
+        // `post_process`.
         for (engine, tool) in [
             (Engine::Diskpart, "diskpart"),
             (Engine::Pecmd, "PECMD"),
@@ -1672,8 +1769,9 @@ mod tests {
         ] {
             let double = names(PartitionMode::Double, engine);
             assert!(double.contains(&tool), "{engine:?}: {double:?}");
+            assert!(double.contains(&"PECMD"), "{engine:?}: {double:?}");
             for other in ["diskpart", "PECMD", "Gdisk32"] {
-                if other != tool {
+                if other != tool && other != "PECMD" {
                     assert!(!double.contains(&other), "{engine:?}: {double:?}");
                 }
             }

@@ -877,6 +877,12 @@ fn run_step(step: &Step, job: JobKind) -> Result<(), Failure> {
     if output.started && output.exit_code == 0 {
         return Ok(());
     }
+    // A best-effort step is one whose failure leaves the drive exactly as the
+    // user wants it — taking a letter off an EFI volume Windows never mounted.
+    // See `Step::best_effort`.
+    if step.best_effort {
+        return Ok(());
+    }
     Err(failure(
         code_for(job, step.stage),
         describe_failure(step.label, &output),
@@ -2389,6 +2395,23 @@ mod tests {
         // be absent. The boot tree is copied whole and always has to be there,
         // which is why it no longer appears here as a `Replace` at all.
         assert_eq!(optional, vec![true]);
+    }
+
+    #[test]
+    fn a_best_effort_step_is_allowed_to_fail() {
+        // The step this exists for takes the drive letter off an EFI volume,
+        // and a volume Windows never mounted has none to take. The drive is
+        // finished either way, so a failure there is stepped over rather than
+        // shown as the reason a complete drive "failed".
+        let failing = || {
+            Step::new(
+                Stage::WriteBoot,
+                "移除 EFI 分区盘符",
+                CommandSpec::new("cmd.exe").args(["/c", "exit 3"]),
+            )
+        };
+        assert!(run_step(&failing(), JobKind::Create).is_err());
+        assert!(run_step(&failing().best_effort(), JobKind::Create).is_ok());
     }
 
     #[test]
