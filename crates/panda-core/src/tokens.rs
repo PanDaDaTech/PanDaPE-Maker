@@ -78,9 +78,40 @@ pub const DEFAULT_HUE: f32 = 300.0;
 ///
 /// Taken verbatim from the design's picker, in the design's order. The default
 /// is not the first entry — the row is a set of choices, not a ranking — so the
-/// control marks the selected one with a ring and the line beside it says which
-/// hue is the shipped default.
+/// control marks the selected one with a ring.
 pub const PRESET_HUES: [f32; 5] = [250.0, 210.0, 180.0, 300.0, 30.0];
+
+/// The range the hue slider runs over, in degrees.
+///
+/// The top is **359 and not 360**, and naming the two ends is the whole point:
+/// a slider's far end is inclusive, so a control that reaches 360 hands the
+/// session a value its own `rem_euclid(360)` turns straight back into 0. The
+/// thumb that had just been dragged to the right-hand end reappears at the
+/// left-hand end, and it reads as the control resetting itself rather than as
+/// the colour circle being closed — which is what it was, reported as "拖到尾
+/// 结果跳转成 0 了".
+///
+/// The circle is closed either way; 359° and 0° are a degree apart and drawn
+/// the same colour to within a rounding. What the range must not do is hand
+/// over a value the store will normalise out from under the control.
+pub const HUE_MIN: f32 = 0.0;
+pub const HUE_MAX: f32 = 359.0;
+
+/// Brings any hue into the range the slider can draw.
+///
+/// Wrapped first and clamped second, in that order, because the two halves
+/// answer different questions. The circle is closed, so a value off either end
+/// has one obvious home: −110° is the 250° that was being rotated towards, and
+/// 900° is 180°. Only then does the slider's own range get a say — and it has
+/// to, because it is the control the value is shown on, and a stored 359.7
+/// would otherwise be drawn by a slider that cannot reach it while the read-out
+/// beside it rounded to 360.
+///
+/// Every door into the value goes through here — the slider, the chips, the
+/// read-out's field, and the settings file — so none of them is a special case.
+pub fn normalise_hue(hue: f32) -> f32 {
+    hue.rem_euclid(360.0).clamp(HUE_MIN, HUE_MAX)
+}
 
 /// How close to a preset a hue has to be to count as that preset.
 ///
@@ -96,21 +127,6 @@ pub fn is_preset_hue(hue: f32) -> bool {
     PRESET_HUES
         .iter()
         .any(|preset| (preset - hue).abs() < HUE_TOLERANCE)
-}
-
-/// The line beside the swatch row: the current hue, marked when it is the one
-/// the application ships with.
-///
-/// The marker is not "the value equals the first chip" — the row is a set of
-/// choices rather than a ranking, and [`DEFAULT_HUE`] is not its first entry.
-/// It is "the product is on the colour it was designed around", which is the
-/// question a user who has been moving the slider actually has.
-pub fn hue_caption(hue: f32) -> String {
-    if (hue - DEFAULT_HUE).abs() < HUE_TOLERANCE {
-        format!("当前 {:.0}°（主题默认）", hue)
-    } else {
-        format!("当前 {:.0}°", hue)
-    }
 }
 
 /// Large corner radius, `--radius-large: 1rem`.
@@ -810,10 +826,15 @@ mod tests {
             "the default hue must be selectable from the swatch row"
         );
 
-        // Five distinct hues, all in range: a duplicate or an out-of-range entry
-        // would render as two identical chips.
+        // Five distinct hues, all inside the slider's range: a duplicate would
+        // render as two identical chips, and one outside the range would be a
+        // chip the slider can never land on — so the row could show it as
+        // chosen while the stored value never equaled it.
         for (index, hue) in PRESET_HUES.iter().enumerate() {
-            assert!((0.0..360.0).contains(hue), "hue {hue} out of range");
+            assert!(
+                (HUE_MIN..=HUE_MAX).contains(hue),
+                "hue {hue} is outside the slider's {HUE_MIN}–{HUE_MAX}"
+            );
             for other in &PRESET_HUES[index + 1..] {
                 assert_ne!(hue, other);
             }
@@ -821,17 +842,59 @@ mod tests {
     }
 
     #[test]
-    fn the_caption_marks_the_shipped_hue_and_nothing_else() {
-        assert_eq!(hue_caption(DEFAULT_HUE), "当前 300°（主题默认）");
+    fn the_hue_slider_cannot_reach_the_value_that_wraps_back_to_zero() {
+        // A slider's far end is inclusive. With 360 as the top, the last step
+        // hands the session 360° — and `rem_euclid(360.0)` turns that into 0°,
+        // so the thumb the user had just dragged to the right-hand end
+        // reappears at the left one. It reads as the control resetting itself.
+        assert!(HUE_MAX < 360.0, "the slider can reach the value that wraps");
+        assert_eq!(HUE_MAX.rem_euclid(360.0), HUE_MAX);
+        assert_eq!(HUE_MIN.rem_euclid(360.0), HUE_MIN);
 
-        // A preset that is *not* the default reads as a plain selection, which
-        // is the whole reason the caption exists: the row cannot say which chip
-        // is the product's own colour.
-        assert_eq!(hue_caption(250.0), "当前 250°");
-        assert_eq!(hue_caption(137.0), "当前 137°");
+        // The default has to be reachable, or the picker would open with the
+        // thumb somewhere the control cannot be put back to.
+        assert!(
+            (HUE_MIN..=HUE_MAX).contains(&DEFAULT_HUE),
+            "the default hue cannot be selected on the slider"
+        );
+    }
 
-        // The tolerance is what keeps the slider and the chips agreeing. A
-        // value a slider step can never produce still has to be classified.
+    #[test]
+    fn a_hue_arrives_inside_the_range_however_it_was_given() {
+        // The two ends of the slider come back unchanged, which is the case the
+        // bug report was about: the far end of the track is the value the
+        // control hands over, and it has to be the value it gets back.
+        assert_eq!(normalise_hue(HUE_MIN), HUE_MIN);
+        assert_eq!(normalise_hue(HUE_MAX), HUE_MAX);
+        assert_ne!(normalise_hue(HUE_MAX), HUE_MIN, "the top wraps to the bottom");
+
+        // Off either end of the circle, from the chips, a hand-edited file or
+        // the read-out's field: both have one obvious home.
+        assert_eq!(normalise_hue(900.0), 180.0);
+        assert_eq!(normalise_hue(-110.0), 250.0);
+        assert_eq!(normalise_hue(400.0), 40.0);
+
+        // And a value from *inside* the circle but past what the slider draws
+        // comes back to the top of the range rather than staying where the
+        // read-out beside it would round it to 360°.
+        assert_eq!(normalise_hue(359.7), HUE_MAX);
+        // 360 exactly is the bottom, because the circle is closed: it is the
+        // same colour as 0° and there is no reason to store it as anything else.
+        assert_eq!(normalise_hue(360.0), HUE_MIN);
+    }
+
+    /// The predicate the swatch row matches its chips with, and the reason the
+    /// tolerance exists at all.
+    ///
+    /// It used to be asserted through `hue_caption`, the line that sat beside
+    /// the swatches and said which hue was current. That line is gone — the
+    /// number now sits beside the slider, where it can be typed into, and
+    /// saying it twice on one row was the whole reason for the removal — but
+    /// the tolerance it was reading is still load-bearing, so the assertions
+    /// that guard it stay.
+    #[test]
+    fn the_tolerance_is_what_keeps_the_chips_and_the_slider_agreeing() {
+        // A value a slider step can never produce still has to be classified.
         assert!(is_preset_hue(300.0 + HUE_TOLERANCE / 2.0));
         assert!(!is_preset_hue(300.0 + HUE_TOLERANCE * 2.0));
 

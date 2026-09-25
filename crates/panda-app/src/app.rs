@@ -8,7 +8,9 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use iced::time::{Duration, Instant};
-use iced::widget::{button, container, mouse_area, row, text, Column, Row, Space, Stack};
+use iced::widget::{
+    button, container, mouse_area, row, text, text_input, Column, Row, Space, Stack,
+};
 use iced::window;
 use iced::{
     Alignment, Element, Font, Length, Padding, Size, Subscription, Task, Theme,
@@ -101,6 +103,27 @@ pub enum App {
     /// which runs on the message thread and may not touch the session. See
     /// `panda_core::chrome`.
     DevicesChanged,
+    /// A numeric read-out was clicked: open it for typing.
+    ///
+    /// A message of its own rather than a core one, like [`App::SettingsGroup`]:
+    /// which read-out is open, and what has been typed into it, are views of the
+    /// page. The value that comes out the other end *is* a preference, and that
+    /// one is sent as [`Core::SetEfiSize`] or [`Core::SetHue`].
+    EditNumber(pages::NumberEdit),
+    /// A character was typed into the open read-out.
+    ///
+    /// Note that this does **not** reach the session: the text is held until
+    /// [`App::CommitNumber`], so a number on its way to 3072 is never stored at
+    /// 3, 30 or 307 — every one of which the core would clamp to 2048 and write
+    /// to the settings file.
+    TypedNumber(String),
+    /// The open read-out was confirmed, by Enter or by the field losing focus.
+    ///
+    /// Nothing is sent when what was typed does not parse: a field left empty, or
+    /// holding letters, leaves the preference exactly as it was and simply
+    /// closes. The alternative — treating "no number" as zero — would turn a
+    /// stray keystroke into the smallest EFI partition the product will build.
+    CommitNumber,
 }
 
 /// What the content area is showing.
@@ -651,6 +674,20 @@ pub struct Boot {
     notice: Notice,
     /// Whether a notice step is in flight, for the same reason as `counting`.
     notice_waiting: bool,
+    /// Which numeric read-out has been opened for typing, if any.
+    ///
+    /// A view of the page rather than a fact about the product, exactly like
+    /// `settings_group` beside it: nothing about a half-typed number belongs in
+    /// the session or in the saved preferences.
+    editing: Option<pages::NumberEdit>,
+    /// What has been typed into it.
+    ///
+    /// Kept beside `editing` rather than inside the session because the two
+    /// exist and die together: a buffer with no open read-out is a number
+    /// nobody is looking at, and an open read-out with no buffer would have to
+    /// be re-seeded from the preference on every keystroke — which is exactly
+    /// what the field is *not* showing.
+    typed: String,
 }
 
 pub fn run() -> iced::Result {
@@ -764,6 +801,10 @@ impl Boot {
                 counting: false,
                 notice: Notice::idle(),
                 notice_waiting: false,
+                editing: None,
+                // A read-out is never open on the first frame, so this is the
+                // empty string and not a seeded number.
+                typed: String::new(),
             },
             window::get_oldest().map(App::Window),
         )
@@ -1100,6 +1141,16 @@ impl Boot {
         if view != self.view {
             self.view = view;
             self.fade.restart();
+
+            // A page or tab change ends any half-typed number, and it is checked
+            // here for the same reason the fade is: the row the field belonged
+            // to is not on screen any more, and coming back to it should show
+            // the read-out the user left, not a field still holding a "30" that
+            // was never a number. Doing it here rather than in the three arms
+            // that can change pages — `Core::Navigate`, `App::SettingsGroup`
+            // and `App::AboutTab` — keeps the three from having to agree.
+            self.editing = None;
+            self.typed.clear();
         }
 
         // A dialog that has just been raised fades in, for the same reason a
@@ -1328,6 +1379,21 @@ impl Boot {
                     self.remember(*to);
                 }
 
+                // An open read-out closes when anything else reaches the
+                // session, and this is the cheap place to say so: every control
+                // on the page — the slider beside the field, a switch, a tab, a
+                // button — answers a click with a core message, so "the world
+                // moved" and "the typed text is now stale" are the same event.
+                // The one core message the read-out sends itself is the commit,
+                // and that arm has already cleared both fields by the time it
+                // gets here.
+                //
+                // Deliberately *not* wired to `App::Tick`: the clock runs on
+                // every animated frame, and closing the field on a tick would
+                // mean a field that could not be typed into at all.
+                self.editing = None;
+                self.typed.clear();
+
                 let effects = self.session.update(message);
                 self.apply(effects)
             }
@@ -1343,6 +1409,62 @@ impl Boot {
                 }
                 None => Task::none(),
             },
+
+            App::EditNumber(which) => {
+                // Seeded from the value on screen, so the field opens holding
+                // the number the user clicked rather than empty: they came to
+                // change a digit, not to retype the whole thing.
+                self.typed = match which {
+                    pages::NumberEdit::EfiSize => self.session.prefs.efi_size_mib.to_string(),
+                    pages::NumberEdit::Hue => format!("{:.0}", self.session.prefs.hue),
+                };
+                self.editing = Some(which);
+
+                // The click that opens the field is also the one that puts the
+                // caret in it, so opening it is one gesture rather than two.
+                // The focus is a task rather than a field on the widget because
+                // the field is only in the tree from the *next* frame: iced
+                // applies the operation after the layout that follows this
+                // message, which is exactly when there is something to focus.
+                text_input::focus(which.id())
+            }
+
+            App::TypedNumber(text) => {
+                self.typed = text;
+                Task::none()
+            }
+
+            App::CommitNumber => {
+                let typed = std::mem::take(&mut self.typed);
+                let Some(which) = self.editing.take() else {
+                    return Task::none();
+                };
+
+                // Parsed loosely on purpose: "3072 " and "3072" are the same
+                // number to the person who typed it. Whitespace is trimmed and
+                // nothing else is: a field is not the place to enforce a
+                // grammar the slider does not have either.
+                //
+                // Anything that does not parse — an empty field, or letters, or
+                // a lone minus sign — leaves the preference alone. The core
+                // clamps what does get through, so a typed 8 becomes the 2048
+                // floor rather than a partition the planner cannot build.
+                let Ok(value) = typed.trim().parse::<f32>() else {
+                    return Task::none();
+                };
+
+                let message = match which {
+                    // `as u32` saturates rather than wrapping, so a typed
+                    // 4000000 arrives as `u32::MAX` and is clamped to the 8192
+                    // ceiling by the session, exactly like the slider's own
+                    // values are.
+                    pages::NumberEdit::EfiSize => Core::SetEfiSize(value.round().max(0.0) as u32),
+                    pages::NumberEdit::Hue => Core::SetHue(value),
+                };
+
+                let effects = self.session.update(message);
+                self.apply(effects)
+            }
         }
     }
 
@@ -1667,6 +1789,14 @@ impl Boot {
         // animation has settled, so this costs nothing at rest.
         let page = skin.faded(self.fade.current);
 
+        // Whether a read-out is open for typing, and what is in it. Built once
+        // here rather than at the two call sites below, which differ only in
+        // whether the rail is on screen.
+        let typing = self.editing.map(|which| pages::Typing {
+            which,
+            text: &self.typed,
+        });
+
         // While a job runs, and while its result is on screen, the design takes
         // the navigation away entirely. Mid-write there is no "leave this task"
         // to offer — interrupting a format would leave the drive unusable — and
@@ -1683,6 +1813,7 @@ impl Boot {
                 self.settings_group,
                 self.about_tab,
                 None,
+                typing,
             ))
             .padding(Padding {
                     top: 0.0,
@@ -1704,7 +1835,8 @@ impl Boot {
                 page,
                 self.settings_group,
                 self.about_tab,
-                back
+                back,
+                typing
             )
         ]
         .spacing(metrics::BODY_GAP)

@@ -39,6 +39,7 @@ pub mod wide;
 pub mod archive;
 pub mod chrome;
 pub mod device;
+pub mod disk;
 pub mod elevation;
 pub mod os;
 pub mod paths;

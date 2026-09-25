@@ -1291,7 +1291,11 @@ impl Session {
                 vec![Effect::SavePreferences]
             }
             Message::SetHue(hue) => {
-                self.prefs.hue = hue.rem_euclid(360.0);
+                // Normalised here rather than by the control that sends it: the
+                // slider cannot leave its range on its own, but the read-out's
+                // field can be typed into, and a message is not required to have
+                // come from either of them.
+                self.prefs.hue = crate::tokens::normalise_hue(hue);
                 vec![Effect::SavePreferences]
             }
             Message::SetCornerScale(scale) => {
@@ -1810,6 +1814,8 @@ mod tests {
                 free_bytes: 28 * 1024 * 1024 * 1024,
                 bus: device::BusType::Usb,
                 drive_type: 2,
+                media: device::MediaType::Unknown,
+                disk_bytes: 0,
             },
             DriveInfo {
                 letter: 'F',
@@ -1822,6 +1828,8 @@ mod tests {
                 free_bytes: 64 * 1024 * 1024 * 1024,
                 bus: device::BusType::Usb,
                 drive_type: 2,
+                media: device::MediaType::Unknown,
+                disk_bytes: 0,
             },
         ]
     }
@@ -2270,6 +2278,27 @@ mod tests {
         assert_eq!(session.prefs.hue, 250.0);
     }
 
+    /// The bug the read-out's field was built alongside: the slider's far end
+    /// used to hand over 360, and 360 normalises to 0 — so the thumb the user
+    /// had just dragged to the right-hand end reappeared at the left one.
+    #[test]
+    fn the_top_of_the_hue_range_does_not_come_back_as_zero() {
+        let mut session = session("hue");
+
+        session.update(Message::SetHue(crate::tokens::HUE_MAX));
+        assert_eq!(
+            session.prefs.hue,
+            crate::tokens::HUE_MAX,
+            "the slider's far end wrapped round to the near end"
+        );
+
+        // Reached the other way — by typing 360 into the field, which the
+        // store still has to have an answer for. It is the same colour as 0° on
+        // a closed circle, so that is where it lands.
+        session.update(Message::SetHue(360.0));
+        assert_eq!(session.prefs.hue, crate::tokens::HUE_MIN);
+    }
+
     // --- running, done and failed ------------------------------------------
 
     fn running(session: &mut Session, job: JobKind) {
@@ -2636,6 +2665,8 @@ mod tests {
             free_bytes: 1024 * 1024 * 1024 * 1024,
             bus: device::BusType::Usb,
             drive_type: 3,
+            media: device::MediaType::Unknown,
+            disk_bytes: 0,
         }
     }
 

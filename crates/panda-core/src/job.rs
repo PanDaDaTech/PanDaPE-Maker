@@ -1727,6 +1727,8 @@ mod tests {
             free_bytes: 30 * 1024 * 1024 * 1024,
             bus: device::BusType::Usb,
             drive_type: 2,
+            media: device::MediaType::Unknown,
+            disk_bytes: 0,
         }
     }
 

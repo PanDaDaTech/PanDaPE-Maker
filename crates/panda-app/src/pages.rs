@@ -4,7 +4,7 @@
 //! completion copy are all defined next to the logic that produces them, so the
 //! interface never keeps a second copy of the wording.
 
-use iced::widget::{container, row, scrollable, slider, text, Column, Space};
+use iced::widget::{button, container, row, scrollable, slider, text, text_input, Column, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use panda_core::brand;
@@ -13,12 +13,10 @@ use panda_core::model::{
     BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, NoticeTimeout,
     PartitionMode, Section, SettingsGroup, SidebarStyle, ThemeMode, ToastKind,
 };
-use panda_core::partition::{EFI_SIZE_HINT, EFI_SIZE_MAX_MIB, EFI_SIZE_MIN_MIB, EFI_SIZE_STEP_MIB};
+use panda_core::partition::{EFI_SIZE_MAX_MIB, EFI_SIZE_MIN_MIB, EFI_SIZE_STEP_MIB};
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::settings::Preferences;
-use panda_core::tokens::{
-    hue_caption, metrics, MAX_CORNER_SCALE, PRESET_HUES, RADIUS_LARGE,
-};
+use panda_core::tokens::{metrics, HUE_MAX, HUE_MIN, MAX_CORNER_SCALE, PRESET_HUES, RADIUS_LARGE};
 
 use crate::app::{notice_glyph, App};
 use crate::icons::{self, Glyph};
@@ -31,6 +29,51 @@ fn msg(message: Core) -> App {
     App::Session(message)
 }
 
+/// A number on a settings row that can be typed into.
+///
+/// Only the two rows that hold a *quantity* rather than a reading — a partition
+/// size in MiB and a hue in degrees. The third numeric row, 「圆角」, keeps its
+/// read-out: its number is a derived one (`RADIUS_LARGE × scale`), so a field
+/// over it would be asking for a value the row does not store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberEdit {
+    /// 「EFI 分区大小」, in MiB.
+    EfiSize,
+    /// 「主题色相」, in degrees.
+    Hue,
+}
+
+impl NumberEdit {
+    /// The field's identity, so the click that opens the read-out can also put
+    /// the caret in it.
+    ///
+    /// One fixed id per row rather than one per frame: iced keys a
+    /// `text_input`'s state — the caret, the selection, whether it is focused —
+    /// by this, so an id minted fresh each frame would drop the focus the
+    /// moment it was granted.
+    pub fn id(self) -> text_input::Id {
+        text_input::Id::new(match self {
+            NumberEdit::EfiSize => "settings-efi-size",
+            NumberEdit::Hue => "settings-hue",
+        })
+    }
+}
+
+/// The read-out the user has opened for typing, and what is in it.
+///
+/// Borrowed for the length of a frame and owned by `Boot` — see its `editing`
+/// and `typed` fields. The half-typed text is deliberately *not* in the
+/// session: a "30" on its way to "3072" is not a preference, and committing
+/// each keystroke would write a floor-clamped 2048 to the settings file once
+/// per digit, with the slider jumping under the pointer as it went.
+#[derive(Debug, Clone, Copy)]
+pub struct Typing<'a> {
+    /// Which read-out is open.
+    pub which: NumberEdit,
+    /// What has been typed into it so far.
+    pub text: &'a str,
+}
+
 // --- the workspace ----------------------------------------------------------
 
 /// Whatever the content area should show.
@@ -40,9 +83,10 @@ pub fn workspace<'a>(
     settings: SettingsGroup,
     about_tab: AboutTab,
     back: Option<App>,
+    typing: Option<Typing<'a>>,
 ) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(session, skin, settings, about_tab, back),
+        Screen::Idle => page(session, skin, settings, about_tab, back, typing),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
@@ -55,13 +99,14 @@ fn page<'a>(
     settings: SettingsGroup,
     about_tab: AboutTab,
     back: Option<App>,
+    typing: Option<Typing<'a>>,
 ) -> Element<'a, App> {
     match session.section {
         Section::Home => home(session, skin),
         Section::Usb => usb(session, skin, back),
         Section::Iso => iso(session, skin, back),
         Section::Local => local(session, skin, back),
-        Section::Settings => settings_page(session, skin, settings, back),
+        Section::Settings => settings_page(session, skin, settings, back, typing),
         // Named `about_tab` rather than `about`: the page function is called
         // `about`, and a parameter of that name shadows it — `about(..)` then
         // resolves to the tab and the call is an `E0618`.
@@ -775,7 +820,19 @@ fn engine_row<'a>(prefs: &Preferences, skin: Skin) -> Element<'a, App> {
     .spacing(8.0)
     .width(Length::Fill);
 
-    widgets::field("制作方案", control.into(), skin)
+    // `setting` rather than `field`: this row is on the 通用 tab, between its
+    // neighbours 通用/外观/设备, and every one of those is a `setting` row — a
+    // 30px icon tile, a 110px label column, then the control. `field` is the
+    // same row without the tile, which is what the U 盘 page's form rows use,
+    // and on a settings page it read as a row that had lost its icon: the label
+    // sat against the card's own padding while the rows above and below it
+    // started 48px in.
+    //
+    // `Bolt` because the row chooses what does the work — the three engines are
+    // programs, and 自动 is the choice to let the program pick one. The glyph has
+    // to be one the tile can carry at 17px, which is what rules out anything
+    // with a terminal window's worth of detail in it.
+    widgets::setting(Glyph::Bolt, "制作方案", control.into(), skin)
 }
 
 fn boot_row<'a>(chosen: BootType, skin: Skin) -> Element<'a, App> {
@@ -1162,6 +1219,7 @@ fn settings_page<'a>(
     skin: Skin,
     group: SettingsGroup,
     back: Option<App>,
+    typing: Option<Typing<'a>>,
 ) -> Element<'a, App> {
     let header = widgets::page_header(Glyph::Gear, Section::Settings.label(), None, back, skin);
 
@@ -1178,7 +1236,7 @@ fn settings_page<'a>(
 
     shell(
         head.into(),
-        vec![settings_group(session, group, skin)],
+        vec![settings_group(session, group, skin, typing)],
         no_bar(),
     )
 }
@@ -1188,6 +1246,7 @@ fn settings_group<'a>(
     session: &'a Session,
     group: SettingsGroup,
     skin: Skin,
+    typing: Option<Typing<'a>>,
 ) -> Element<'a, App> {
     let prefs = &session.prefs;
 
@@ -1225,32 +1284,40 @@ fn settings_group<'a>(
                 setting_control(
                     // `Column::with_children` takes `Item = Element` *exactly* —
                     // there is no `Into` on the item, unlike `row!`/`column!`,
-                    // which convert each child themselves. So the two rows need
-                    // their own `.into()` here. The target is pinned by the
-                    // `Vec`'s equality bound, so `.into()` cannot be ambiguous.
+                    // which convert each child themselves. So a `row!` needs its
+                    // own `.into()` here. The target is pinned by the `Vec`'s
+                    // equality bound, so `.into()` cannot be ambiguous.
                     Column::with_children(vec![
                         // The chips are the design's control: five named hues,
                         // one of which is the colour the product ships in. The
                         // slider under them is the way to everything between
                         // them, so the picker is not limited to five colours.
+                        //
+                        // The chips used to carry a caption on this line saying
+                        // which hue was current, which was the slider's own
+                        // read-out said a second time — and 300° is the one value
+                        // it said anything else about. It is gone; the number
+                        // belongs next to the control that changes it.
+                        widgets::swatches(&PRESET_HUES, prefs.hue, skin, |value| msg(
+                            Core::SetHue(value)
+                        )),
                         row![
-                            widgets::swatches(&PRESET_HUES, prefs.hue, skin, |value| msg(
-                                Core::SetHue(value)
-                            )),
-                            text(hue_caption(prefs.hue))
-                                .size(12)
-                                .font(skin.ui_font())
-                                .color(skin.t50())
-                        ]
-                        .spacing(12.0)
-                        .align_y(Alignment::Center)
-                        .width(Length::Shrink)
-                        .into(),
-                        row![
-                            slider(0.0..=360.0, prefs.hue, |value| msg(Core::SetHue(value)))
+                            // `HUE_MAX` is 359 rather than 360: see its doc in
+                            // `tokens`. A slider that could reach 360 would hand
+                            // the session a value the store's `rem_euclid(360.0)`
+                            // turns back into 0, and the thumb would jump from
+                            // one end of the track to the other on the last step.
+                            slider(HUE_MIN..=HUE_MAX, prefs.hue, |value| msg(Core::SetHue(value)))
                                 .step(1.0)
                                 .width(Length::Fixed(250.0)),
-                            setting_number(format!("{:.0}°", prefs.hue), skin)
+                            number_readout(
+                                NumberEdit::Hue,
+                                format!("{:.0}", prefs.hue),
+                                "°",
+                                HUE_NUMBER_SLOT,
+                                typing,
+                                skin,
+                            )
                         ]
                         .spacing(12.0)
                         .align_y(Alignment::Center)
@@ -1369,37 +1436,38 @@ fn settings_group<'a>(
             // to stop. The floor is what the range starts at rather than a
             // validation message — a control that cannot be dragged below 2048
             // is a better answer than one that can and then refuses.
+            //
+            // This row used to carry a sentence under the control — "最小 2048
+            // MB；引导管理器、字体与内核副本都放在这个分区，做小了以后没法扩容"
+            // — and it is gone by request. What it said is still true and still
+            // enforced three times over (the slider's own range, the field's
+            // clamp, the config reader), and the reason for the floor lives on
+            // `EFI_SIZE_MIN_MIB`'s doc in the core rather than in a string an
+            // interface change can delete. The read-out beside the slider is
+            // what took its place: the number is now the thing the user can
+            // change, which is more use than a sentence about it.
             widgets::setting(
                 Glyph::Drive,
                 "EFI 分区大小",
-                // The hint goes *under* the control, not beside it. Every other
-                // row with a hint this long already does that — 分区方案,
-                // 启动方案, 制作方案 — and the first version of this row put it
-                // beside the slider instead, which squeezed a 38-character
-                // sentence into the 296 logical pixels left over and broke it
-                // across two lines (measured on the `d40d839` build). A
-                // slider-plus-readout is a *wide* control: it leaves no room
-                // for a sentence, while a switch leaves plenty, which is why
-                // 显示所有设备 above can keep its hint on the same line.
-                Column::with_children(vec![
-                    row![
-                        slider(
-                            EFI_SIZE_MIN_MIB as f32..=EFI_SIZE_MAX_MIB as f32,
-                            prefs.efi_size_mib as f32,
-                            |value| msg(Core::SetEfiSize(value.round() as u32)),
-                        )
-                        .step(EFI_SIZE_STEP_MIB as f32)
-                        .width(Length::Fixed(250.0)),
-                        setting_number(format!("{} MB", prefs.efi_size_mib), skin)
-                    ]
-                    .spacing(12.0)
-                    .align_y(Alignment::Center)
-                    .width(Length::Shrink)
-                    .into(),
-                    widgets::hint(EFI_SIZE_HINT, skin),
-                ])
-                .spacing(8.0)
-                .width(Length::Fill)
+                row![
+                    slider(
+                        EFI_SIZE_MIN_MIB as f32..=EFI_SIZE_MAX_MIB as f32,
+                        prefs.efi_size_mib as f32,
+                        |value| msg(Core::SetEfiSize(value.round() as u32)),
+                    )
+                    .step(EFI_SIZE_STEP_MIB as f32)
+                    .width(Length::Fixed(250.0)),
+                    number_readout(
+                        NumberEdit::EfiSize,
+                        prefs.efi_size_mib.to_string(),
+                        "MB",
+                        EFI_NUMBER_SLOT,
+                        typing,
+                        skin,
+                    )
+                ]
+                .spacing(12.0)
+                .align_y(Alignment::Center)
                 .into(),
                 skin,
             ),
@@ -1699,6 +1767,85 @@ fn setting_number<'a>(text_value: String, skin: Skin) -> Element<'a, App> {
         .font(skin.mono_font())
         .color(skin.t60())
         .into()
+}
+
+/// The width of a read-out slot, in logical pixels.
+///
+/// Two rows, two widths, and both are computed from the widest value the row
+/// can hold at the read-out's mono size plus its own 8px of side padding:
+/// 「8192 MB」 for the size, 「359°」 for the hue.
+///
+/// The width is *fixed* rather than shrinking to the text, and that is the
+/// whole reason these are named: the read-out and the field that replaces it
+/// when it is clicked are then the same width by construction, so the slider
+/// beside them cannot shift by four pixels at the moment the field opens.
+const EFI_NUMBER_SLOT: f32 = 72.0;
+const HUE_NUMBER_SLOT: f32 = 56.0;
+
+/// The read-out's own side padding, from the field's, so the two line up.
+const NUMBER_PAD: f32 = 8.0;
+
+/// A read-out beside a slider that can be clicked open and typed into.
+///
+/// The row shows the value as *text*, not as a field: a `text_input` parked on
+/// every numeric row would put a box on rows that have none anywhere else, and
+/// a read-out is a number rather than a control. Clicking it swaps it for a
+/// field until the number is confirmed — see [`App::EditNumber`] and friends —
+/// and the swap is width-neutral (see [`EFI_NUMBER_SLOT`]).
+///
+/// The unit is part of the read-out's text and not of the field's. The field
+/// holds digits, because digits are what the session is handed; a box showing
+/// "2048 MB" would have to strip the suffix back off on every keystroke, and
+/// would then have to decide what "2048 M" means. The unit is back the moment
+/// the field closes, one element to the right of where it was.
+fn number_readout<'a>(
+    which: NumberEdit,
+    value: String,
+    suffix: &str,
+    slot: f32,
+    typing: Option<Typing<'a>>,
+    skin: Skin,
+) -> Element<'a, App> {
+    match typing.filter(|typing| typing.which == which) {
+        Some(typing) => text_input("", typing.text)
+            .id(which.id())
+            .on_input(App::TypedNumber)
+            .on_submit(App::CommitNumber)
+            .size(13)
+            .font(skin.mono_font())
+            .padding(Padding::from([4.0, NUMBER_PAD]))
+            .style(style::input(skin))
+            .width(Length::Fixed(slot))
+            .into(),
+
+        // `Kind::Regular` is what makes the number read as a value you can
+        // change rather than as a caption: it puts the read-out on the same
+        // `btn-regular-bg` wash the sidebar's own buttons use, which is quiet
+        // enough to stay a *read-out* — a chip, of the family `widgets::pill`
+        // belongs to — and is the only one of the plain treatments whose hover
+        // is actually visible on a card this light. `Kind::Plain` was the other
+        // candidate and rests a shade quieter, but its hover is a 5% wash that
+        // disappears on white, which would leave the number's only sign of being
+        // clickable in the pointer cursor.
+        //
+        // The colour is stated rather than inherited: a button hands its
+        // children its own `text_color`, and that one is `content()` — the
+        // *tinted* ink the icon tiles use. A number in the accent's tint would
+        // be the only coloured figure on a page of grey ones, and it would no
+        // longer match the read-out on the 圆角 row two rows down, which is not
+        // a control and says `t60`.
+        None => button(
+            text(format!("{value} {suffix}"))
+                .size(13)
+                .font(skin.mono_font())
+                .color(skin.t60()),
+        )
+        .width(Length::Fixed(slot))
+        .padding(Padding::from([4.0, NUMBER_PAD]))
+        .style(style::button(Kind::Regular, skin.radius(6.0), skin))
+        .on_press(App::EditNumber(which))
+        .into(),
+    }
 }
 
 

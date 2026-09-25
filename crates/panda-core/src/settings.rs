@@ -468,7 +468,10 @@ impl Preferences {
             };
         }
         if let Some(value) = object.get("hue").and_then(Value::as_f32) {
-            prefs.hue = value.rem_euclid(360.0);
+            // The same door as the slider and the read-out's field use, so a
+            // hand-edited `"hue": 900` lands on the 180° the circle puts it at
+            // rather than on a value the control cannot draw.
+            prefs.hue = crate::tokens::normalise_hue(value);
         }
         if let Some(value) = object.get("cornerScale").and_then(Value::as_f32) {
             // The design's corner range is 0–24px against a 16px base, so the

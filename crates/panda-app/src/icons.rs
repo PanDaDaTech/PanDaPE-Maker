@@ -282,7 +282,22 @@ impl Glyph {
             Glyph::Retry => "<path d=\"M19.6 12a7.6 7.6 0 1 1-2.3-5.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M19.6 4.6V9h-4.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
 
             Glyph::Contrast => "<circle cx=\"12\" cy=\"12\" r=\"8.2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 3.8v16.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 6.4a5.6 5.6 0 0 1 0 11.2z\" fill=\"{FG}\" stroke=\"none\"/>",
-            Glyph::Palette => "<circle cx=\"12\" cy=\"12\" r=\"8.2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"9\" cy=\"9.6\" r=\"1.15\" fill=\"{FG}\" stroke=\"none\"/><circle cx=\"15\" cy=\"9.6\" r=\"1.15\" fill=\"{FG}\" stroke=\"none\"/><circle cx=\"12\" cy=\"15.4\" r=\"1.15\" fill=\"{FG}\" stroke=\"none\"/>",
+            // A painter's palette, and the shape carries the meaning rather
+            // than the dabs do: a disc with paint on it is a *face* — which is
+            // what the mockup's version, a circle with three dots in a triangle,
+            // actually read as, and what got reported. The thumb hole is what
+            // makes it a palette, and it is drawn the way the conventional
+            // palette icons draw it — as a concave bite out of the outline
+            // rather than as a circle inside, which at 17px reads as a washer.
+            //
+            // The bite is the one glyph here that borrows its outline from
+            // another icon set, so it is scaled rather than redrawn: the source
+            // artwork fills the whole 24px grid, and the group brings it in to
+            // the 3.7–20.3 box every neighbour occupies. `stroke-width` is
+            // divided by the same 0.84, which is what leaves the line 2.0px wide
+            // — the weight `Bolt` beside it is drawn at, chosen by eye against
+            // it at the 17px the tile actually paints.
+            Glyph::Palette => "<g transform=\"translate(12 12) scale(.84) translate(-12 -12)\"><path d=\"M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"2.38\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></g><circle cx=\"8.3\" cy=\"9\" r=\"1.35\" fill=\"{FG}\" stroke=\"none\"/><circle cx=\"12.4\" cy=\"7.5\" r=\"1.35\" fill=\"{FG}\" stroke=\"none\"/><circle cx=\"15.9\" cy=\"10.2\" r=\"1.35\" fill=\"{FG}\" stroke=\"none\"/>",
             Glyph::Radius => "<path d=\"M4 9.2A5.2 5.2 0 0 1 9.2 4h5.6A5.2 5.2 0 0 1 20 9.2v5.6A5.2 5.2 0 0 1 14.8 20H9.2A5.2 5.2 0 0 1 4 14.8z\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
             Glyph::Panel => "<rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M9.6 4.5v15\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12.8 9.4h4.6\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12.8 12.8h3\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
             Glyph::Bolt => "<path d=\"M13.2 3.4L5.6 13.2H11l-.9 7.4 8.3-10.2H13z\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",

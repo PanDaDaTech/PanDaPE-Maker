@@ -92,14 +92,13 @@ pub const EFI_SIZE_STEP_MIB: u32 = 256;
 /// The first EFI partition's size when the user has not chosen one, in MiB.
 pub const EFI_SIZE_MIB: u32 = EFI_SIZE_MIN_MIB;
 
-/// The line under the size control on the 设备 tab.
-///
-/// Here rather than in the page because it quotes [`EFI_SIZE_MIN_MIB`], and a
-/// hint that says 2048 beside a constant that says 2048 is two copies of one
-/// number unless something ties them together — which is what
-/// `the_size_hint_names_the_floor_it_enforces` is for.
-pub const EFI_SIZE_HINT: &str =
-    "最小 2048 MB；引导管理器、字体与内核副本都放在这个分区，做小了以后没法扩容";
+// There used to be an `EFI_SIZE_HINT` here — the sentence that sat under the
+// size control, ending in "... 做小了以后没法扩容" — and it is gone with the
+// sentence it was written for. The floor is still enforced at every door
+// (`clamp_efi_size_mib` below, the slider's own range, the config reader), and
+// the reason for it is in `EFI_SIZE_MIN_MIB`'s own doc three paragraphs up,
+// which is where a number's justification belongs: a hint *beside* a control
+// can be deleted by an interface change; a doc comment on the constant cannot.
 
 /// Brings any requested size into the range the product will build.
 ///
@@ -1788,12 +1787,6 @@ mod tests {
         // the control would stop short of the range it claims to offer.
         assert_eq!(EFI_SIZE_MIN_MIB % EFI_SIZE_STEP_MIB, 0);
         assert_eq!(EFI_SIZE_MAX_MIB % EFI_SIZE_STEP_MIB, 0);
-
-        // And the hint names the floor rather than carrying a number of its own.
-        assert!(
-            EFI_SIZE_HINT.contains(&EFI_SIZE_MIN_MIB.to_string()),
-            "the hint does not mention the floor it enforces: {EFI_SIZE_HINT}"
-        );
     }
 
     #[test]

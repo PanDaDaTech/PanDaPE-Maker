@@ -5,12 +5,42 @@
 //! importantly — **which physical disk the volume lives on**. Partitioning and
 //! QEMU both address the disk, not the volume, so the mapping has to be right or
 //! the wrong device gets wiped.
+//!
+//! ## Two layers
+//!
+//! A target is a *volume*, and a volume sits on a *disk*. The two disagree
+//! about almost everything interesting, so the questions are answered at the
+//! layer that can actually see the answer:
+//!
+//! * the volume walk ([`enumerate`]) supplies the letter, label and file
+//!   system, which exist only on the volume, and the extent map that says which
+//!   disk it is on;
+//! * [`crate::disk`] supplies the capacity, the model and the media type, which
+//!   belong to the whole drive. A volume cannot see past its own partition: a
+//!   32 GB stick holding one 16 GB partition reports 16 GB from the volume and
+//!   32 GB from the disk, and only the second number answers "is this too big
+//!   to be a U-disk".
+//!
+//! The disk part is best-effort. Where it declines to answer — a driver that
+//! will not hand out a descriptor, a machine that refuses `GENERIC_READ` on the
+//! disk — the volume's own answer is used instead, so a listing still works
+//! where the deeper probe cannot run.
 
+use crate::disk::{self, PhysicalDisk};
 use crate::wide::{from_wide_string, to_wide};
 
+/// Re-exported so a caller can name a [`DriveInfo`]'s media without reaching
+/// into [`crate::disk`] for it — the same courtesy [`BusType`] already gets by
+/// living here.
+pub use crate::disk::MediaType;
+
 /// Transport the device is attached by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Unknown` is the default: a caller that has not managed to ask the hardware
+/// anything yet should say so rather than claim SATA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BusType {
+    #[default]
     Unknown,
     Scsi,
     Atapi,
@@ -33,7 +63,11 @@ pub enum BusType {
 }
 
 impl BusType {
-    fn from_raw(value: u32) -> BusType {
+    /// Maps the `STORAGE_DEVICE_DESCRIPTOR` bus value onto the enum.
+    ///
+    /// `pub(crate)` because [`crate::disk`] reads the same field off the disk
+    /// handle, where the volume-level list of extents is not available.
+    pub(crate) fn from_raw(value: u32) -> BusType {
         match value {
             0 => BusType::Unknown,
             1 => BusType::Scsi,
@@ -104,6 +138,17 @@ pub struct DriveInfo {
     pub free_bytes: u64,
     pub bus: BusType,
     pub drive_type: u32,
+    /// What kind of storage backs the volume, from [`crate::disk`].
+    ///
+    /// `Unknown` whenever the disk would not answer, which is a different
+    /// statement from "spinning" — see [`MediaType::detect`].
+    pub media: MediaType,
+    /// The physical disk's own capacity, or 0 when the disk would not answer.
+    ///
+    /// Kept beside [`Self::total_bytes`] rather than replacing it because both
+    /// are shown: the volume's size is what the file system offers, the disk's
+    /// is what the drive is.
+    pub disk_bytes: u64,
 }
 
 impl DriveInfo {
@@ -159,11 +204,27 @@ impl DriveInfo {
     ///   disk.
     /// * "show all" on — anything on the USB bus, regardless of capacity, which
     ///   is what USB SSDs and some enclosures need to be visible at all.
+    ///
+    /// The limit is measured against [`Self::disk_bytes`] when the disk
+    /// answered, not against [`Self::total_bytes`]. A 512 GB drive whose single
+    /// partition is 200 GB is a 512 GB drive, and offering it under a rule that
+    /// says "nothing over 256 GB" would be measuring the wrong object.
     pub fn accept(&self, show_all: bool) -> bool {
+        let capacity = self.whole_disk_bytes();
         if show_all {
             self.is_usb() || self.is_removable()
         } else {
-            self.is_removable() && self.total_bytes <= DEFAULT_CAPACITY_LIMIT
+            self.is_removable() && capacity <= DEFAULT_CAPACITY_LIMIT
+        }
+    }
+
+    /// The drive's capacity, falling back to the volume's when the disk would
+    /// not answer.
+    pub fn whole_disk_bytes(&self) -> u64 {
+        if self.disk_bytes > 0 {
+            self.disk_bytes
+        } else {
+            self.total_bytes
         }
     }
 
@@ -325,6 +386,16 @@ pub fn list(show_all: bool) -> Vec<DriveInfo> {
 
 /// Lists every mounted volume that could plausibly be a target.
 pub fn enumerate() -> Vec<DriveInfo> {
+    enumerate_on(&disk::disks())
+}
+
+/// [`enumerate`] against a disk table the caller already has.
+///
+/// Split out for two reasons: [`unmounted`] needs the same walk and the same
+/// table, and every rule below — the disk's answer winning over the volume's,
+/// the fallback when it declines — becomes testable against a table written by
+/// hand instead of a machine that happens to have the right drive plugged in.
+fn enumerate_on(disks: &[PhysicalDisk]) -> Vec<DriveInfo> {
     let mut buffer = vec![0u16; 1024];
     // SAFETY: `buffer` is a valid writable buffer of `buffer.len()` elements.
     let length = unsafe { GetLogicalDriveStringsW(buffer.len() as u32, buffer.as_mut_ptr()) };
@@ -389,7 +460,13 @@ pub fn enumerate() -> Vec<DriveInfo> {
             )
         } != 0;
 
-        let (model, bus, physical) = probe_storage(&format!("\\\\.\\{letter}:"));
+        let probed = probe_storage(&format!("\\\\.\\{letter}:"));
+        // Read the number out before `probed` is handed to `merge_probe`: the
+        // tuple is not `Copy`, and this is the one field of it the row needs on
+        // its own.
+        let physical = probed.2;
+        let disk = find_disk(disks, physical);
+        let (model, bus, media, disk_bytes) = merge_probe(probed, disk);
 
         drives.push(DriveInfo {
             letter,
@@ -402,10 +479,101 @@ pub fn enumerate() -> Vec<DriveInfo> {
             free_bytes: if sized { free_available } else { 0 },
             bus,
             drive_type,
+            media,
+            disk_bytes,
         });
     }
 
     drives
+}
+
+/// Folds the volume's own answer together with the disk's.
+///
+/// The disk wins wherever it has something to say, because it is describing the
+/// object the rest of the program acts on — the same number the capacity rule
+/// measures and the partition step rewrites. The volume's answer is the
+/// fallback, for the machines where the deeper probe is refused.
+///
+/// Takes the tuple [`probe_storage`] returns rather than a struct so the two
+/// stay in step by type: `(model, bus, physical disk)`.
+fn merge_probe(
+    volume: (String, BusType, i32),
+    disk: Option<&PhysicalDisk>,
+) -> (String, BusType, MediaType, u64) {
+    let (volume_model, volume_bus, _) = volume;
+
+    // An empty name is a refusal, not a name; so is a bus of `Unknown`.
+    let model = match disk.map(PhysicalDisk::display_model) {
+        Some(model) if !model.is_empty() => model,
+        _ => volume_model,
+    };
+    let bus = match disk.map(|disk| disk.bus) {
+        Some(bus) if bus != BusType::Unknown => bus,
+        _ => volume_bus,
+    };
+
+    (
+        model,
+        bus,
+        disk.map(|disk| disk.media).unwrap_or(MediaType::Unknown),
+        disk.map(|disk| disk.bytes).unwrap_or(0),
+    )
+}
+
+/// Whether a bare disk is the shape the picker considers when "show all" is on.
+///
+/// Shared with [`DriveInfo::accept`]'s permissive branch, because the question
+/// is the same one: a USB enclosure holding an SSD, or a card reader, is a
+/// candidate; an internal NVMe drive is not.
+fn looks_portable(disk: &PhysicalDisk) -> bool {
+    disk.bus == BusType::Usb || disk.removable
+}
+
+/// The attached disk with this number, when the volume's extent map named one.
+///
+/// `-1` means the volume could not say which disk it is on, and there is no
+/// honest way to guess: the number is the thing that was missing.
+fn find_disk(disks: &[PhysicalDisk], number: i32) -> Option<&PhysicalDisk> {
+    if number < 0 {
+        return None;
+    }
+    disks.iter().find(|disk| disk.number == number as u32)
+}
+
+/// Attached disks that carry a U-disk-shaped drive but no mounted volume.
+///
+/// A volume walk can only see volumes, so a drive in this state is invisible to
+/// [`enumerate`] and to the picker underneath it. It is not an exotic state: a
+/// drive lands here when its partition table is unreadable or has been cleared,
+/// which is exactly the drive a user most often wants to repartition and the
+/// one the tool currently cannot be told about.
+///
+/// The list is filtered to the disks [`DriveInfo::accept`] would consider — USB
+/// or removable — so it never proposes an internal or system drive as a
+/// candidate. It is also deliberately conservative in the other direction:
+///
+/// * a volume that exists but that [`enumerate`] skipped (no media, not
+///   mountable, a file system Windows rejects) counts as unmounted here, and
+///   for a drive in that state "unmounted" is the right description;
+/// * a volume whose extent query failed also counts as unmounted, which is the
+///   one false positive, and it can only happen on a drive whose own
+///   `IOCTL_STORAGE_GET_DEVICE_NUMBER` declined as well.
+///
+/// Nothing in the picker offers these yet — a letterless drive cannot supply
+/// the volume root a `Create` job writes into — so this reports rather than
+/// proposes.
+pub fn unmounted() -> Vec<PhysicalDisk> {
+    let disks = disk::disks();
+    let mounted: Vec<u32> = enumerate_on(&disks)
+        .into_iter()
+        .filter_map(|drive| (drive.physical_disk >= 0).then_some(drive.physical_disk as u32))
+        .collect();
+
+    disks
+        .into_iter()
+        .filter(|disk| !mounted.contains(&disk.number))
+        .filter(looks_portable)
+        .collect()
 }
 
 /// Splits a Win32 `MULTI_SZ` buffer into its strings.
@@ -588,6 +756,24 @@ mod tests {
             free_bytes: bytes / 2,
             bus,
             drive_type,
+            // 0 means "the disk would not answer", which is the state every
+            // test that predates the disk layer was written against.
+            media: MediaType::Unknown,
+            disk_bytes: 0,
+        }
+    }
+
+    /// A disk as [`crate::disk::probe`] would report it.
+    fn physical(number: u32, bytes: u64, bus: BusType, media: MediaType, removable: bool) -> PhysicalDisk {
+        PhysicalDisk {
+            number,
+            bytes,
+            vendor: "Kingston".to_string(),
+            model: "DTX".to_string(),
+            bus,
+            media,
+            removable,
+            path: format!(r"\\?\usb#disk{number}"),
         }
     }
 
@@ -660,6 +846,96 @@ mod tests {
     }
 
     #[test]
+    fn the_capacity_limit_is_measured_on_the_drive_not_the_partition() {
+        // A 512 GB drive holding one 200 GB partition. The volume is under the
+        // limit and the drive is not; the drive is what is being offered.
+        let mut split = drive('E', 200 * 1024 * 1024 * 1024, BusType::Usb, DRIVE_REMOVABLE);
+        split.disk_bytes = 512 * 1024 * 1024 * 1024;
+        assert!(!split.accept(false), "the drive is over the limit");
+        assert!(split.accept(true), "show-all still reveals it");
+        assert_eq!(split.whole_disk_bytes(), 512 * 1024 * 1024 * 1024);
+        // What the row prints is still the volume's own size — that is the
+        // space the user actually has.
+        assert_eq!(split.capacity_text(), "200 GB");
+
+        // With no disk answer there is nothing but the volume's number, which
+        // is how this rule worked before the disk layer existed.
+        let whole = drive('E', 512 * 1024 * 1024 * 1024, BusType::Usb, DRIVE_REMOVABLE);
+        assert!(!whole.accept(false));
+        assert_eq!(whole.whole_disk_bytes(), 512 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_disk_names_the_hardware_and_the_volume_is_only_the_fallback() {
+        let attached = physical(1, 32 * 1024 * 1024 * 1024, BusType::Usb, MediaType::Usb, true);
+        let (model, bus, media, bytes) = merge_probe(
+            ("Generic Flash Disk".to_string(), BusType::Sata, 1),
+            Some(&attached),
+        );
+
+        // The drive's own descriptor, localised the same way a volume's is.
+        assert_eq!(model, "金士顿 DTX");
+        // The volume said SATA, the drive says USB, and the drive is right.
+        assert_eq!(bus, BusType::Usb);
+        assert_eq!(media, MediaType::Usb);
+        assert_eq!(bytes, 32 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_disk_that_declines_does_not_overwrite_what_the_volume_said() {
+        // Nothing answered at all: every field falls back rather than blanking.
+        // A driver that refuses must not leave the row worse than it was before
+        // this layer existed.
+        let (model, bus, media, bytes) =
+            merge_probe(("Generic Flash Disk".to_string(), BusType::Usb, -1), None);
+        assert_eq!(model, "Generic Flash Disk");
+        assert_eq!(bus, BusType::Usb);
+        assert_eq!(media, MediaType::Unknown);
+        assert_eq!(bytes, 0);
+
+        // An empty name is a refusal, not a name, and so is a bus of `Unknown`.
+        // A disk that answered some of the questions must not blank the answers
+        // it did not give.
+        let mut silent = physical(1, 8 * 1024 * 1024 * 1024, BusType::Unknown, MediaType::Unknown, false);
+        silent.vendor = String::new();
+        silent.model = String::new();
+        let (model, bus, media, bytes) = merge_probe(
+            ("Generic Flash Disk".to_string(), BusType::Sd, 1),
+            Some(&silent),
+        );
+        assert_eq!(model, "Generic Flash Disk", "the disk had no name to give");
+        assert_eq!(bus, BusType::Sd, "the disk would not name its bus");
+        assert_eq!(media, MediaType::Unknown);
+        // The length is still the disk's — that much it did answer.
+        assert_eq!(bytes, 8 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_disk_is_found_by_the_number_the_volume_reported() {
+        let table = vec![
+            physical(0, 512 * 1024 * 1024 * 1024, BusType::Nvme, MediaType::Ssd, false),
+            physical(3, 32 * 1024 * 1024 * 1024, BusType::Usb, MediaType::Usb, true),
+        ];
+
+        assert_eq!(find_disk(&table, 3).map(|disk| disk.number), Some(3));
+        assert!(find_disk(&table, 9).is_none(), "a number nobody reported");
+        assert!(find_disk(&table, -1).is_none(), "a volume with no extent map");
+    }
+
+    #[test]
+    fn a_bare_drive_is_only_a_candidate_when_it_looks_portable() {
+        let stick = physical(3, 32 * 1024 * 1024 * 1024, BusType::Usb, MediaType::Usb, true);
+        // A SATA card reader: removable, but on no USB bus.
+        let reader = physical(2, 64 * 1024 * 1024 * 1024, BusType::Sata, MediaType::Unknown, true);
+        // The system disk.
+        let system = physical(0, 512 * 1024 * 1024 * 1024, BusType::Nvme, MediaType::Ssd, false);
+
+        assert!(looks_portable(&stick));
+        assert!(looks_portable(&reader));
+        assert!(!looks_portable(&system), "an internal drive is never proposed");
+    }
+
+    #[test]
     fn models_are_composed_and_localised() {
         assert_eq!(compose_model("Kingston", "DTX"), "金士顿 DTX");
         assert_eq!(compose_model("SanDisk", "SanDisk Ultra"), "闪迪 Ultra");
@@ -717,9 +993,32 @@ mod tests {
             assert!(entry.letter.is_ascii_alphabetic());
             assert!(entry.root.starts_with(entry.letter));
             assert!(entry.total_bytes >= entry.free_bytes);
+            // When the disk layer answered, its number is the whole drive's and
+            // so can never be smaller than the partition sitting on it. Zero is
+            // the disk declining, which is a normal outcome on a machine that
+            // will not open a raw disk at all.
+            if entry.disk_bytes > 0 {
+                assert!(
+                    entry.disk_bytes >= entry.total_bytes,
+                    "disk {} is smaller than the volume on it ({} < {})",
+                    entry.letter,
+                    entry.disk_bytes,
+                    entry.total_bytes
+                );
+            }
         }
         // Listing with the filter must be a subset of the unfiltered list.
         let filtered = list(false);
         assert!(filtered.len() <= drives.len());
+
+        // And the bare-disk list must be a list: every entry self-consistent,
+        // none of them an internal drive the picker would never consider.
+        for disk in unmounted() {
+            assert!(
+                disk.bus == BusType::Usb || disk.removable,
+                "disk #{} is not a candidate shape",
+                disk.number
+            );
+        }
     }
 }
