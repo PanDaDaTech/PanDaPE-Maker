@@ -1730,15 +1730,13 @@ impl Boot {
             pinned.push(self.update_tab(tip, skin, folded, icon_only));
         }
 
-        for section in Section::PINNED {
-            pinned.push(self.nav_item(section, skin, folded, icon_only, mark(section)));
-        }
-
-        // The page name, when the labels are hidden. It goes at the foot of the
-        // card rather than above the pinned pair, which is where the mock-up has
-        // it: this is the form that has lost the one label saying where the user
-        // is, and the foot of the rail is where the pointer already comes back
-        // down to.
+        // The page name, when the labels are hidden.
+        //
+        // Above the pinned pair, which is where it has always been: this form has
+        // lost the one label saying where the user is, and the name stands in for
+        // it at the head of the group the rail ends with. Splitting the rail in
+        // two is not a reason to move it — the two cards change what separates
+        // the groups, not the order of anything inside them.
         if icon_only {
             pinned.push(
                 container(
@@ -1752,6 +1750,10 @@ impl Boot {
                 .padding(Padding::from([10.0, 0.0]))
                 .into(),
             );
+        }
+
+        for section in Section::PINNED {
+            pinned.push(self.nav_item(section, skin, folded, icon_only, mark(section)));
         }
 
         // The rail's own inset, and the same 10/12 it has always had at each
