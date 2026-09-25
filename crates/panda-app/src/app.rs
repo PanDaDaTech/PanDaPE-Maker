@@ -2322,11 +2322,12 @@ fn fold_button<'a>(folded: bool, skin: Skin) -> Element<'a, App> {
 /// given up half its width, and the last stretch of the gesture is an empty card
 /// closing on the box, which is what it should look like.
 ///
-/// The two ends are rectangles rather than approximate ones: at `fold == 1` the
-/// left padding, the top and the width are the rail's own, so the pill's box is
-/// the box it lands in to within the couple of pixels the two cards' insets
-/// differ by. [`metrics::ISLAND_BOX_ROW`] is chosen to keep that gap small, and
-/// a test pins it.
+/// The two ends are rectangles rather than approximate ones, and both are named
+/// edges of the layout rather than numbers invented here: at `fold == 0` the
+/// pill's left edge is the content column's, and at `fold == 1` it is the rail's,
+/// where the head box starts. Its outer height is the box's outer height at both,
+/// and the width ends on the rail's. See [`motion::pill`] — including why the
+/// container below must *not* centre its contents.
 fn island_pill<'a>(
     toast: &'a Toast,
     skin: Skin,
@@ -2480,13 +2481,27 @@ fn island_pill<'a>(
         .padding(Padding::from([metrics::ISLAND_BOX_INSET, place.side]))
         .style(style::island(arriving, visible));
 
+    // The overlay is where `place.left` *is* the pill's left edge, and that is a
+    // requirement rather than a detail of this container.
+    //
+    // `align_x` is left unset — iced's default is `Horizontal::Left` — and it has
+    // to stay that way. This container spans the whole window and the pill is a
+    // fixed-width child, so which alignment it uses decides whether the padding is
+    // a *position* or the edge of a centring window. With `align_x(Center)` it is
+    // the latter, and the folded end of the gesture then lands wherever the
+    // remaining width happens to halve to: measured on a real window, 426.9px from
+    // the left edge where [`motion::pill`] asked for 202 — the middle of the
+    // content, while the box it is supposed to fold into is at 12..202. See the
+    // note on [`motion::pill`].
+    //
+    // `align_y(Start)` is the same kind of statement vertically: it puts the pill
+    // at `place.top` rather than centring it in a full-height container.
     container(
         container(mouse_area(bar).on_press(App::Session(Core::DismissToast)))
             .width(Length::Fixed(place.width)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .align_x(Alignment::Center)
     .align_y(Alignment::Start)
     .padding(Padding {
         top: place.top,

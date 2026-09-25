@@ -186,24 +186,48 @@ pub fn contents_fade(fold: f32) -> f32 {
     (1.0 - fold.clamp(0.0, 1.0).powf(0.6)).clamp(0.0, 1.0)
 }
 
+/// The window x the rail's own cards start at.
+///
+/// The rail is not at the window's edge. The workspace is a row of `[rail, page]`
+/// with a left inset of its own, and this is that inset — [`metrics::BODY_PADDING`]
+/// again, which is why the pill's landed end and the rail's left edge are the same
+/// number written in two places.
+pub fn rail_origin() -> f32 {
+    metrics::BODY_PADDING
+}
+
+/// The window x the content column starts at.
+///
+/// The rail's own offset, then the rail, then the row's gap — in that order,
+/// because the rail starts at [`rail_origin`] rather than at zero. Every term is
+/// load-bearing: drop the first and the pill sits in the row's inset, which is
+/// where it sat for as long as this number was written `rail + BODY_GAP`.
+pub fn body_origin(rail: f32) -> f32 {
+    rail_origin() + rail + metrics::BODY_GAP
+}
+
 /// Where the pill is, and how wide, as a function of the fold.
 ///
-/// Both ends are numbers the layout already uses: unfolded it sits over the
-/// content column, level with the top of the page; folded it sits exactly on the
-/// rail's head box. The width ends on the rail's own, so the last frame of the
-/// pill and the first of the box are the same rectangle — which is what
-/// `the_pill_lands_on_the_box_it_was_aimed_at` asserts.
+/// Both ends are the edges of things the layout already has: unfolded the pill's
+/// left edge is the content column's, folded it is the rail's. The width ends on
+/// the rail's own, so the last frame of the pill and the first of the box are the
+/// same rectangle — which is what `the_pill_lands_on_the_box_it_was_aimed_at`
+/// asserts.
 ///
-/// The horizontal end works out because the workspace is a row whose own left
-/// inset is [`metrics::BODY_PADDING`] — the same 12 — so a pill padded 12 from
-/// the *window* lands on the rail, which starts 12 from the window too. The two
-/// numbers agreeing is load-bearing rather than a coincidence to be enjoyed:
-/// change one and the notice lands 12px beside the box instead of on it, and
-/// nothing else in the layout would notice.
+/// **`left` is a position, not a nudge, and that is worth stating** because it was
+/// written as one and read as the other. The widget that consumes this puts the
+/// pill in a full-width container and pads it; the placement is that padding, and
+/// it only *is* the placement while the container aligns its contents to the left.
+/// `align_x(Center)` — which is what the container did, and what `center_x(..)` is
+/// short for — turns the padding into the edge of a centring window instead, and
+/// the pill then lands where nothing is: measured on a real window, 426.9px from
+/// the window's left edge where this function asked for 202. The end of the
+/// gesture has to be the box, so the container's alignment is part of this
+/// contract rather than a styling detail.
 ///
-/// `rail` is the *current* rail width rather than the target, so folding the
-/// rail and raising a notice in the same breath cannot put the pill through the
-/// rail on its way out.
+/// `rail` is the *current* rail width rather than the target, so folding the rail
+/// and raising a notice in the same breath cannot put the pill through the rail on
+/// its way out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pill {
     /// Left inset, from the window's own left edge.
@@ -225,7 +249,7 @@ impl Pill {
 pub fn pill(fold: f32, rail: f32) -> Pill {
     let fold = fold.clamp(0.0, 1.0);
     Pill {
-        left: lerp(rail + metrics::BODY_GAP, metrics::BODY_PADDING, fold),
+        left: lerp(body_origin(rail), rail_origin(), fold),
         top: metrics::TITLEBAR_HEIGHT + metrics::ISLAND_TOP * (1.0 - fold),
         width: lerp(metrics::ISLAND_WIDTH, rail, fold),
         // Left at 18 the contents would be laid out in a negative width on the
@@ -383,7 +407,7 @@ mod tests {
             let rail = rail_width(folded);
             let landed = pill(1.0, rail);
             assert_eq!(landed.width, rail);
-            assert_eq!(landed.left, metrics::BODY_PADDING);
+            assert_eq!(landed.left, rail_origin());
             assert_eq!(landed.side, metrics::ISLAND_BOX_INSET);
             assert_eq!(
                 landed.height(),
@@ -391,6 +415,37 @@ mod tests {
                 "the pill lands on a box of a different height"
             );
         }
+    }
+
+    /// The two horizontal ends are the content column's left edge and the rail's,
+    /// and neither is a number of its own.
+    ///
+    /// The pill's placement used to be written as `rail + BODY_GAP` for the
+    /// unfolded end, which is the content column's edge as measured *from the
+    /// rail* — one row inset short of the window's own origin. On a real window
+    /// that put the pill 12px left of the column it was supposed to sit over, and
+    /// the mistake was invisible because the pill was being centred anyway.
+    #[test]
+    fn the_pill_travels_from_the_columns_edge_to_the_rails() {
+        for folded in [false, true] {
+            let rail = rail_width(folded);
+
+            let unfolded = pill(0.0, rail);
+            assert_eq!(unfolded.left, body_origin(rail));
+            // Its left edge is the column's, and it is inside the column with the
+            // whole of its width to spare — otherwise it would hang off the page.
+            assert_eq!(unfolded.left, rail_origin() + rail + metrics::BODY_GAP);
+
+            let landed = pill(1.0, rail);
+            assert_eq!(landed.left, rail_origin());
+            // And it travels leftwards, because the rail is left of the page.
+            assert!(landed.left < unfolded.left);
+        }
+
+        // The rail's offset and the content column's are the same padding, which
+        // is why one subtraction is a whole edge rather than a coincidence.
+        assert_eq!(rail_origin(), metrics::BODY_PADDING);
+        assert!(body_origin(metrics::SIDEBAR_WIDTH) > metrics::SIDEBAR_WIDTH);
     }
 
     /// And while it flies it stays inside the window, and never has a negative
@@ -419,7 +474,7 @@ mod tests {
         let rail = rail_width(true);
         let start = pill(0.0, rail);
         assert_eq!(start.width, metrics::ISLAND_WIDTH);
-        assert_eq!(start.left, rail + metrics::BODY_GAP);
+        assert_eq!(start.left, body_origin(rail));
         assert_eq!(start.side, PILL_SIDE_UNFOLDED);
         assert_eq!(start.top, metrics::TITLEBAR_HEIGHT + metrics::ISLAND_TOP);
 
