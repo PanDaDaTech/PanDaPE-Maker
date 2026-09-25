@@ -563,8 +563,14 @@ pub enum SettingsGroup {
     /// the one page whose rows change what a *job* does.
     #[default]
     General,
+    /// How the window looks *and* how it is laid out.
+    ///
+    /// One tab rather than two. 外观 and 界面 held six rows between them about a
+    /// single subject, and they were never visited separately: somebody changing
+    /// the accent has an opinion about the sidebar too. Merging them is also
+    /// what retired the 界面 tab's one setting — 折叠后文本, which chose whether the
+    /// folded rail kept its labels. The folded rail keeps them now, always.
     Appearance,
-    Interface,
     Device,
     /// Which of the two notification mechanisms are allowed to speak, and how
     /// long a 灵动通知 stays on screen before it folds away.
@@ -574,10 +580,9 @@ pub enum SettingsGroup {
 
 impl SettingsGroup {
     /// Every group, in tab order.
-    pub const ALL: [SettingsGroup; 6] = [
+    pub const ALL: [SettingsGroup; 5] = [
         SettingsGroup::General,
         SettingsGroup::Appearance,
-        SettingsGroup::Interface,
         SettingsGroup::Device,
         SettingsGroup::Notification,
         SettingsGroup::Logging,
@@ -588,7 +593,6 @@ impl SettingsGroup {
         match self {
             SettingsGroup::General => "通用",
             SettingsGroup::Appearance => "外观",
-            SettingsGroup::Interface => "界面",
             SettingsGroup::Device => "设备",
             SettingsGroup::Notification => "通知",
             SettingsGroup::Logging => "日志",
@@ -1168,14 +1172,26 @@ mod tests {
 
     #[test]
     fn the_settings_strip_lists_every_group_once_with_general_first() {
-        // Six tabs, each labelled once. The page is driven by `ALL`, so a
+        // Five tabs, each labelled once. The page is driven by `ALL`, so a
         // duplicate would show two tabs that open the same card.
-        assert_eq!(SettingsGroup::ALL.len(), 6);
+        assert_eq!(SettingsGroup::ALL.len(), 5);
         assert_eq!(
             SettingsGroup::ALL.map(SettingsGroup::label),
-            ["通用", "外观", "界面", "设备", "通知", "日志"]
+            ["通用", "外观", "设备", "通知", "日志"]
         );
         assert!(SettingsGroup::ALL.contains(&SettingsGroup::Notification));
+
+        // 外观 and 界面 are one tab, and it is the *merged* one: six rows about
+        // what the window looks like and how it is laid out. Written as an
+        // assertion rather than left implicit because the merge is the kind of
+        // thing a later change re-splits by accident, and a sixth tab would then
+        // appear with half the rows in each.
+        assert!(
+            !SettingsGroup::ALL
+                .iter()
+                .any(|group| group.label() == "界面"),
+            "the 界面 tab is back"
+        );
 
         // 通用 leads, and it is what the page opens on: the row it was built for
         // — 制作方案 — decides what a job runs, and a tab that is not first is a

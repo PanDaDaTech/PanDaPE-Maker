@@ -33,15 +33,32 @@ pub struct Preferences {
 
     // --- interface --------------------------------------------------------
     pub sidebar: SidebarStyle,
-    /// Whether the rail opens folded. Folded means icons only: the labels are
-    /// what the fold gives up, and there is no third form — see
-    /// `crates/panda-app/src/app.rs` for what the folded rail draws instead.
+    /// Whether the rail opens folded.
+    ///
+    /// Folded means narrower, not nameless: the labels move from beside their
+    /// tiles to under them, and the rail gives up width rather than identity.
+    /// There is no third form — the `折叠后文本` setting that used to choose
+    /// between a labelled and an icon-only rail is gone, and this is the only
+    /// folded shape there is.
     pub sidebar_folded: bool,
     pub animate: bool,
 
     // --- devices ----------------------------------------------------------
     /// When off, only removable devices up to 256 GB are listed.
     pub show_all_devices: bool,
+    /// Size of the drive's first EFI partition, in MiB.
+    ///
+    /// Ships at [`crate::partition::EFI_SIZE_MIB`], which is the floor the
+    /// interface enforces rather than a preference: the boot manager, the store,
+    /// the fonts and a full copy of `boot.wim` go on that volume, and a volume
+    /// that turns out to be too small cannot be grown later without remaking the
+    /// drive. Anything up to [`crate::partition::EFI_SIZE_MAX_MIB`] is honoured.
+    ///
+    /// Only the *first* volume follows this. Later volumes on a shared-kernel
+    /// drive hold the store and nothing else, and their fixed 64 MiB is how an
+    /// upgrade recognises such a drive — see
+    /// [`crate::partition::SHARED_EFI_SIZE_MIB`].
+    pub efi_size_mib: u32,
 
     // --- notifications ----------------------------------------------------
     /// Whether the shell raises a notification of its own when a job ends.
@@ -130,6 +147,7 @@ impl Default for Preferences {
             animate: true,
 
             show_all_devices: false,
+            efi_size_mib: crate::partition::EFI_SIZE_MIB,
 
             // Everything speaks until the user says otherwise: a notification
             // that has to be switched on is one nobody ever sees, and the
@@ -381,6 +399,7 @@ impl Preferences {
         object.insert("sidebarFolded".into(), Value::Bool(self.sidebar_folded));
         object.insert("animate".into(), Value::Bool(self.animate));
         object.insert("showAllDevices".into(), Value::Bool(self.show_all_devices));
+        object.insert("efiSizeMib".into(), Value::Number(self.efi_size_mib as f64));
         object.insert("nativeNotices".into(), Value::Bool(self.native_notices));
         object.insert("taskbarProgress".into(), Value::Bool(self.taskbar_progress));
         object.insert("islandNotices".into(), Value::Bool(self.island_notices));
@@ -587,6 +606,14 @@ impl Preferences {
         }
         if let Some(value) = object.get("localWaitSeconds").and_then(Value::as_u64) {
             prefs.local_wait_seconds = value.clamp(0, 300) as u32;
+        }
+        // Clamped rather than taken as read: the file is a text file, and the
+        // plan divides the disk up by this number — a hand-edited 8 would ask
+        // for an EFI volume no boot manager fits in, and 4 000 000 would ask for
+        // more room than the drive has and fail much later, with a `diskpart`
+        // error instead of a setting.
+        if let Some(value) = object.get("efiSizeMib").and_then(Value::as_u64) {
+            prefs.efi_size_mib = crate::partition::clamp_efi_size_mib(value as u32);
         }
         if let Some(value) = object.get("windowWidth").and_then(Value::as_f32) {
             prefs.window_width = value.clamp(crate::tokens::metrics::WINDOW_MIN_W, 10_000.0);
@@ -1036,6 +1063,10 @@ mod tests {
         assert_eq!(prefs.local_menu_name, "PanDa PE");
         assert_eq!(prefs.local_wait_seconds, 5);
         assert!(!prefs.show_all_devices);
+        // The EFI volume ships at the floor the interface enforces, not at some
+        // smaller number the user could then be refused for keeping.
+        assert_eq!(prefs.efi_size_mib, crate::partition::EFI_SIZE_MIB);
+        assert_eq!(prefs.efi_size_mib, crate::partition::EFI_SIZE_MIN_MIB);
         assert_eq!(prefs.log_level, LogLevel::Info);
         assert_eq!(prefs.log_limit, LogLimitMb::Mb10);
         assert!(prefs.sidebar_folded, "the rail opens folded");
@@ -1214,6 +1245,29 @@ mod tests {
             Preferences::from_json(r#"{"cornerScale": 0}"#).corner_scale,
             0.0
         );
+    }
+
+    #[test]
+    fn the_efi_partition_size_survives_a_round_trip_and_a_hand_edit() {
+        // A chosen size is remembered like any other setting.
+        let prefs = Preferences {
+            efi_size_mib: 4096,
+            ..Preferences::default()
+        };
+        assert_eq!(
+            Preferences::from_json(&prefs.to_json()).efi_size_mib,
+            4096
+        );
+
+        // And a file edited by hand cannot get a size past the clamp: the plan
+        // divides the disk up by this number, so `8` would ask for an EFI volume
+        // no boot manager fits in and `4 000 000` for more room than the drive
+        // has — which would fail much later, as a partition error rather than as
+        // a setting.
+        let low = Preferences::from_json(r#"{"efiSizeMib": 8}"#).efi_size_mib;
+        assert_eq!(low, crate::partition::EFI_SIZE_MIN_MIB);
+        let high = Preferences::from_json(r#"{"efiSizeMib": 4000000}"#).efi_size_mib;
+        assert_eq!(high, crate::partition::EFI_SIZE_MAX_MIB);
     }
 
     #[test]

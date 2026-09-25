@@ -24,9 +24,10 @@
 //!
 //! Every volume needs a boot manager, a store and a kernel. [`BootPlan`] says
 //! whether the kernel is written to each volume (independent) or only to the
-//! first (shared), which is the difference between a 600 MiB second volume and
-//! a 64 MiB one — and reading that size back is how an upgrade tells the two
-//! apart later.
+//! first (shared), which is the difference between a second volume the size of
+//! the first — see [`EFI_SIZE_MIB`] — and a 64 MiB one. Reading that size back
+//! is how an upgrade tells the two apart later, which is also why only the
+//! *first* volume follows the size chosen on the 设备 tab.
 //!
 //! ## Three engines
 //!
@@ -65,15 +66,50 @@ use crate::paths;
 use crate::process::{CommandSpec, Step};
 use std::path::PathBuf;
 
-/// Size of the first EFI partition, in MiB.
+/// The smallest first EFI partition this program will make, in MiB.
 ///
 /// What it has to hold is the boot manager, the store, the fonts and a full
 /// copy of the kernel — several hundred megabytes once `boot.wim` is in there,
 /// which is what makes this so much larger than the eleven megabytes the boot
-/// files alone would need. It is left at the recovered value rather than
-/// trimmed: a partition that turns out to be too small cannot be grown later
-/// without remaking the drive.
-pub const EFI_SIZE_MIB: u32 = 600;
+/// files alone would need. It is a *floor* rather than a default, and that is
+/// the point: a partition that turns out to be too small cannot be grown later
+/// without remaking the drive, so the one thing the settings page will not let
+/// anybody ask for is less than this. Two gigabytes is what the largest layout —
+/// two certificate chains, each with its own copy of the kernel — fits in with
+/// room to spare.
+pub const EFI_SIZE_MIN_MIB: u32 = 2048;
+
+/// The largest size the settings page offers, and the step between sizes.
+///
+/// The step is what the slider moves in; the ceiling is not a limit of the
+/// partition scheme but of the interface, which has to draw the control in a
+/// row. Nothing downstream cares: a size anywhere in the range is planned the
+/// same way, and a hand-edited configuration is clamped into it rather than
+/// rejected.
+pub const EFI_SIZE_MAX_MIB: u32 = 8192;
+pub const EFI_SIZE_STEP_MIB: u32 = 256;
+
+/// The first EFI partition's size when the user has not chosen one, in MiB.
+pub const EFI_SIZE_MIB: u32 = EFI_SIZE_MIN_MIB;
+
+/// The line under the size control on the 设备 tab.
+///
+/// Here rather than in the page because it quotes [`EFI_SIZE_MIN_MIB`], and a
+/// hint that says 2048 beside a constant that says 2048 is two copies of one
+/// number unless something ties them together — which is what
+/// `the_size_hint_names_the_floor_it_enforces` is for.
+pub const EFI_SIZE_HINT: &str =
+    "最小 2048 MB；引导管理器、字体与内核副本都放在这个分区，做小了以后没法扩容";
+
+/// Brings any requested size into the range the product will build.
+///
+/// Applied on the way in as well as on the way out of the settings file, so a
+/// configuration edited by hand is not a special case: `efi_size_mib` cannot
+/// hold a value outside [`EFI_SIZE_MIN_MIB`]–[`EFI_SIZE_MAX_MIB`] however it
+/// arrived.
+pub fn clamp_efi_size_mib(requested: u32) -> u32 {
+    requested.clamp(EFI_SIZE_MIN_MIB, EFI_SIZE_MAX_MIB)
+}
 
 /// Size of a second or later EFI partition when the kernel is shared, in MiB.
 ///
@@ -304,6 +340,16 @@ impl LayoutRequest {
 
     pub fn with_certs(mut self, certs: CertPlan) -> Self {
         self.certs = certs;
+        self
+    }
+
+    /// Sets the first EFI volume's size, brought into range.
+    ///
+    /// Clamped here rather than trusted: this is the only place a size from
+    /// outside the crate enters the planner, and the arithmetic below — how much
+    /// room the EFI volumes leave for the data partition — is arithmetic on it.
+    pub fn with_efi_size(mut self, efi_size_mib: u32) -> Self {
+        self.efi_size_mib = clamp_efi_size_mib(efi_size_mib);
         self
     }
 
@@ -1185,6 +1231,47 @@ mod tests {
             .collect()
     }
 
+    /// The `PART` arguments a payload engine writes for one volume.
+    ///
+    /// Built rather than written out at each call site because the offsets and
+    /// sizes are arithmetic on [`EFI_SIZE_MIB`], which the 设备 tab can move: a
+    /// literal in an expectation is a second copy of the layout, and the one
+    /// thing that catches a wrong copy is this very comparison.
+    fn part_args(number: &str, kind: &str, offset_mib: u64, size_mib: u64) -> Vec<String> {
+        let mut args: Vec<String> = ["PART", "-super", "-force", "-mbr", "-xup", number, kind]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        args.push(format!("{offset_mib}M"));
+        args.push(format!("{size_mib}M"));
+        args
+    }
+
+    /// The megabyte of slop between two volumes, out of [`LAYOUT_PAD_MIB`].
+    ///
+    /// The three that constant holds are one ahead of the data partition, one
+    /// between the volumes and one after the last; this is the middle one.
+    const LAYOUT_GAP_MIB: u64 = 1;
+
+    /// Where the payload engines put the two EFI volumes on a [`DISK_MIB`] disk.
+    ///
+    /// Read off the request rather than recomputed. The volumes' size is a
+    /// setting now, and what these tests are *for* is catching the arithmetic
+    /// that follows it: a second copy of that arithmetic in the expectation
+    /// would be a second thing to be wrong, and it would agree with itself.
+    fn efi_offsets(asked: &LayoutRequest) -> (u64, u64) {
+        let efi = u64::from(asked.efi_size_mib);
+        // The data partition takes everything the volumes, the UD area and the
+        // slop do not, so the first volume begins where it ends.
+        let first = asked.data_offset_mib() + data_size(asked);
+        (first, first + efi + LAYOUT_GAP_MIB)
+    }
+
+    /// How much room the payload engines leave the data partition.
+    fn data_size(asked: &LayoutRequest) -> u64 {
+        DISK_MIB - asked.reserved_mib()
+    }
+
     fn program_of(spec: &CommandSpec) -> String {
         spec.program
             .file_name()
@@ -1262,18 +1349,20 @@ mod tests {
         let steps = plan(&request(PartitionMode::Double, FsType::Ntfs), &tools()).unwrap();
         let script = script_of(&steps[0]);
 
-        let expected = "select disk 1\r\n\
-                        clean\r\n\
-                        clean\r\n\
-                        convert mbr\r\n\
-                        create partition primary\r\n\
-                        format fs=ntfs label=\"PanDaPE-USB\" quick\r\n\
-                        assign\r\n\
-                        select partition 1\r\n\
-                        shrink desired=600\r\n\
-                        create partition primary size=600\r\n\
-                        format fs=FAT32 label=\"EFI2011\" quick\r\n\
-                        exit\r\n";
+        let expected = format!(
+            "select disk 1\r\n\
+             clean\r\n\
+             clean\r\n\
+             convert mbr\r\n\
+             create partition primary\r\n\
+             format fs=ntfs label=\"PanDaPE-USB\" quick\r\n\
+             assign\r\n\
+             select partition 1\r\n\
+             shrink desired={EFI_SIZE_MIB}\r\n\
+             create partition primary size={EFI_SIZE_MIB}\r\n\
+             format fs=FAT32 label=\"EFI2011\" quick\r\n\
+             exit\r\n"
+        );
         assert_eq!(script, expected);
 
         // The EFI volume holds the boot manager, so it is the one activated
@@ -1300,12 +1389,20 @@ mod tests {
         .unwrap();
         let script = script_of(&steps[0]);
 
-        assert!(script.contains("shrink desired=1200\r\n"), "{script}");
+        // The shrink is what both volumes need together, and each is made at the
+        // size the settings page chose.
+        let each = EFI_SIZE_MIB;
         assert!(
-            script.contains("create partition primary size=600\r\n\
-                             format fs=FAT32 label=\"EFI2011\" quick\r\n\
-                             create partition primary size=600\r\n\
-                             format fs=FAT32 label=\"EFI2023\" quick\r\n"),
+            script.contains(&format!("shrink desired={}\r\n", 2 * each)),
+            "{script}"
+        );
+        assert!(
+            script.contains(&format!(
+                "create partition primary size={each}\r\n\
+                 format fs=FAT32 label=\"EFI2011\" quick\r\n\
+                 create partition primary size={each}\r\n\
+                 format fs=FAT32 label=\"EFI2023\" quick\r\n"
+            )),
             "{script}"
         );
 
@@ -1397,10 +1494,19 @@ mod tests {
 
         // The kernel is the bulk of a volume, so sharing it is what makes the
         // second one this small — and that size is what an upgrade reads back.
-        assert!(script.contains("shrink desired=664\r\n"), "{script}");
+        // It does *not* follow the 设备 tab's EFI size: the first volume does,
+        // and the difference between the two is how a shared drive is told from
+        // an independent one.
+        let needed = EFI_SIZE_MIB + SHARED_EFI_SIZE_MIB;
         assert!(
-            script.contains("create partition primary size=64\r\n\
-                             format fs=FAT32 label=\"EFI2023\" quick\r\n"),
+            script.contains(&format!("shrink desired={needed}\r\n")),
+            "{script}"
+        );
+        assert!(
+            script.contains(&format!(
+                "create partition primary size={SHARED_EFI_SIZE_MIB}\r\n\
+                 format fs=FAT32 label=\"EFI2023\" quick\r\n"
+            )),
             "{script}"
         );
     }
@@ -1416,7 +1522,11 @@ mod tests {
                 let script = script_of(&steps[0]);
 
                 assert_eq!(
-                    script.matches("create partition primary size=600").count(),
+                    script
+                        .matches(&format!(
+                            "create partition primary size={EFI_SIZE_MIB}"
+                        ))
+                        .count(),
                     1,
                     "{certs:?} / {mode:?}: {script}"
                 );
@@ -1470,13 +1580,12 @@ mod tests {
 
     #[test]
     fn the_payload_engine_places_its_partitions_from_the_disk_size() {
-        let steps = plan(
-            &request(PartitionMode::Double, FsType::Ntfs)
-                .with_engine(Engine::Pecmd)
-                .with_certs(CertPlan::MultiCert),
-            &tools(),
-        )
-        .unwrap();
+        // Bound rather than inlined so the expectations below can read the same
+        // request the planner was given.
+        let asked = request(PartitionMode::Double, FsType::Ntfs)
+            .with_engine(Engine::Pecmd)
+            .with_certs(CertPlan::MultiCert);
+        let steps = plan(&asked, &tools()).unwrap();
 
         assert_eq!(
             labels(&steps)[..13],
@@ -1506,19 +1615,21 @@ mod tests {
             vec!["PART", "-xup", "-super", "-force", "-fs0", "-mbr", "init", "1"]
         );
 
-        // Two 600 MiB volumes off the tail, three megabytes of padding, then
-        // the data partition takes everything in front of them.
+        // Two EFI volumes off the tail, three megabytes of slop, and the data
+        // partition taking everything in front of them.
+        let efi = u64::from(asked.efi_size_mib);
+        let (first, second) = efi_offsets(&asked);
         assert_eq!(
             args_of(&steps[2].command),
-            vec!["PART", "-super", "-force", "-mbr", "-xup", "1#1", "0x0C", "15182M", "600M"]
+            part_args("1#1", "0x0C", first, efi)
         );
         assert_eq!(
             args_of(&steps[5].command),
-            vec!["PART", "-super", "-force", "-mbr", "-xup", "1#2", "0x0C", "15783M", "600M"]
+            part_args("1#2", "0x0C", second, efi)
         );
         assert_eq!(
             args_of(&steps[8].command),
-            vec!["PART", "-super", "-force", "-mbr", "-xup", "1#3", "0x07", "1M", "15181M"]
+            part_args("1#3", "0x07", asked.data_offset_mib(), data_size(&asked))
         );
 
         // The data partition was made last, so two swaps walk it to the front
@@ -1545,19 +1656,17 @@ mod tests {
 
     #[test]
     fn the_payload_engine_pushes_the_data_partition_past_the_ud_area() {
-        let steps = plan(
-            &request(PartitionMode::Triple, FsType::Ntfs)
-                .with_engine(Engine::Pecmd)
-                .with_certs(CertPlan::MultiCert),
-            &tools(),
-        )
-        .unwrap();
+        let asked = request(PartitionMode::Triple, FsType::Ntfs)
+            .with_engine(Engine::Pecmd)
+            .with_certs(CertPlan::MultiCert);
+        let steps = plan(&asked, &tools()).unwrap();
 
-        let data = args_of(&steps[8].command);
-        // Start past the ten megabytes `fbinst` needs, size without them.
+        // Start past the ten megabytes `fbinst` needs, and take the UD area's
+        // megabytes off the size rather than out of the volumes' room: the data
+        // partition is what is left after the volumes, the UD area and the slop.
         assert_eq!(
-            data,
-            vec!["PART", "-super", "-force", "-mbr", "-xup", "1#3", "0x07", "10M", "15171M"]
+            args_of(&steps[8].command),
+            part_args("1#3", "0x07", asked.data_offset_mib(), data_size(&asked))
         );
     }
 
@@ -1583,9 +1692,13 @@ mod tests {
 
         // The program's own disk numbering is one higher than everyone else's.
         assert_eq!(args_of(&steps[2].command), vec!["2", "/del", "/all"]);
+        assert_eq!(args_of(&steps[3].command)[..3], ["2", "/cre", "/pri"]);
+        // Its size is the one the 设备 tab chose — and the same number the two
+        // `diskpart` scripts above use, which is the point of asking for it
+        // rather than writing it down twice.
         assert_eq!(
-            args_of(&steps[3].command),
-            vec!["2", "/cre", "/pri", "/sz:600", "/END"]
+            args_of(&steps[3].command)[3..],
+            [format!("/sz:{EFI_SIZE_MIB}"), "/END".to_owned()]
         );
         // Every EFI volume is re-made with `fatio`: Gdisk32's own format only
         // knows NTFS and FAT32 and picks by size.
@@ -1637,23 +1750,75 @@ mod tests {
         unknown.disk_size_mib = 0;
         assert_eq!(plan(&unknown, &tools()).unwrap_err(), PlanProblem::UnknownDiskSize);
 
-        // Two 600 MiB volumes, three megabytes of padding and a data partition
-        // with something to put on it — 1459 MiB in all.
+        // Two EFI volumes, three megabytes of padding and a data partition
+        // with something to put on it. Arithmetic rather than a number, because
+        // the volumes' size is a setting now and a literal here would be a
+        // second copy of a constant that has already moved once.
+        let needed = 2 * u64::from(EFI_SIZE_MIB) + LAYOUT_PAD_MIB + MIN_DATA_MIB;
         let mut cramped = two_chains(Engine::Pecmd);
-        cramped.disk_size_mib = 1_300;
+        cramped.disk_size_mib = needed - 159;
         assert_eq!(
             plan(&cramped, &tools()).unwrap_err(),
             PlanProblem::DiskTooSmall {
-                disk: 1_300,
-                needed: 1_459,
+                disk: needed - 159,
+                needed,
             }
         );
-        assert!(plan(&cramped.clone().with_disk_size(1_459), &tools()).is_ok());
+        assert!(plan(&cramped.clone().with_disk_size(needed), &tools()).is_ok());
 
         // `diskpart` shrinks instead, so it never has to be told.
         let mut shrinking = request(PartitionMode::Double, FsType::Ntfs);
         shrinking.disk_size_mib = 0;
         assert!(plan(&shrinking, &tools()).is_ok());
+    }
+
+    #[test]
+    fn the_efi_partition_size_is_the_users_to_choose_within_a_floor() {
+        // The floor is the point. A boot volume that turns out to be too small
+        // cannot be grown later without remaking the drive, so the one size the
+        // product must never build is one below it — and every door into the
+        // plan goes through the same clamp rather than trusting its caller.
+        assert_eq!(EFI_SIZE_MIB, EFI_SIZE_MIN_MIB);
+        assert_eq!(clamp_efi_size_mib(0), EFI_SIZE_MIN_MIB);
+        assert_eq!(clamp_efi_size_mib(1_024), EFI_SIZE_MIN_MIB);
+        assert_eq!(clamp_efi_size_mib(4_096), 4_096);
+        assert_eq!(clamp_efi_size_mib(u32::MAX), EFI_SIZE_MAX_MIB);
+
+        // Both ends of the range have to be reachable by the slider's step, or
+        // the control would stop short of the range it claims to offer.
+        assert_eq!(EFI_SIZE_MIN_MIB % EFI_SIZE_STEP_MIB, 0);
+        assert_eq!(EFI_SIZE_MAX_MIB % EFI_SIZE_STEP_MIB, 0);
+
+        // And the hint names the floor rather than carrying a number of its own.
+        assert!(
+            EFI_SIZE_HINT.contains(&EFI_SIZE_MIN_MIB.to_string()),
+            "the hint does not mention the floor it enforces: {EFI_SIZE_HINT}"
+        );
+    }
+
+    #[test]
+    fn the_chosen_efi_size_reaches_the_plan() {
+        // Both volumes take the chosen size, and the total that decides how much
+        // room the data partition has follows it. This is what makes the setting
+        // more than a decoration: the number the user moves is the number the
+        // offsets are computed from.
+        let request = LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+            .with_certs(CertPlan::MultiCert)
+            .with_efi_size(EFI_SIZE_MAX_MIB);
+        assert_eq!(request.efi_sizes(), vec![EFI_SIZE_MAX_MIB, EFI_SIZE_MAX_MIB]);
+        assert_eq!(request.efi_total_mib(), 2 * EFI_SIZE_MAX_MIB);
+
+        // A shared-kernel drive keeps its small later volume: the difference
+        // between 64 MiB and the first volume's size is how an upgrade tells that
+        // layout from an independent one, so it must not follow the setting.
+        let shared = LayoutRequest::new(3, PartitionMode::Double, FsType::Fat32, "PanDaPE-USB")
+            .with_certs(CertPlan::MultiCert)
+            .with_boot_plan(BootPlan::Shared)
+            .with_efi_size(EFI_SIZE_MAX_MIB);
+        assert_eq!(
+            shared.efi_sizes(),
+            vec![EFI_SIZE_MAX_MIB, SHARED_EFI_SIZE_MIB]
+        );
     }
 
     #[test]

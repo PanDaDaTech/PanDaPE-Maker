@@ -1454,6 +1454,10 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
             .with_engine(preferences.effective_engine())
             .with_certs(preferences.cert_plan)
             .with_boot_plan(preferences.effective_boot_plan())
+            // The size of the first EFI volume is the one number on the 设备 tab
+            // that changes what this job *writes* rather than how it looks, so
+            // it is handed to the planner here and nowhere else.
+            .with_efi_size(preferences.efi_size_mib)
             // The payload engines divide the disk up by its own size instead of
             // shrinking what is on it, so they are told the capacity here; the
             // `diskpart` engine ignores it.

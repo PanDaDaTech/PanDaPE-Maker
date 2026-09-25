@@ -149,11 +149,17 @@ pub mod metrics {
     /// deliberately not part of the trim — it is the one square the design gives
     /// a fixed size at the top of the window, and it has to stay legible.
     pub const SIDEBAR_WIDTH: f32 = 190.0;
-    /// The folded rail. Icons only: what the fold gives up is the labels, and
-    /// there is no third width — `折叠后文本` used to offer one and was removed,
-    /// because a rail 18px wider with a two-character caption under each tile is
-    /// two thirds of the way to unfolded for none of the benefit.
-    pub const SIDEBAR_FOLDED: f32 = 66.0;
+    /// The folded rail, with the labels kept under their tiles.
+    ///
+    /// 18px wider than the icon-only rail this replaced, and that is the whole
+    /// of the difference: a 12px caption under a 40px tile needs
+    /// [`SIDEBAR_FOLDED`] minus the two insets to be wider than the longest
+    /// label, which 「ISO 制作」 and 「本地模式」 both make use of. There used to be
+    /// a third width and a `折叠后文本` switch choosing between the two; the
+    /// switch is gone and this is the only folded shape, because the product
+    /// wants the labels either way and a setting whose two answers differ by a
+    /// caption is not worth a row in the interface.
+    pub const SIDEBAR_FOLDED: f32 = 84.0;
     /// Gap between the sidebar and the content column.
     pub const BODY_GAP: f32 = 12.0;
     pub const BODY_PADDING: f32 = 12.0;
@@ -170,6 +176,46 @@ pub mod metrics {
     /// either way, and the glyph grows with it.
     pub const NAV_ICON_TILE_FOLDED: f32 = 40.0;
     pub const NAV_GLYPH_FOLDED: f32 = 20.0;
+
+    /// The label under a folded tile: its size, the gap above it, and the
+    /// padding the row gives it.
+    ///
+    /// Consts rather than literals in the widget because the rail's height
+    /// budget is arithmetic on them, and that budget is what
+    /// `a_folded_rail_of_labelled_rows_still_fits_the_window` checks. Six rows
+    /// of tile-over-label are taller than six 44px rows, and nothing in the
+    /// layout would notice if they stopped fitting: the rail's cards are laid
+    /// out inside a fixed-height column that iced does not clip.
+    pub const NAV_LABEL_FOLDED: f32 = 12.0;
+    pub const NAV_LABEL_GAP_FOLDED: f32 = 5.0;
+    /// Vertical padding inside a folded row, above the tile and below the label.
+    pub const NAV_ROW_PAD_FOLDED: f32 = 9.0;
+
+    /// The update offer: the glyph it draws in either rail, and the padding it
+    /// carries when the rail is folded.
+    pub const UPDATE_GLYPH: f32 = 19.0;
+    pub const UPDATE_PAD_FOLDED: f32 = 9.0;
+
+    /// How tall one labelled folded row comes out.
+    ///
+    /// The tile, the gap, one line of the label and the row's own padding. The
+    /// line box is taken as `size × 1.3`, a little over the 1.2 the theme sets,
+    /// so the budget that reads this is an over-estimate rather than a hopeful
+    /// one. Nothing forces the drawn row to be this tall — the row is `Shrink`
+    /// and the number exists so the arithmetic in
+    /// `a_folded_rail_of_labelled_rows_still_fits_the_window` has something to
+    /// read instead of four literals copied out of the widget.
+    pub const fn nav_row_folded() -> f32 {
+        NAV_ICON_TILE_FOLDED
+            + NAV_LABEL_GAP_FOLDED
+            + NAV_LABEL_FOLDED * 1.3
+            + 2.0 * NAV_ROW_PAD_FOLDED
+    }
+
+    /// How tall the update offer is in the folded rail.
+    pub const fn update_tab_folded() -> f32 {
+        UPDATE_GLYPH + 2.0 * UPDATE_PAD_FOLDED
+    }
 
     /// The 灵动通知 while it is expanded: a pill floating over the top of the
     /// content column.
@@ -807,7 +853,7 @@ mod tests {
         assert_eq!(metrics::ABOUT_TILE, 56.0);
         assert_eq!(metrics::ABOUT_GLYPH, 32.0);
         assert_eq!(metrics::SIDEBAR_WIDTH, 190.0);
-        assert_eq!(metrics::SIDEBAR_FOLDED, 66.0);
+        assert_eq!(metrics::SIDEBAR_FOLDED, 84.0);
         assert_eq!(metrics::DIALOG_ICON, 54.0);
         assert_eq!(metrics::FAIL_RING, 72.0);
         assert_eq!(metrics::DONE_RING, 88.0);
@@ -834,6 +880,49 @@ mod tests {
         assert!(
             metrics::NAV_ICON_TILE_FOLDED + 2.0 * metrics::BODY_PADDING
                 < metrics::SIDEBAR_FOLDED
+        );
+
+        // And the caption under it, which is the wider of the two things in the
+        // row. A CJK character is about one em, so four of them at the label's
+        // size is the widest label the product ships — 「ISO 制作」 and 「本地模式」
+        // — and the rail minus its insets has to hold that. iced shortens
+        // nothing and clips nothing: a rail too narrow would paint the label out
+        // over the content column instead of eliding it.
+        assert!(
+            metrics::SIDEBAR_FOLDED - 2.0 * metrics::BODY_PADDING
+                >= 4.0 * metrics::NAV_LABEL_FOLDED,
+            "the folded rail cannot hold a four-character label"
+        );
+    }
+
+    /// A folded rail of labelled rows still fits the smallest window.
+    ///
+    /// The labels moved from beside the tiles to under them, which makes the
+    /// folded rows taller than the wide rail's fixed 44px. Nothing in the layout
+    /// would notice if that stopped fitting: the rail's column is `Fill` and its
+    /// cards are `Shrink`, so its last rows would simply be drawn past the
+    /// window's bottom edge — iced clips neither.
+    ///
+    /// The budget is an over-estimate on purpose, so this cannot pass by a
+    /// hundredth of a pixel and then fail on the machine: the widest rail is the
+    /// one with every row drawn, the upgrade offer showing and a notice still
+    /// folded into the head box.
+    #[test]
+    fn a_folded_rail_of_labelled_rows_still_fits_the_window() {
+        let rows =
+            (crate::model::Section::PRODUCTION.len() + crate::model::Section::PINNED.len()) as f32;
+        let head_box = metrics::ISLAND_BOX_ROW + 2.0 * metrics::ISLAND_BOX_INSET;
+        let budget = rows * metrics::nav_row_folded()
+            + metrics::update_tab_folded()
+            // The rail's own inset, top and bottom, on each of its two cards.
+            + 4.0 * metrics::BODY_PADDING
+            + head_box
+            + metrics::BODY_GAP;
+
+        assert!(
+            budget < metrics::WINDOW_MIN_H,
+            "a full folded rail needs {budget}px and the window may be {}px",
+            metrics::WINDOW_MIN_H
         );
     }
 

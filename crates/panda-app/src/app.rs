@@ -1773,11 +1773,16 @@ impl Boot {
         // between, and nothing else moves.
         let mut making: Vec<Element<'_, App>> = Vec::new();
 
-        // The group heading is the wide rail's, because it is the wide rail's
-        // that has a column of labels under it. Folded, the four tiles are their
-        // own legend, and the row it sat in was 36 pixels of nothing — which is
-        // also where the head's fold switch used to be, before it moved into the
-        // title bar. See [`Boot::title_bar`].
+        // The group heading is the wide rail's only.
+        //
+        // Both rails label their rows now, so the rule is not about whether the
+        // names are there — it is about room for a heading *above* names. Wide,
+        // the four rows are one line of text each and a heading is the only
+        // thing grouping them; folded, they are two lines each and the card
+        // nearly touches the head box, so a third line saying 「制作」 would cost
+        // the pinned pair its place. It is also where the head's fold switch
+        // used to be, before it moved into the title bar — see
+        // [`Boot::title_bar`].
         if !folded {
             making.push(Self::rail_label(skin));
         }
@@ -1793,28 +1798,11 @@ impl Boot {
             pinned.push(self.update_tab(tip, skin, folded));
         }
 
-        // The page name, when the labels are hidden.
-        //
-        // The folded rail has lost the one label saying where the user is, and
-        // this stands in for it at the head of the group the card ends with: the
-        // pinned pair is the group that never changes with the machine, so the
-        // name above it is the one thing on the rail that is about the user
-        // rather than about this drive.
-        if folded {
-            pinned.push(
-                container(
-                    text(self.session.section.label())
-                        .size(11)
-                        .font(skin.ui_font())
-                        .color(skin.t50()),
-                )
-                .width(Length::Fill)
-                .center_x(Length::Fill)
-                .padding(Padding::from([10.0, 0.0]))
-                .into(),
-            );
-        }
-
+        // The page name used to stand in here when the folded rail drew icons
+        // and nothing else — it was the only label left saying where the user
+        // was. The folded rows carry their own names again, so the chosen row's
+        // label *is* the answer and a second copy of it above the pinned pair
+        // would be the rail saying the same thing twice.
         for section in Section::PINNED {
             pinned.push(self.nav_item(section, skin, folded));
         }
@@ -1919,19 +1907,20 @@ impl Boot {
     /// pill's last frame and the box's first are meant to be the same rectangle,
     /// and the hand-over between them is meant to be a fade rather than a jump.
     ///
-    /// Folded, the box is a tile and nothing else, exactly like the rows below
-    /// it: a 66px rail has room for one glyph and not one character more. Wide,
-    /// it adds the notice's own two-word name — see [`ToastKind::folded_label`]
-    /// — which is the sentence the pill was carrying, reduced to as much of it
-    /// as a 190px card can hold.
+    /// Folded, the box is a tile and nothing else: the card is 84px wide and the
+    /// box's row is the size the pill lands on, which leaves no line to put a
+    /// caption on. Wide, it adds the notice's own two-word name — see
+    /// [`ToastKind::folded_label`] — which is the sentence the pill was
+    /// carrying, reduced to as much of it as a 190px card can hold.
     ///
     /// The tile is the *wide* rail's 30px in both, which is the one place the
     /// folded rail does not scale its own icon up: 40px is what a navigation
-    /// tile becomes when the rail loses its labels, and this is not a navigation
-    /// tile — it is the contents of a card, and the card is the same card at
-    /// both widths. It is also what the box can hold: the row is
+    /// tile becomes when the rail folds, and this is not a navigation tile — it
+    /// is the contents of a card, and the card is the same card at both widths.
+    /// It is also what the box can hold: the row is
     /// [`metrics::ISLAND_BOX_ROW`], iced clips nothing, and a 40px tile would
-    /// only fit once the box had finished growing.
+    /// only fit once the box had finished growing — or not at all, once the
+    /// label the folded rows now carry is taken into account.
     ///
     /// The whole box is a way into the page the offer is about, and hovering it
     /// gives the sentence back in full. Both are needed: the name is what the
@@ -1949,17 +1938,23 @@ impl Boot {
         let tile = metrics::NAV_ICON_TILE;
         let ink = metrics::NAV_GLYPH;
 
-        // The tile is filled with the accent, where every navigation tile under
-        // it wears the neutral wash unless it is the chosen page. That is the
-        // one thing that marks this box as news rather than as somewhere the
-        // user already is — the glyph says *which* news, and the accent says it
-        // is news at all.
-        let mark = container(icons::icon(glyph, ink, rising.primary()))
+        // The tile is a settings row's leading tile, to the pixel: the same
+        // `icon_tile` wash the rows of the 设备 tab wear, and the same ink —
+        // `content()` is by definition the colour that sits on `regular()`.
+        //
+        // It was not, and that is worth writing down because the bug was
+        // invisible in the most literal sense. The tile was filled with
+        // `style::nav_tile(true, ..)` — the accent — and the glyph was drawn in
+        // `rising.primary()`, the accent again: a filled purple square with a
+        // purple glyph on it, so the box showed a coloured tile and no icon at
+        // all. Nothing caught it because nothing here is wrong in a way a
+        // compiler or a layout test can see.
+        let mark = container(icons::icon(glyph, ink, rising.content()))
             .width(Length::Fixed(tile))
             .height(Length::Fixed(tile))
             .center_x(Length::Fixed(tile))
             .center_y(Length::Fixed(tile))
-            .style(style::nav_tile(true, rising));
+            .style(style::icon_tile(true, rising));
 
         // Two shapes, matching the two rails, and the centring is not the same
         // job in both.
@@ -2072,9 +2067,9 @@ impl Boot {
         let chosen = self.session.section == section;
         let glyph = glyph_for(section);
 
-        // The folded rail draws its icons oversized — a 40px tile in a 66px
-        // column — so the two shapes have their own pair of numbers rather than
-        // one set scaled by how far the rail has folded.
+        // The folded rail stacks the tile over the label, so its rows are taller
+        // than the wide rail's fixed ones and the two shapes have their own pair
+        // of numbers rather than one set scaled by how far the rail has folded.
         let (tile_size, glyph_size) = if folded {
             (metrics::NAV_ICON_TILE_FOLDED, metrics::NAV_GLYPH_FOLDED)
         } else {
@@ -2099,21 +2094,37 @@ impl Boot {
             .style(style::nav_tile(chosen, skin));
 
         let content: Element<'_, App> = if folded {
-            // The tile is a fixed square, so the button has to centre it: a plain
-            // `button(tile)` would pin it to the left edge for the same reason
-            // the wide branch needs the containers below.
-            button(
-                container(tile)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([0.0, 0.0]))
-            .style(style::nav(chosen, skin))
-            .on_press(App::Session(Core::Navigate(section)))
-            .into()
+            // Tile over label, the pair centred: the folded rail reads as a
+            // column of labelled tiles rather than a strip of anonymous ones.
+            //
+            // `Length::Fill` on the column is load-bearing rather than
+            // decoration. `Button` has no content alignment of its own — its
+            // `layout` is `padded`, which drops the child at the padding origin.
+            // A shrinking column is therefore pinned to the *left* of the
+            // button, and `align_x(Center)` only centres the tile against the
+            // label inside that shrunken box. The tile ended up ~9px left of the
+            // rail's centre line and the two cards disagreed by 2px, because
+            // 「ISO 制作」 is wider than the tile while 「设置」 is narrower.
+            // Filling makes the column span the button, so the centre line is
+            // the button's own.
+            let body = Column::with_children(vec![
+                tile.into(),
+                text(section.label())
+                    .size(metrics::NAV_LABEL_FOLDED)
+                    .font(skin.ui_font())
+                    .color(label_colour)
+                    .into(),
+            ])
+            .spacing(metrics::NAV_LABEL_GAP_FOLDED)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+
+            button(body)
+                .width(Length::Fill)
+                .padding(Padding::from([metrics::NAV_ROW_PAD_FOLDED, 4.0]))
+                .style(style::nav(chosen, skin))
+                .on_press(App::Session(Core::Navigate(section)))
+                .into()
         } else {
             // The contents are centred in the row, and that is a fix rather than
             // a flourish.
@@ -2168,16 +2179,21 @@ impl Boot {
             .height(Length::Fixed(7.0))
             .style(style::dot(skin.primary()));
 
-        let icon = || icons::icon(Glyph::Update, 19.0, skin.primary());
+        let icon = || icons::icon(Glyph::Update, metrics::UPDATE_GLYPH, skin.primary());
 
         let body: Element<'_, App> = if folded {
+            // A tile's worth of the same offer: one glyph, centred in the rail's
+            // own column. The label it would carry has nowhere to go — this is
+            // the one item in the folded rail whose name is longer than the rail
+            // is wide — so it keeps the glyph and says the rest on hover, the
+            // same trade the head box makes.
             button(
                 Column::with_children(vec![icon()])
                     .align_x(Alignment::Center)
                     .width(Length::Fill),
             )
             .width(Length::Fill)
-            .padding(Padding::from([9.0, 0.0]))
+            .padding(Padding::from([metrics::UPDATE_PAD_FOLDED, 0.0]))
             .style(style::tinted(skin))
             .on_press(App::OpenUpdate)
             .into()

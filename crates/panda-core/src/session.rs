@@ -325,6 +325,13 @@ pub enum Message {
     SetSidebarStyle(SidebarStyle),
     SetAnimate(bool),
     SetShowAllDevices(bool),
+    /// The first EFI partition's size, in MiB.
+    ///
+    /// Clamped by the core rather than by the control that sends it. The slider
+    /// cannot leave the range on its own, but the range is the *planner's*
+    /// business — see [`crate::partition::clamp_efi_size_mib`] — and a message
+    /// is not required to come from the slider.
+    SetEfiSize(u32),
     /// Whether the shell may raise a notification of its own when a job ends.
     SetNativeNotices(bool),
     /// Whether the taskbar button carries a progress bar while a job runs.
@@ -1308,6 +1315,10 @@ impl Session {
                 self.rescan();
                 vec![Effect::SavePreferences, Effect::Rescan]
             }
+            Message::SetEfiSize(size) => {
+                self.prefs.efi_size_mib = crate::partition::clamp_efi_size_mib(size);
+                vec![Effect::SavePreferences]
+            }
             Message::SetNativeNotices(on) => {
                 self.prefs.native_notices = on;
                 vec![Effect::SavePreferences]
@@ -2232,6 +2243,24 @@ mod tests {
         assert_eq!(session.prefs.corner_scale, 1.5);
         session.update(Message::SetCornerScale(0.1));
         assert_eq!(session.prefs.corner_scale, 0.5);
+    }
+
+    #[test]
+    fn the_efi_size_is_clamped_by_the_core_and_not_by_the_slider() {
+        // The range is the planner's business, so it is enforced where the
+        // planner's crate can see it — a message is not required to come from
+        // the control that has a step and two ends.
+        let mut session = session("efi-size");
+
+        let effects = session.update(Message::SetEfiSize(300));
+        assert_eq!(session.prefs.efi_size_mib, crate::partition::EFI_SIZE_MIN_MIB);
+        assert_eq!(effects, vec![Effect::SavePreferences]);
+
+        session.update(Message::SetEfiSize(9_999));
+        assert_eq!(session.prefs.efi_size_mib, crate::partition::EFI_SIZE_MAX_MIB);
+
+        session.update(Message::SetEfiSize(4_096));
+        assert_eq!(session.prefs.efi_size_mib, 4_096);
     }
 
     #[test]

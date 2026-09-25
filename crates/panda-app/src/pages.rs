@@ -13,6 +13,7 @@ use panda_core::model::{
     BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, NoticeTimeout,
     PartitionMode, Section, SettingsGroup, SidebarStyle, ThemeMode, ToastKind,
 };
+use panda_core::partition::{EFI_SIZE_HINT, EFI_SIZE_MAX_MIB, EFI_SIZE_MIN_MIB, EFI_SIZE_STEP_MIB};
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::settings::Preferences;
 use panda_core::tokens::{
@@ -163,18 +164,29 @@ fn target_name(session: &Session) -> String {
 
 /// The first-run invitation.
 fn banner<'a>(skin: Skin) -> Element<'a, App> {
+    // The subtitle is the product's only chance to explain what the four
+    // layouts are before the user picks one, so it names each of them with the
+    // thing that distinguishes it rather than listing them. It used to say
+    // 「支持单分区 / 双分区 / 三分区与 Ventoy 模式」, which is the list of labels
+    // the form already shows — no help to somebody deciding — and to offer two
+    // certificate schemes where there are three (多证书, the one that writes
+    // both chains to their own volumes, was missing).
     let copy = Column::with_children(vec![
         text("制作专属于你的 PanDa PE 启动盘")
             .size(20)
             .font(skin.ui_font())
             .color(skin.t90())
             .into(),
-        text("支持单分区 / 双分区 / 三分区与 Ventoy 模式，EFI 证书可选 2011 或 2023。无需准备安装镜像。")
-            .size(13)
-            .font(skin.ui_font())
-            .color(skin.t60())
-            .width(Length::Fixed(440.0))
-            .into(),
+        text(
+            "四种分区布局可选：单分区最省事；双分区按证书链各配一个 EFI 卷；\
+             三分区多留一段 UD 区给老主板；Ventoy 则把镜像拖进数据盘即用。\
+             EFI 证书可用默认 2011、新 2023 或两者并存，全程无需准备安装镜像。",
+        )
+        .size(13)
+        .font(skin.ui_font())
+        .color(skin.t60())
+        .width(Length::Fixed(440.0))
+        .into(),
     ])
     .spacing(6.0)
     .width(Length::Fill);
@@ -216,6 +228,53 @@ fn banner<'a>(skin: Skin) -> Element<'a, App> {
 }
 
 /// "当前设备": the drive the tool would use, with the one verb that changes it.
+/// What can be done about an empty device list, as the trailing buttons of the
+/// strip that says there is nothing to list.
+///
+/// Shared by the home page's 当前设备 and the U 盘 page's 目标设备 so the pair
+/// cannot drift: same two buttons, same order, both places. 显示所有设备 leads
+/// because it is the one that changes the *question* — the list may be empty
+/// because the drive in the port is over the size the filter lets through,
+/// which is a thing the user can only find out by asking — and 刷新 follows as
+/// the plain retry.
+///
+/// 显示所有设备 is offered only while the filter is still closed. Pressing it
+/// when it is already open would ask a question that has been answered, and the
+/// button would then be a second 刷新 wearing a different label.
+fn device_actions<'a>(session: &'a Session, skin: Skin) -> Vec<Element<'a, App>> {
+    let mut acts: Vec<Element<'a, App>> = Vec::new();
+
+    if !session.prefs.show_all_devices {
+        // The tooltip carries the reason, because the strip is 12px of sentence
+        // and a button that only says 显示所有设备 does not say *what* it will
+        // show — the answer is the same sentence the settings switch carries,
+        // and this is where the user meets the question.
+        acts.push(widgets::tip(
+            widgets::action_inline(
+                "显示所有设备",
+                None,
+                Kind::Regular,
+                Length::Shrink,
+                skin,
+                Some(msg(Core::SetShowAllDevices(true))),
+            ),
+            "把容量超过 256 GB 的可移动设备也列出来",
+            skin,
+        ));
+    }
+
+    acts.push(widgets::action_inline(
+        "刷新",
+        None,
+        Kind::Regular,
+        Length::Shrink,
+        skin,
+        Some(msg(Core::RefreshDevices)),
+    ));
+
+    acts
+}
+
 fn current_device<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     let mut rows: Vec<Element<'a, App>> = vec![widgets::section("当前设备", skin)];
 
@@ -241,18 +300,11 @@ fn current_device<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         // With no drive to point at there is nothing for a row's own 刷新 to sit
         // on, so the strip carries it. The strip is also the only thing on the
         // page the user can act on at that moment, which makes it the right
-        // place for the one verb that helps: plugging a stick in does not tell
-        // the program anything by itself.
+        // place for the verbs that help: plugging a stick in does not tell the
+        // program anything by itself.
         None => rows.push(widgets::notice_with(
             "未检测到可移动设备，请插入 U 盘后刷新列表",
-            vec![widgets::action_inline(
-                "刷新",
-                None,
-                Kind::Regular,
-                Length::Shrink,
-                skin,
-                Some(msg(Core::RefreshDevices)),
-            )],
+            device_actions(session, skin),
             skin,
         )),
     }
@@ -552,14 +604,7 @@ fn device_picker<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
         // that and the strip carries it.
         rows.push(widgets::notice_with(
             "未检测到可移动设备，请插入 U 盘后点击“刷新”重新扫描",
-            vec![widgets::action_inline(
-                "刷新",
-                None,
-                Kind::Regular,
-                Length::Shrink,
-                skin,
-                Some(msg(Core::RefreshDevices)),
-            )],
+            device_actions(session, skin),
             skin,
         ));
     }
@@ -1245,9 +1290,13 @@ fn settings_group<'a>(
                 ),
                 skin,
             ),
-        ],
-
-        SettingsGroup::Interface => vec![
+            // 外观 and 界面 are one tab now. Between them they held six rows
+            // about a single subject — what the window looks like and how it is
+            // laid out — and the two halves were never looked for separately:
+            // somebody who wants a different accent has an opinion about the
+            // sidebar too. The 折叠后文本 row that used to live here is gone for
+            // good rather than moved: the folded rail keeps its labels
+            // unconditionally now, which is what that row was choosing between.
             widgets::setting(
                 Glyph::Panel,
                 "侧栏样式",
@@ -1293,20 +1342,56 @@ fn settings_group<'a>(
             ),
         ],
 
-        SettingsGroup::Device => vec![widgets::setting(
-            Glyph::Usb,
-            "显示所有设备",
-            setting_control(
-                widgets::switch(
-                    prefs.show_all_devices,
+        SettingsGroup::Device => vec![
+            widgets::setting(
+                Glyph::Usb,
+                "显示所有设备",
+                setting_control(
+                    widgets::switch(
+                        prefs.show_all_devices,
+                        skin,
+                        msg(Core::SetShowAllDevices(!prefs.show_all_devices)),
+                    ),
+                    Some("关闭时只列出容量不超过 256 GB 的可移动设备。"),
                     skin,
-                    msg(Core::SetShowAllDevices(!prefs.show_all_devices)),
                 ),
-                Some("关闭时只列出容量不超过 256 GB 的可移动设备。"),
                 skin,
             ),
-            skin,
-        )],
+            // The one setting on this page that changes what a job *writes*
+            // rather than what the window looks like, and it is here rather than
+            // on the U 盘 page for the same reason 制作方案 is on 通用: it is a
+            // property of the drive being made, not of one visit to one form.
+            //
+            // A slider rather than a segmented control, because the useful
+            // answer is not one of three: the sizes people want are "as small as
+            // the product allows" and "large enough that I never think about it
+            // again", and everything between those two is a perfectly good place
+            // to stop. The floor is what the range starts at rather than a
+            // validation message — a control that cannot be dragged below 2048
+            // is a better answer than one that can and then refuses.
+            widgets::setting(
+                Glyph::Drive,
+                "EFI 分区大小",
+                setting_control(
+                    row![
+                        slider(
+                            EFI_SIZE_MIN_MIB as f32..=EFI_SIZE_MAX_MIB as f32,
+                            prefs.efi_size_mib as f32,
+                            |value| msg(Core::SetEfiSize(value.round() as u32)),
+                        )
+                        .step(EFI_SIZE_STEP_MIB as f32)
+                        .width(Length::Fixed(250.0)),
+                        setting_number(format!("{} MB", prefs.efi_size_mib), skin)
+                    ]
+                    .spacing(12.0)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    Some(EFI_SIZE_HINT),
+                    skin,
+                ),
+                skin,
+            ),
+        ],
 
         SettingsGroup::Notification => {
             // The two system switches are drawn against the window rather than
