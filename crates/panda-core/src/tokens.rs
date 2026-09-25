@@ -162,30 +162,24 @@ pub mod metrics {
     pub const NAV_ICON_TILE: f32 = 30.0;
     pub const NAV_GLYPH: f32 = 17.0;
     /// Icon tile in the folded rail.
+    ///
+    /// A folded rail is a column of labelled tiles rather than a strip of rows,
+    /// so its tile is the wide rail's row height — the same 44px of vertical
+    /// rhythm either way, and the glyph grows with it.
     pub const NAV_ICON_TILE_FOLDED: f32 = 40.0;
     pub const NAV_GLYPH_FOLDED: f32 = 20.0;
-
-    /// The navigation row while a 灵动通知 is docked at the top of the rail.
+    /// The dot that marks the row a folded notice belongs to.
     ///
-    /// The docked island takes a row's worth of height out of the same column
-    /// the navigation group is built in, and the pinned group at the bottom can
-    /// only give up so much before the last row falls off a 640px window. So the
-    /// rows shrink for as long as the island is there and spring back when it
-    /// goes — which is also what makes the fold read as a *contraction* of the
-    /// whole rail rather than as one more card appearing in it.
-    pub const NAV_ROW_HEIGHT_COMPACT: f32 = 36.0;
-    pub const NAV_ICON_TILE_COMPACT: f32 = 26.0;
-    pub const NAV_GLYPH_COMPACT: f32 = 15.0;
+    /// The same seven pixels the update tab uses for the same job, and the same
+    /// as the mock-up's `.badge`: at this size it reads as a mark rather than as
+    /// a control, which is what it is — the row underneath it is the control.
+    pub const NAV_MARK: f32 = 7.0;
 
     /// The 灵动通知 while it is expanded: a pill floating over the top of the
     /// content column.
     pub const ISLAND_WIDTH: f32 = 360.0;
     /// And how far above the content column's first pixel it floats.
     pub const ISLAND_TOP: f32 = 14.0;
-    /// The docked island, inside the rail: a full-width strip of this height.
-    pub const ISLAND_DOCKED_H: f32 = 44.0;
-    /// The dot or glyph at the head of either form of it.
-    pub const ISLAND_GLYPH: f32 = 17.0;
 
     /// Page header.
     pub const PAGE_ICON_TILE: f32 = 38.0;
@@ -795,46 +789,30 @@ mod tests {
     }
 
     #[test]
-    fn the_docked_island_is_smaller_than_the_navigation_it_squeezes() {
-        // The compact row is what makes room for the island, so it has to
-        // actually be shorter — and the icon has to shrink with it, or the tile
-        // ends up wider than its row. Both a rail of labelled rows and a folded
-        // one are checked, because the two use different base sizes.
-        for (row, tile, glyph) in [
-            (metrics::NAV_ROW_HEIGHT, metrics::NAV_ICON_TILE, metrics::NAV_GLYPH),
-            (
-                metrics::NAV_ROW_HEIGHT_COMPACT,
-                metrics::NAV_ICON_TILE_COMPACT,
-                metrics::NAV_GLYPH_COMPACT,
-            ),
-        ] {
-            assert!(tile < row, "the tile has to fit its row");
-            assert!(glyph < tile, "the glyph has to fit its tile");
-        }
+    fn a_navigation_row_has_room_for_its_tile_and_the_pill_for_its_mark() {
+        // The wide rail's row is a fixed box, so its tile has to fit inside it,
+        // and the glyph inside the tile.
+        assert!(metrics::NAV_ICON_TILE < metrics::NAV_ROW_HEIGHT);
+        assert!(metrics::NAV_GLYPH < metrics::NAV_ICON_TILE);
 
-        assert!(metrics::NAV_ROW_HEIGHT_COMPACT < metrics::NAV_ROW_HEIGHT);
-        assert!(metrics::NAV_ICON_TILE_COMPACT < metrics::NAV_ICON_TILE);
-        assert!(metrics::NAV_GLYPH_COMPACT < metrics::NAV_GLYPH);
-        // The folded rail draws a bigger tile than the wide one, so its rows
-        // have further to fall and the compact tile has to clear both bases.
-        assert!(metrics::NAV_ICON_TILE_COMPACT < metrics::NAV_ICON_TILE_FOLDED);
+        // The folded rail stacks the tile over the label, so there is no fixed
+        // row height for it to fit: the tile is the rhythm there, and the glyph
+        // grows with it.
+        assert!(metrics::NAV_ICON_TILE_FOLDED > metrics::NAV_ICON_TILE);
+        assert!(metrics::NAV_GLYPH_FOLDED < metrics::NAV_ICON_TILE_FOLDED);
+        assert!(metrics::NAV_GLYPH_FOLDED > metrics::NAV_GLYPH);
 
-        // The docked island is exactly one navigation row tall — it is inserted
-        // into the same column, so anything taller would push the pinned group
-        // down and anything shorter would read as a different kind of row.
-        assert_eq!(metrics::ISLAND_DOCKED_H, metrics::NAV_ROW_HEIGHT);
-        assert!(metrics::ISLAND_GLYPH < metrics::ISLAND_DOCKED_H);
+        // The mark is a dot on a row, so it has to stay a dot: smaller than the
+        // smallest tile the two rails draw.
+        assert!(metrics::NAV_MARK < metrics::NAV_ICON_TILE);
+        assert!(metrics::NAV_MARK < metrics::NAV_ICON_TILE_FOLDED);
+        // Odd, so that a dot centred on a pixel grid has a centre pixel rather
+        // than a seam between two.
+        assert_eq!(metrics::NAV_MARK % 2.0, 1.0);
 
-        // And the six rows it squeezes — four 制作 and two pinned — give back
-        // more height than it takes, including the stack's own 2px spacing, in
-        // every rail. That is what makes the fold a *contraction*: nothing below
-        // it moves down. Taller rows in the folded rail only widen the margin.
-        let given_back = 6.0 * (metrics::NAV_ROW_HEIGHT - metrics::NAV_ROW_HEIGHT_COMPACT);
-        assert!(
-            given_back >= metrics::ISLAND_DOCKED_H + 2.0,
-            "the island would push the rail's bottom group down"
-        );
-
+        // The pill floats over the content column, below the title bar, and it
+        // is narrower than the column it floats over.
         assert!(metrics::ISLAND_TOP < metrics::TITLEBAR_HEIGHT);
+        assert!(metrics::ISLAND_WIDTH < metrics::WINDOW_W - metrics::SIDEBAR_WIDTH);
     }
 }

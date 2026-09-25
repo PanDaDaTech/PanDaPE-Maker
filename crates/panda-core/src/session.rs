@@ -1107,6 +1107,25 @@ impl Session {
                 if !matches!(self.screen, Screen::Idle | Screen::Running(_)) {
                     self.screen = Screen::Idle;
                 }
+                // And arriving at the page a folded notice points at answers it.
+                //
+                // The dot that notice left on the navigation row is a claim that
+                // there is something on that page to look at, and going to look is
+                // the only way to take a claim like that back. It has to be done
+                // here rather than by the window: the dot is drawn from the
+                // notice, the notice lives here, and a window that lit a mark it
+                // had no way to put out would leave the row lit for the rest of
+                // the session — which makes the mark worse than useless the second
+                // time it appears, because it stops meaning "new".
+                //
+                // No distinction between a notice that is still on screen and one
+                // that has folded to a dot: both are the same claim about the same
+                // page, and the window draws whichever of the two forms the wait
+                // has reached. See `Boot::sync_notice`, which is what turns this
+                // into the pill going away or the dot fading out.
+                if self.toast.as_ref().and_then(|toast| toast.kind.docks_to()) == Some(section) {
+                    self.toast = None;
+                }
                 Vec::new()
             }
             Message::ToggleSidebarFold => {
@@ -2798,6 +2817,59 @@ mod tests {
     }
 
     #[test]
+    fn going_to_the_page_a_notice_points_at_answers_it() {
+        // The dot the notice leaves on the row means "there is something on this
+        // page", and going there is the only thing that can mean "seen". Without
+        // this the dot would stay lit for the rest of the session and be worth
+        // nothing the second time it was drawn.
+        let mut session = Session::with_store(temp_store("answer-by-going"));
+
+        session.raise(ToastKind::Device, "x", false, None);
+        let docked = session
+            .toast
+            .as_ref()
+            .and_then(|toast| toast.kind.docks_to())
+            .expect("a device arrival points at a row");
+        assert_eq!(docked, Section::Usb);
+
+        // Any other page leaves it where it is, so the notice survives the trip
+        // through the window on the way to the one that answers it.
+        session.update(Message::Navigate(Section::Iso));
+        assert!(session.toast.is_some(), "the wrong page answers nothing");
+
+        session.update(Message::Navigate(docked));
+        assert!(
+            session.toast.is_none(),
+            "arriving at the page the notice is about answers it"
+        );
+    }
+
+    #[test]
+    fn a_notice_that_points_nowhere_survives_every_page() {
+        // Two of the six kinds have no page of their own — see `ToastKind::docks`
+        // — and a rule written against the page instead of against the notice
+        // would take one of these off the screen for arriving at `Section::Usb`,
+        // which is not what it is about.
+        let mut session = Session::with_store(temp_store("answer-nowhere"));
+        for kind in ToastKind::SWITCHED {
+            if kind.docks_to().is_some() {
+                continue;
+            }
+
+            session.raise(kind, "x", false, None);
+            assert!(session.toast.is_some(), "{kind:?} was silenced on the way up");
+
+            for section in Section::PRODUCTION.into_iter().chain(Section::PINNED) {
+                session.update(Message::Navigate(section));
+                assert!(
+                    session.toast.is_some(),
+                    "{kind:?} was answered by {section:?}, which it is not about"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_signature_report_keeps_its_own_category_and_its_own_switch() {
         let mut session = Session::with_store(temp_store("signature-kind"));
 
@@ -2820,15 +2892,13 @@ mod tests {
     }
 
     #[test]
-    fn every_switched_kind_has_a_label_a_hint_and_a_folded_caption() {
-        // The settings page is built from `SWITCHED`, and the folded rail shows
-        // `docked_caption`. A blank one would be a row with no name or an
-        // island with an empty strip.
+    fn every_switched_kind_has_a_label_and_a_hint() {
+        // The settings page is built from `SWITCHED`. A blank label or hint
+        // would be a row with no name or a switch nobody could decide on.
         for kind in ToastKind::SWITCHED {
             assert!(!kind.switch_label().is_empty(), "{kind:?}");
             assert!(!kind.switch_hint().is_empty(), "{kind:?}");
         }
-        assert!(!ToastKind::General.docked_caption().is_empty());
 
         // Exactly the four that carry an offer fold away.
         assert_eq!(

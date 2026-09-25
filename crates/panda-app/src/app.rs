@@ -11,7 +11,7 @@ use iced::time::{Duration, Instant};
 use iced::widget::{button, container, mouse_area, row, text, Column, Row, Space, Stack};
 use iced::window;
 use iced::{
-    Alignment, Element, Font, Length, Padding, Size, Subscription, Task,
+    Alignment, Color, Element, Font, Length, Padding, Size, Subscription, Task,
     Theme,
 };
 
@@ -91,13 +91,6 @@ pub enum App {
     /// out — fold into the rail, or go away — is decided here. See
     /// [`Boot::watch_notice`].
     NoticeTick,
-    /// The folded notice in the rail was clicked.
-    ///
-    /// Folding it away is not the same as answering it, so the offer is still
-    /// there to be looked at: pressing the strip unfolds it again and restarts
-    /// its wait. That is also what separates the two forms of the same notice —
-    /// one is asking for attention, the other is a note on the rail.
-    IslandUnfold,
     /// The window saw a device arrive or be removed.
     ///
     /// Raised from [`device_watch`] rather than by the window procedure itself,
@@ -903,17 +896,16 @@ impl Boot {
         }
 
         let Some(toast) = wanted else {
-            // Dismissed, or switched off, from either side. The folded strip goes
-            // with it: there is one notice at a time and this was it.
+            // Dismissed, answered, or switched off, from either side. The dot
+            // goes with it: there is one notice at a time and this was it.
             self.notice.toast = None;
             self.notice.phase = NoticePhase::Idle;
 
             // The fold has to be *sent back*, not merely left where it was. The
-            // navigation rows give up their height in proportion to it, so a
-            // notice switched off while it was docked — which is exactly what
-            // happens the first time somebody tries the switch that governs it —
-            // would otherwise leave the rail permanently compact with nothing
-            // on it to explain why.
+            // dot's own opacity is the fold, so a notice switched off while its
+            // mark was still fading in — which is exactly what happens the first
+            // time somebody tries the switch that governs it — would otherwise
+            // leave the dot lit with nothing behind it to explain why.
             self.notice.fold.target = 0.0;
             return;
         };
@@ -970,9 +962,16 @@ impl Boot {
 
         self.notice.remaining = 0.0;
 
-        // What happens now is the notice's own kind's business. An offer folds
-        // into the rail, where it stays until it is answered or dismissed; a
+        // What happens now is the notice's own kind's business. An offer leaves
+        // a dot on the navigation row it is about, and the dot stays until the
+        // user goes to that page or until another notice takes its place; a
         // report has said everything it has to say and goes.
+        //
+        // Retiring the dot is the *session's* to do, and it does it on the way
+        // into that page — see the `Navigate` arm of `Session::update`. Nothing
+        // here can: the row the dot sits on is not a control of the notice's,
+        // and a mark that had to be clicked off by hand would be a second thing
+        // to dismiss.
         let folds = self
             .notice
             .toast
@@ -1005,22 +1004,6 @@ impl Boot {
         let effects = self.session.update(Core::DismissToast);
         self.apply(effects);
         self.sync_notice();
-    }
-
-    /// Unfolds a notice that had folded into the rail.
-    ///
-    /// The wait starts over rather than resuming: the point of unfolding it is
-    /// to read it again, and a notice that folded a second ago and folds again
-    /// immediately would be unreadable.
-    fn unfold_notice(&mut self) {
-        if self.notice.phase != NoticePhase::Folded {
-            return;
-        }
-
-        self.notice.phase = NoticePhase::Unfolded;
-        self.notice.fold.target = 0.0;
-        self.notice.remaining = fold_wait(self.session.prefs.notice_timeout);
-        self.notice.arrive.restart();
     }
 
     /// Whether anything is still in flight: the rail, the page fade, the
@@ -1240,11 +1223,6 @@ impl Boot {
 
             App::NoticeTick => {
                 self.notice_tick();
-                Task::none()
-            }
-
-            App::IslandUnfold => {
-                self.unfold_notice();
                 Task::none()
             }
 
@@ -1539,10 +1517,10 @@ impl Boot {
         }
 
         // The 灵动通知's pill, while any of it is still over the workspace. The
-        // folded end of the same gesture is drawn *inside* the rail — see
-        // [`Boot::rail`] — and the two hand over as `fold` moves: the pill is
-        // drawn until the fold has landed, the strip from the moment it starts,
-        // and both while it is in flight.
+        // folded end of the same gesture is not drawn at all — the notice leaves
+        // a dot on the navigation row it is about, inside the rail, and the two
+        // hand over as `fold` moves: the pill fades out on the fold's own clock
+        // and the dot fades in on the same one.
         //
         // Read from the window's copy rather than the session's so that every
         // number the notice is drawn from — the sentence, the kind, the arrival,
@@ -1564,8 +1542,17 @@ impl Boot {
         stack.into()
     }
 
-    /// The 52px title bar. Only minimise and close: the window is decorative
+    /// The 52px title bar: the rail's fold switch, the brand, and the two window
+    /// buttons. Only minimise and close of those: the window is decorative
     /// elsewhere, and a maximise button on a fixed-size layout invites trouble.
+    ///
+    /// The fold switch is the one control here that is not about the window. It
+    /// used to sit at the head of the rail, which is where a switch for the rail
+    /// reads most naturally — but the head was also the only thing above the
+    /// navigation, and a row that exists to hold one 24px button is 36 pixels
+    /// taken off the top of a column that then has to fit six rows in the rest of
+    /// it. Beside the brand it costs the rail nothing, and it is still the
+    /// leftmost thing in the window.
     ///
     /// The brand mark is two-tone and its cut-outs are painted in the tile's own
     /// colour, so the tile underneath has to be the accent and the panda has to
@@ -1602,7 +1589,18 @@ impl Boot {
         )
         .on_press(App::Drag);
 
+        // The switch is a sibling of the drag area rather than inside it, so that
+        // the pointer coming down on the button folds the rail instead of moving
+        // the window. Ten pixels to its right is the same gap the brand mark has
+        // to the product name, which is what keeps the three of them reading as
+        // one cluster.
         row![
+            container(fold_button(self.session.prefs.sidebar_folded, skin)).padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
             drag,
             chrome_button(Glyph::Minimize, App::Session(Core::Minimize), false, skin),
             chrome_button(Glyph::Close, App::Session(Core::Close), true, skin),
@@ -1681,40 +1679,68 @@ impl Boot {
         // frame subscription.
         let width = self.rail.current;
 
-        let mut items: Vec<Element<'_, App>> = vec![self.rail_head(skin, folded, icon_only)];
-
-        // The 灵动通知 once it has folded in here. Between the head and the
-        // navigation group, which is what "the top of the rail" means for
-        // something that is not the rail's own chrome: the fold switch above it
-        // has been in that corner since the first build and is not the notice's
-        // to displace.
-        //
-        // It costs the navigation rows their height while it is here, and that
-        // is the whole gesture — see `NAV_ROW_HEIGHT_COMPACT`.
+        // The row a folded notice leaves its dot on, and how far the fold has
+        // come — which is also the dot's own opacity, so the mark arrives as the
+        // pill leaves. Both read off the window's copy of the notice, for the
+        // reason [`Boot::view`] gives.
         let fold = self.notice.fold.current;
-        if let Some(toast) = &self.notice.toast {
-            if fold > 0.0 {
-                items.push(island_strip(toast, skin, fold, folded, icon_only));
+        let marked = self
+            .notice
+            .toast
+            .as_ref()
+            .and_then(|toast| toast.kind.docks_to());
+        let mark = |section: Section| -> f32 {
+            if marked == Some(section) {
+                fold.clamp(0.0, 1.0)
+            } else {
+                0.0
             }
+        };
+
+        // Two cards rather than one column with a hairline across it.
+        //
+        // The hairline was doing a job a line cannot do: the make tools are what
+        // the window is *for*, and the pinned pair is the window's own chrome —
+        // an offer about the app and two pages about the app. As one surface with
+        // a 1px rule between the groups, the second group read as two more
+        // entries in the list with something odd above them.
+        //
+        // The two cards keep the single card's own inset, so every row lands
+        // exactly where it did before: the separation is the window showing
+        // through in between, and nothing else moves.
+        let mut making: Vec<Element<'_, App>> = Vec::new();
+
+        // The group heading is the wide rail's, because it is the wide rail's
+        // that has a column of labels under it. Folded, the four tiles are their
+        // own legend, and the row it sat in was 36 pixels of nothing — which is
+        // also where the head's fold switch used to be, before it moved into the
+        // title bar. See [`Boot::title_bar`].
+        if !folded {
+            making.push(Self::rail_label(skin));
         }
 
         for section in Section::PRODUCTION {
-            items.push(self.nav_item(section, skin, folded, icon_only, fold));
+            making.push(self.nav_item(section, skin, folded, icon_only, mark(section)));
         }
 
-        items.push(Space::new(Length::Fill, Length::Fill).into());
+        let mut pinned: Vec<Element<'_, App>> = Vec::new();
 
         let tip = self.session.update_tip();
         if tip.is_visible() {
-            items.push(self.update_tab(tip, skin, folded, icon_only));
+            pinned.push(self.update_tab(tip, skin, folded, icon_only));
         }
 
-        // The hairline that separates the pinned group, and the page name that
-        // takes over when the labels are hidden.
-        items.push(widgets_divider(skin));
+        for section in Section::PINNED {
+            pinned.push(self.nav_item(section, skin, folded, icon_only, mark(section)));
+        }
 
+        // The page name, when the labels are hidden. It goes at the foot of the
+        // card rather than above the pinned pair, which is where the mock-up has
+        // it: this is the form that has lost the one label saying where the user
+        // is, and the foot of the rail is where the pointer already comes back
+        // down to.
         if icon_only {
-            items.push(
+            pinned.push(
                 container(
                     text(self.session.section.label())
                         .size(11)
@@ -1728,109 +1754,105 @@ impl Boot {
             );
         }
 
-        for section in Section::PINNED {
-            items.push(self.nav_item(section, skin, folded, icon_only, fold));
-        }
+        // The rail's own inset, and the same 10/12 it has always had at each
+        // width. It now sits on the cards instead of on the column around them,
+        // which is what lets the gap between the two be the window's colour.
+        let inset = Padding {
+            top: 12.0,
+            right: if folded { 10.0 } else { 12.0 },
+            bottom: 12.0,
+            left: if folded { 10.0 } else { 12.0 },
+        };
 
-        container(Column::with_children(items).spacing(2.0))
-            .width(Length::Fixed(width))
-            .height(Length::Fill)
-            .padding(Padding {
-                top: 14.0,
-                right: if folded { 10.0 } else { 12.0 },
-                bottom: 14.0,
-                left: if folded { 10.0 } else { 12.0 },
-            })
+        container(
+            Column::with_children(vec![
+                Self::rail_card(making, skin, inset),
+                // The pinned group hangs off the foot of the rail rather than
+                // following the make tools. The two were separated by this much
+                // space inside the single card already; all that changed is that
+                // the space is now the window's own colour.
+                Space::new(Length::Fill, Length::Fill).into(),
+                Self::rail_card(pinned, skin, inset),
+            ])
+            .spacing(metrics::BODY_GAP),
+        )
+        .width(Length::Fixed(width))
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// One of the rail's two cards.
+    ///
+    /// The 2px stack spacing is the rows' own and is the same in both cards, so
+    /// the rhythm inside them is unbroken from the first row of the rail to the
+    /// last: what separates the groups is only ever the gap between the cards.
+    fn rail_card<'a>(
+        rows: Vec<Element<'a, App>>,
+        skin: Skin,
+        inset: Padding,
+    ) -> Element<'a, App> {
+        container(Column::with_children(rows).spacing(2.0))
+            .width(Length::Fill)
+            .padding(inset)
             .style(style::rail(skin))
             .into()
     }
 
-    /// The head of the rail: the group label and the fold switch. When folded
-    /// the label goes and the switch centres, because there is no room for both.
-    fn rail_head(&self, skin: Skin, folded: bool, icon_only: bool) -> Element<'_, App> {
-        // The switch always shows where the rail is going, not where it is.
-        let glyph = if folded {
-            Glyph::FoldForward
-        } else {
-            Glyph::FoldBack
-        };
-
-        let switch = button(icons::icon(glyph, 14.0, skin.t50()))
-            .width(Length::Fixed(24.0))
-            .height(Length::Fixed(24.0))
-            .padding(Padding::from([0.0, 0.0]))
-            .style(style::button(Kind::Plain, skin.radius(7.0), skin))
-            .on_press(App::Session(Core::ToggleSidebarFold));
-
-        let label = text(Section::PRODUCTION_LABEL)
-            .size(12)
-            .font(skin.ui_font())
-            .color(skin.t40());
-
-        let content: Element<'_, App> = if folded || icon_only {
-            container(switch).width(Length::Fill).center_x(Length::Fill).into()
-        } else {
-            // The spacer is `Shrink` tall, and that is the whole point of it.
-            //
-            // A `Length::Fill` spacer spans the row's full cross-axis, so the
-            // row's own height becomes "whatever is available" and the head
-            // stops being 24 pixels tall. `Column` gives every `Fill` child a
-            // share of the leftover, so the head took half of it: 178 logical
-            // pixels instead of 24, which pushed the whole navigation group
-            // down by 147. That is one continuous band of nothing between the
-            // group label and 「主页」, and — because the folded branch has no
-            // such spacer — the highlight jumped two hundred pixels down the
-            // moment the rail was unfolded.
-            row![label, Space::new(Length::Fill, Length::Shrink), switch]
-                .align_y(Alignment::Center)
-                .width(Length::Fill)
-                .into()
-        };
-
-        // `.nav-head{margin:4px 0 8px}` in the mock-up: with the rail's own 14px
-        // top padding and the 2px stack spacing, the first navigation row lands
-        // 50 pixels below the rail's top edge in both widths, so folding and
-        // unfolding moves the labels and not the highlight.
-        container(content)
-            .width(Length::Fill)
-            .padding(Padding {
-                top: 4.0,
-                right: 2.0,
-                bottom: 6.0,
-                left: if folded || icon_only { 0.0 } else { 10.0 },
-            })
-            .into()
+    /// The 制作 heading: what is left of the rail's head once the fold switch
+    /// moved into the title bar.
+    ///
+    /// Only the wide rail draws it — see [`Boot::rail`] — which is also why there
+    /// is no folded branch left in here. The head used to centre the switch when
+    /// the labels went, and now that the switch is gone there is nothing left for
+    /// that branch to centre.
+    ///
+    /// `.nav-head{margin:4px 0 8px}` in the mock-up, which is what puts the first
+    /// navigation row 27 pixels below the top of its card: 4 above the label, the
+    /// label's own 17, 6 below it.
+    fn rail_label<'a>(skin: Skin) -> Element<'a, App> {
+        container(
+            text(Section::PRODUCTION_LABEL)
+                .size(12)
+                .font(skin.ui_font())
+                .color(skin.t40()),
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 2.0,
+            bottom: 6.0,
+            left: 10.0,
+        })
+        .into()
     }
 
     /// One navigation row.
     ///
-    /// `compact` is how far a 灵动通知 has folded into the rail, from 0 to 1.
-    /// The rows give up height in proportion to it, which is what makes the
-    /// island read as the rail contracting around it rather than as one more
-    /// card being inserted into the column. Both ends of the range are the
-    /// approved sizes; only the trip between them is new.
+    /// `mark` is how far the row is wearing the notice's dot: 0 for every row but
+    /// the one a folded notice points at, and the fold's own amount for that one.
+    /// A marked row is the row it always was plus seven pixels of accent, and
+    /// that is the point — a notice used to take a row of its own out of the
+    /// rail, and the rail had to give the height back by squeezing every other
+    /// row on its way in. It marks where the news is instead.
     fn nav_item(
         &self,
         section: Section,
         skin: Skin,
         folded: bool,
         icon_only: bool,
-        compact: f32,
+        mark: f32,
     ) -> Element<'_, App> {
         let chosen = self.session.section == section;
         let glyph = glyph_for(section);
 
         // The folded rail already draws its icons oversized — a 40px tile in an
-        // 84px column — so `compact` is measured against the base each shape
-        // starts from rather than against one shared set of numbers.
-        let (base_tile, base_glyph) = if folded {
+        // 84px column — so the two shapes have their own pair of numbers rather
+        // than one set scaled by how far the rail has folded.
+        let (tile_size, glyph_size) = if folded {
             (metrics::NAV_ICON_TILE_FOLDED, metrics::NAV_GLYPH_FOLDED)
         } else {
             (metrics::NAV_ICON_TILE, metrics::NAV_GLYPH)
         };
-        let compact = compact.clamp(0.0, 1.0);
-        let tile_size = lerp(base_tile, metrics::NAV_ICON_TILE_COMPACT, compact);
-        let glyph_size = lerp(base_glyph, metrics::NAV_GLYPH_COMPACT, compact);
 
         // A chosen row fills its tile with the accent and turns the glyph to the
         // accent's foreground — the same treatment the design gives a selected
@@ -1853,12 +1875,16 @@ impl Boot {
             // The tile is a fixed square, so the button has to centre it: a plain
             // `button(tile)` would pin it to the left edge for the same reason the
             // folded branch needs `Length::Fill` above.
-            button(container(tile).width(Length::Fill).center_x(Length::Fill))
-                .width(Length::Fill)
-                .padding(Padding::from([0.0, 0.0]))
-                .style(style::nav(chosen, skin))
-                .on_press(App::Session(Core::Navigate(section)))
-                .into()
+            button(
+                container(tile_mark(tile.into(), tile_size, mark, chosen, skin))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([0.0, 0.0]))
+            .style(style::nav(chosen, skin))
+            .on_press(App::Session(Core::Navigate(section)))
+            .into()
         } else if folded {
             // Icon on top, name underneath, the pair centred — the rail reads as
             // a column of labelled tiles rather than a strip of anonymous ones.
@@ -1872,7 +1898,7 @@ impl Boot {
             // while 「设置」 is narrower. Filling makes the column span the button
             // so the centre line is the button's own.
             let body = Column::with_children(vec![
-                tile.into(),
+                tile_mark(tile.into(), tile_size, mark, chosen, skin),
                 text(section.label())
                     .size(12)
                     .font(skin.ui_font())
@@ -1885,31 +1911,48 @@ impl Boot {
 
             button(body)
                 .width(Length::Fill)
-                .padding(Padding::from([
-                    lerp(9.0, FOLDED_ROW_PAD_COMPACT, compact),
-                    4.0,
-                ]))
+                .padding(Padding::from([9.0, 4.0]))
                 .style(style::nav(chosen, skin))
                 .on_press(App::Session(Core::Navigate(section)))
                 .into()
         } else {
+            let mut parts: Vec<Element<'_, App>> = vec![
+                tile.into(),
+                text(section.label())
+                    .size(14)
+                    .font(skin.ui_font())
+                    .color(label_colour)
+                    .into(),
+            ];
+
+            // The mark trails the row here, where there is room for one: the wide
+            // rail is 190 pixels and the label is the only thing between the tile
+            // and the edge. The folded shape has no such room and puts the dot on
+            // the tile instead — see [`tile_mark`].
+            if mark > 0.0 {
+                parts.push(Space::new(Length::Fill, Length::Shrink).into());
+                parts.push(mark_dot(mark, skin.primary()));
+            }
+
+            // The contents are centred in the row, and that is a fix rather than
+            // a flourish.
+            //
+            // A `Button` has no alignment of its own: `layout::padded` drops its
+            // content at the padding origin, so a 30px tile in a 44px row sat on
+            // the row's top edge with fourteen pixels of nothing under it. It only
+            // showed on the chosen row — the one row whose wash is visible — where
+            // the highlight read as having been pasted onto a row too tall for it.
+            // Centring the contents means the container has to be the thing that
+            // does it, because a `Row` has no say in where it sits inside its
+            // parent.
             button(
-                row![
-                    tile,
-                    text(section.label())
-                        .size(14)
-                        .font(skin.ui_font())
-                        .color(label_colour)
-                ]
-                .spacing(10.0)
-                .align_y(Alignment::Center),
+                container(Row::with_children(parts).spacing(10.0).align_y(Alignment::Center))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .height(Length::Fixed(lerp(
-                metrics::NAV_ROW_HEIGHT,
-                metrics::NAV_ROW_HEIGHT_COMPACT,
-                compact,
-            )))
+            .height(Length::Fixed(metrics::NAV_ROW_HEIGHT))
             .padding(Padding::from([0.0, 8.0]))
             .style(style::nav(chosen, skin))
             .on_press(App::Session(Core::Navigate(section)))
@@ -2052,15 +2095,6 @@ fn rail_width(folded: bool, icon_only: bool) -> f32 {
     }
 }
 
-/// The hairline between the production group and the pinned one.
-fn widgets_divider<'a>(skin: Skin) -> Element<'a, App> {
-    container(Space::new(Length::Fill, Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fixed(1.0))
-        .style(style::line(skin))
-        .into()
-}
-
 /// One of the two window buttons. `close` is the only place in the interface
 /// where hovering turns a control red, because it is the only control that ends
 /// the program.
@@ -2079,6 +2113,112 @@ fn chrome_button<'a>(
         .into()
 }
 
+/// The rail's fold switch, which lives in the title bar — see [`Boot::title_bar`]
+/// for why.
+///
+/// The glyph shows where the rail is *going*, not where it is: a chevron pointing
+/// away from the rail when it is folded, one pointing back into it when it is
+/// open. The 24px box and the 14px glyph are the sizes it had at the head of the
+/// rail, and the 7px corner radius is the one the design gives a small control.
+fn fold_button<'a>(folded: bool, skin: Skin) -> Element<'a, App> {
+    let glyph = if folded {
+        Glyph::FoldForward
+    } else {
+        Glyph::FoldBack
+    };
+
+    button(icons::icon(glyph, 14.0, skin.t50()))
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .padding(Padding::from([0.0, 0.0]))
+        .style(style::button(Kind::Plain, skin.radius(7.0), skin))
+        .on_press(App::Session(Core::ToggleSidebarFold))
+        .into()
+}
+
+/// The dot a folded notice leaves on a navigation row.
+///
+/// `amount` is the fold's own progress rather than a fade of its own, so the mark
+/// arrives on exactly the clock the pill leaves on and the handover between the
+/// two forms of the notice is a crossfade rather than a cut. Both are seven
+/// pixels — the size the update tab's badge and the mock-up's `.badge` share —
+/// and both are round rather than a rounded square, which is `style::dot`'s
+/// 999px radius.
+fn mark_dot<'a>(amount: f32, colour: Color) -> Element<'a, App> {
+    container(Space::new(Length::Fill, Length::Fill))
+        .width(Length::Fixed(metrics::NAV_MARK))
+        .height(Length::Fixed(metrics::NAV_MARK))
+        .style(style::dot(Color {
+            a: amount.clamp(0.0, 1.0),
+            ..colour
+        }))
+        .into()
+}
+
+/// How far the dot is inset from the corner of the tile it sits on.
+///
+/// Not a design number: the first value at which the dot is properly inside the
+/// tile. The tile's corner is rounded by 10 and the dot is 7 across, so anything
+/// under three puts the dot's outer corner in the gap the radius leaves — half on
+/// the tile, half on the card behind it, which at seven pixels reads as a dot with
+/// a bite out of it.
+const TILE_MARK_INSET: f32 = 3.0;
+
+/// The navigation tile with the notice's dot on its corner, or the tile alone.
+///
+/// The dot goes *on* the tile in the folded rail because there is nowhere else
+/// for it: that rail's row is the tile plus the card's padding, and a 7px mark
+/// beside a 40px tile in a 46px row has no room to stand in. The tile's own
+/// corner has the room, and a badge on an icon is what a dot on an icon means
+/// anyway. The wide rail puts the dot at the far end of the row instead, where
+/// there is room and where the update tab has always worn its badge — see
+/// [`Boot::nav_item`].
+///
+/// Its colour follows the tile rather than the accent alone. The marked row is
+/// usually *not* the chosen one — a drive arrives while the user is on the home
+/// page and the notice points at 「U 盘制作」 — so the dot is the accent on the
+/// tile's neutral wash, which is what the mock-up's own badge does. On the one
+/// row where the tile is the accent already, the dot takes the accent's
+/// foreground instead, because an accent dot on an accent tile is no dot at all.
+///
+/// Nothing is wrapped around the tile when there is no mark to draw: a `Stack`
+/// is an extra render layer, and five rows in six have nothing to stack.
+fn tile_mark<'a>(
+    tile: Element<'a, App>,
+    size: f32,
+    amount: f32,
+    chosen: bool,
+    skin: Skin,
+) -> Element<'a, App> {
+    if amount <= 0.0 {
+        return tile;
+    }
+
+    let colour = if chosen {
+        skin.on_primary()
+    } else {
+        skin.primary()
+    };
+
+    Stack::new()
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .push(tile)
+        // The badge layer is told the tile's size rather than left to size
+        // itself: a `Stack` lays its later layers out against the *base* layer's
+        // size, which is the 40px tile, and a layer that shrank to the dot would
+        // have nothing to align the dot inside.
+        .push(
+            container(mark_dot(amount, colour))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding(Padding::from([TILE_MARK_INSET, TILE_MARK_INSET])),
+        )
+        .into()
+}
+
 /// A straight line between two numbers, for the animations that are not fades.
 ///
 /// `amount` is clamped rather than trusted: it comes from an easing that closes
@@ -2089,24 +2229,15 @@ fn lerp(from: f32, to: f32, amount: f32) -> f32 {
     from + (to - from) * amount.clamp(0.0, 1.0)
 }
 
-/// How much room a folded rail's navigation rows keep above and below their
-/// contents while a 灵动通知 is docked in it.
-///
-/// The unfolded row is a fixed 44px box, so its height is the whole story; the
-/// folded one is a column that sizes itself, and what has to come down is this
-/// padding. 9px is the approved figure and 6 is three less, which is the same
-/// 8px the fixed rows lose once the 5px label gap and the tile are accounted for.
-const FOLDED_ROW_PAD_COMPACT: f32 = 6.0;
-
 /// The 灵动通知 while it is unfolded: a pill floating over the top of the content
 /// column.
 ///
 /// It *flies* as it folds. iced has no transform to move a subtree with, so the
-/// journey from the middle of the window to the top of the rail is made by
-/// interpolating the four numbers that decide where it is — the padding on each
-/// side, the width and the fade — against the same clock that shrinks the
-/// navigation rows. At `fold == 1` it has arrived exactly where the strip inside
-/// the rail is drawn, which is what makes the handover between the two invisible.
+/// journey from the middle of the window to the rail is made by interpolating the
+/// three numbers that decide where it is — the padding on each side and the width
+/// — against the same clock that fades it out and lights the dot it leaves behind
+/// on its way. At `fold == 1` it has arrived on the rail's top-left corner, at
+/// nothing worth seeing, and the row it was about is wearing the mark.
 ///
 /// `rail` is the *current* width rather than the target, for the same reason the
 /// old bottom-left toast used it: folding the rail and raising a notice in the
@@ -2143,10 +2274,30 @@ fn island_pill<'a>(
 
     let mut parts: Vec<Element<'a, App>> = vec![
         badge.into(),
+        // The sentence is the one part of this row that is allowed to be
+        // squeezed, and it is the only one that may be a `Fill` — which is not
+        // the same as saying it is the widest. iced hands each child of a row
+        // whatever is *left* of that row and never reserves room for the ones
+        // after it (`layout::flex::resolve` resolves the non-`Fill` children in
+        // order, shrinking `available` as it goes), so a `Shrink` sentence eats
+        // the whole row and everything behind it is laid out in nothing:
+        //
+        // * the offer's 14px side padding was clamped to the last four pixels
+        //   by `Padding::fit`, leaving a 4×32 accent bar with its label squeezed
+        //   to zero width — the "button" in the report;
+        // * and the close glyph's `Fixed(22)` box resolved against a *negative*
+        //   remainder, which `Limits::width` clamps to zero, so it vanished.
+        //
+        // `Fill` defers the sentence to the end of that pass, by which point the
+        // fixed boxes have been measured and the row knows what is left over. It
+        // is the same arrangement `widgets::notice_with` has always used for its
+        // sentence, and the reason a long message makes the pill *taller* rather
+        // than making the controls beside it disappear.
         text(toast.text.clone())
             .size(13)
             .font(arriving.ui_font())
             .color(text_colour)
+            .width(Length::Fill)
             .into(),
     ];
 
@@ -2220,93 +2371,6 @@ fn island_pill<'a>(
         left,
     })
     .into()
-}
-
-/// The 灵动通知 once it has folded into the rail: the same notice, in the only
-/// form that fits a column 190 pixels wide.
-///
-/// It grows into place rather than appearing, and `clip` is what makes that
-/// possible: the contents are laid out at their full height from the first frame
-/// and the box around them is what moves, so a half-folded strip is a half-height
-/// strip rather than a squashed one.
-///
-/// The caption is two or three characters — `ToastKind::docked_caption` owns the
-/// wording — because this is the form the notice sits in for the rest of the
-/// session. It is a note left on the rail, not a message to read.
-fn island_strip<'a>(
-    toast: &'a Toast,
-    skin: Skin,
-    fold: f32,
-    folded: bool,
-    icon_only: bool,
-) -> Element<'a, App> {
-    let colour = if toast.is_error {
-        skin.caution()
-    } else {
-        skin.primary()
-    };
-    let caption = toast.kind.docked_caption();
-    // Annotated rather than inferred: `icons::icon` is generic over the message
-    // type and this closure is called from three differently shaped branches, so
-    // the return type is the one place the compiler has nothing to unify against.
-    let glyph = || -> Element<'a, App> {
-        icons::icon(notice_glyph(toast.kind), metrics::ISLAND_GLYPH, colour)
-    };
-
-    let body: Element<'a, App> = if icon_only {
-        // No room for a word, so the glyph is the whole strip and the current
-        // section's name below it is where the rail gets its labels back.
-        container(glyph())
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .into()
-    } else if folded {
-        Column::with_children(vec![
-            glyph(),
-            text(caption)
-                .size(11)
-                .font(skin.ui_font())
-                .color(colour)
-                .into(),
-        ])
-        .spacing(3.0)
-        .align_x(Alignment::Center)
-        .width(Length::Fill)
-        .into()
-    } else {
-        Row::with_children(vec![
-            glyph(),
-            text(caption)
-                .size(12)
-                .font(skin.ui_font())
-                .color(colour)
-                .into(),
-        ])
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .into()
-    };
-
-    let card = container(body)
-        .width(Length::Fill)
-        .padding(Padding::from([6.0, 8.0]))
-        .center_y(Length::Fixed(metrics::ISLAND_DOCKED_H))
-        .style(style::docked(skin));
-
-    // Pressing it unfolds: folding a notice away is not the same as answering it,
-    // and an offer that has been folded is still an offer.
-    let pressable = button(card)
-        .width(Length::Fill)
-        .padding(Padding::from([0.0, 0.0]))
-        .style(style::button(Kind::Plain, skin.radius(12.0), skin))
-        .on_press(App::IslandUnfold);
-
-    container(pressable)
-        .width(Length::Fill)
-        .height(Length::Fixed(metrics::ISLAND_DOCKED_H * fold.clamp(0.0, 1.0)))
-        .clip(true)
-        .into()
 }
 
 /// The navigation glyph for a section.

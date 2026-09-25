@@ -370,21 +370,6 @@ pub fn island(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The 灵动通知 once it has docked into the rail: the pill's card at a smaller
-/// radius, with the shadow gone.
-///
-/// It is inset in the rail rather than floating over the workspace, and a shadow
-/// against the rail's own edge reads as a seam. The wash is mixed over the
-/// *card* rather than the page, because the rail is a card and that is what the
-/// strip sits on — the same 12% the update tab uses for its accent face.
-pub fn docked(skin: Skin) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(Background::Color(skin.on_card(0.12))),
-        border: border(skin.radius(12.0)),
-        ..container::Style::default()
-    }
-}
-
 /// The icon tile in front of a navigation row or a field.
 pub fn icon_tile(filled: bool, skin: Skin) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {

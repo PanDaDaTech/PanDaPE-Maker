@@ -282,6 +282,19 @@ impl Skin {
         rgba(self.tokens.primary_alpha(ratio))
     }
 
+    /// The accent's own foreground at a given alpha.
+    ///
+    /// The one place this is needed is the notice's dot when it lands on a
+    /// *chosen* navigation tile: that tile is filled with the accent, so an
+    /// accent dot on it would be a dot the colour of the thing it sits on. Every
+    /// other surface takes [`Skin::primary_alpha`]. See `app::mark_dot`.
+    pub fn on_primary_alpha(&self, ratio: f32) -> Color {
+        Color {
+            a: ratio,
+            ..self.on_primary()
+        }
+    }
+
     // --- fonts --------------------------------------------------------------
 
     pub fn ui_font(&self) -> Font {

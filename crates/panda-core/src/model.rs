@@ -698,13 +698,13 @@ impl ToastKind {
         ToastKind::Signature,
     ];
 
-    /// Whether the notice folds into the rail when its time is up.
+    /// Whether the notice folds away when its time is up.
     ///
     /// A report has said everything it has to say and goes away. An *offer* —
     /// a drive that has just arrived, a component on the drive that is out of
-    /// date — is still worth something after ten seconds, and the rail is where
-    /// a standing offer belongs: there is already a tab at the bottom of it
-    /// doing exactly this for the two components.
+    /// date — is still worth something after ten seconds, and where a standing
+    /// offer belongs is on the row for the page it is about: see
+    /// [`ToastKind::docks_to`].
     pub const fn docks(self) -> bool {
         matches!(
             self,
@@ -736,15 +736,26 @@ impl ToastKind {
         }
     }
 
-    /// The line the folded form shows, where there is room for a word or two.
-    pub const fn docked_caption(self) -> &'static str {
+    /// The navigation row a notice leaves its mark on once it has folded away.
+    ///
+    /// Folding a notice is not answering it, so the offer has to stay reachable.
+    /// The rail's answer to "where did it go" is the row for the part of the
+    /// product the offer is about, carrying a dot — which is what keeps the
+    /// navigation group at its approved size. The folded form used to be a strip
+    /// of its own, inserted into the same column; every row then had to give up
+    /// height to make room for it, on the one screen where an offer is least
+    /// likely to be read.
+    ///
+    /// `None` for the two kinds that never fold, so this and [`ToastKind::docks`]
+    /// are one answer to one question — see the test that pins them together.
+    pub const fn docks_to(self) -> Option<Section> {
         match self {
-            ToastKind::Device => "新设备",
-            ToastKind::Kernel => "内核可升级",
-            ToastKind::Ventoy => "Ventoy 可更新",
-            ToastKind::Maker => "有新版本",
-            ToastKind::Signature => "证书状态",
-            ToastKind::General => "提示",
+            // All three are about what is on the drive in front of you, which is
+            // the page that lists it.
+            ToastKind::Device | ToastKind::Kernel | ToastKind::Ventoy => Some(Section::Usb),
+            // The tool's own new version is the version on the About page.
+            ToastKind::Maker => Some(Section::About),
+            ToastKind::Signature | ToastKind::General => None,
         }
     }
 }
@@ -1107,6 +1118,45 @@ mod tests {
         // Not zero: "never" means no clock is armed at all, which is a different
         // thing from a clock that fires immediately.
         assert_eq!(NoticeTimeout::Never.seconds(), None);
+    }
+
+    #[test]
+    fn every_kind_that_folds_names_the_row_it_folds_onto() {
+        // One question, one answer: a kind that folds has to have somewhere to
+        // fold *to*, or the window would have it leave the screen at the end of
+        // its wait and say nothing about where it went. The two used to be
+        // independent — `docks` and a caption for the strip — which is how the
+        // caption could go unread for as long as the strip did.
+        for kind in [
+            ToastKind::Device,
+            ToastKind::Kernel,
+            ToastKind::Ventoy,
+            ToastKind::Maker,
+            ToastKind::Signature,
+            ToastKind::General,
+        ] {
+            assert_eq!(
+                kind.docks(),
+                kind.docks_to().is_some(),
+                "{kind:?} folds but has nowhere to fold to, or the reverse"
+            );
+        }
+
+        // And the rows it names are rows that exist: a section outside the two
+        // groups the rail draws would be a dot nobody could see.
+        for kind in ToastKind::SWITCHED {
+            if let Some(section) = kind.docks_to() {
+                assert!(
+                    Section::PRODUCTION.contains(&section) || Section::PINNED.contains(&section),
+                    "{kind:?} points at a row the rail does not draw"
+                );
+            }
+        }
+
+        // The two components and the drive are all about what is plugged in.
+        assert_eq!(ToastKind::Device.docks_to(), Some(Section::Usb));
+        assert_eq!(ToastKind::Kernel.docks_to(), Some(Section::Usb));
+        assert_eq!(ToastKind::Ventoy.docks_to(), Some(Section::Usb));
     }
 
     #[test]
