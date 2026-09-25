@@ -1372,7 +1372,16 @@ fn settings_group<'a>(
             widgets::setting(
                 Glyph::Drive,
                 "EFI 分区大小",
-                setting_control(
+                // The hint goes *under* the control, not beside it. Every other
+                // row with a hint this long already does that — 分区方案,
+                // 启动方案, 制作方案 — and the first version of this row put it
+                // beside the slider instead, which squeezed a 38-character
+                // sentence into the 296 logical pixels left over and broke it
+                // across two lines (measured on the `d40d839` build). A
+                // slider-plus-readout is a *wide* control: it leaves no room
+                // for a sentence, while a switch leaves plenty, which is why
+                // 显示所有设备 above can keep its hint on the same line.
+                Column::with_children(vec![
                     row![
                         slider(
                             EFI_SIZE_MIN_MIB as f32..=EFI_SIZE_MAX_MIB as f32,
@@ -1385,10 +1394,13 @@ fn settings_group<'a>(
                     ]
                     .spacing(12.0)
                     .align_y(Alignment::Center)
+                    .width(Length::Shrink)
                     .into(),
-                    Some(EFI_SIZE_HINT),
-                    skin,
-                ),
+                    widgets::hint(EFI_SIZE_HINT, skin),
+                ])
+                .spacing(8.0)
+                .width(Length::Fill)
+                .into(),
                 skin,
             ),
         ],
