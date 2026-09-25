@@ -123,7 +123,22 @@ jobs:
 
       # A bare .exe is not runnable: the program is a portable layout and
       # resolves Bin\boot, Bin\tools, Bin\local and Bin\pack next to itself at
-      # run time. The archive therefore ships both.
+      # run time. The artifact therefore ships both — as *files*, laid out the
+      # way the program expects them to be found.
+      #
+      # This step used to `Compress-Archive` the staging directory and upload
+      # that zip. It worked, and it cost everyone who took the artifact an extra
+      # unwrap: an artifact is already a zip in transport, so the download
+      # arrived as `PanDaPE-Maker-windows-x64.zip` *inside*
+      # `PanDaPE-Maker-windows-x64`, and every consumer — `gh run download`, the
+      # unpack script, a person opening the folder — had to know to go one level
+      # further before the .exe appeared. Uploading the directory instead leaves
+      # the packaging to the one layer that has to do it anyway, which is also
+      # one fewer full compression pass over 30 MB.
+      #
+      # What this does *not* do is make the artifact a plain folder: an artifact
+      # is a zip on the wire (`gh run download` extracts it, the web UI hands you
+      # the zip), and that is GitHub's format rather than ours to change.
       - name: Package
         shell: pwsh
         run: |
@@ -136,15 +151,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path $payload | Out-Null
           Copy-Item $exe $stage
           Copy-Item -Recurse -Force "bin/*" $payload
-          Compress-Archive -Path "$stage/*" -DestinationPath "PanDaPE-Maker-windows-x64.zip"
 
+          # Asserted here rather than discovered by whoever downloads it: the
+          # flat upload is only flat if the staging root is the artifact root.
+          if (-not (Test-Path (Join-Path $stage "PanDaPE-Maker.exe"))) {
+            throw "the staging root has no PanDaPE-Maker.exe, so the artifact would not be flat"
+          }
           Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum |
-            ForEach-Object { Write-Host ("archive: {0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB)) }
+            ForEach-Object { Write-Host ("package: {0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB)) }
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: PanDaPE-Maker-windows-x64
-          path: PanDaPE-Maker-windows-x64.zip
+          # The directory, not a zip: `upload-artifact` roots the artifact at the
+          # least common ancestor of what it is given, which for a single
+          # directory is that directory — so the .exe lands at the top level
+          # instead of one archive down.
+          path: out/package/
           if-no-files-found: error
           retention-days: 30

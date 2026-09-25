@@ -49,6 +49,9 @@ jobs:
           --target x86_64-win7-windows-msvc
           -Z build-std=std,panic_abort
 
+      # The directory rather than a zip, for the same reason as the main build:
+      # an artifact is a zip in transport already, so wrapping it here only adds
+      # a level for whoever downloads it to unwrap. See `.github/workflows/build.yml`.
       - name: Package the probe
         shell: pwsh
         run: |
@@ -59,12 +62,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $payload | Out-Null
           Copy-Item $exe $stage
           Copy-Item -Recurse -Force "bin/*" $payload
-          Compress-Archive -Path "$stage/*" -DestinationPath "PanDaPE-Maker-win7-x64.zip"
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: PanDaPE-Maker-win7-x64
-          path: PanDaPE-Maker-win7-x64.zip
+          path: out/win7/
           if-no-files-found: warn
           retention-days: 14
