@@ -37,10 +37,11 @@ pub fn workspace<'a>(
     session: &'a Session,
     skin: Skin,
     settings: SettingsGroup,
+    about_tab: AboutTab,
     back: Option<App>,
 ) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(session, skin, settings, back),
+        Screen::Idle => page(session, skin, settings, about_tab, back),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
@@ -51,6 +52,7 @@ fn page<'a>(
     session: &'a Session,
     skin: Skin,
     settings: SettingsGroup,
+    about_tab: AboutTab,
     back: Option<App>,
 ) -> Element<'a, App> {
     match session.section {
@@ -59,7 +61,10 @@ fn page<'a>(
         Section::Iso => iso(session, skin, back),
         Section::Local => local(session, skin, back),
         Section::Settings => settings_page(session, skin, settings, back),
-        Section::About => about(session, skin, back),
+        // Named `about_tab` rather than `about`: the page function is called
+        // `about`, and a parameter of that name shadows it — `about(..)` then
+        // resolves to the tab and the call is an `E0618`.
+        Section::About => about(session, skin, about_tab, back),
     }
 }
 
@@ -464,10 +469,6 @@ fn usb<'a>(session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, A
         rows.push(boot_plan_row(prefs.effective_boot_plan(), skin));
     }
 
-    if prefs.exposes_engine() {
-        rows.push(engine_row(prefs, skin));
-    }
-
     if prefs.exposes_boot_type() {
         rows.push(boot_row(prefs.boot_type, skin));
     }
@@ -683,24 +684,48 @@ fn boot_plan_row<'a>(chosen: BootPlan, skin: Skin) -> Element<'a, App> {
     widgets::field("启动方案", control.into(), skin)
 }
 
-/// diskpart / PECMD / Gdisk32.
+/// 自动 / diskpart / PECMD / Gdisk32.
 ///
-/// What is listed is what this host can actually run: `diskpart` needs
-/// Windows 10 1703, `Gdisk32` cannot keep the front of the disk free for the
-/// UD area that the three-partition layout needs, and either payload engine
-/// has to be present in `Bin\tools` at all. Showing a program the job would
-/// then refuse to use is worse than not showing it.
+/// 自动 comes first and is the default, and what it means is deliberately not
+/// this widget's business: [`Preferences::effective_engine`] answers it, and
+/// the hint under the control names the engine that answer produced. So the row
+/// always says what a job will really run, whether the user picked something or
+/// let the program decide.
+///
+/// The rest of the list is [`Preferences::engine_choices`] — every engine *this
+/// machine* could drive, which is deliberately broader than what the layout on
+/// screen can use. A saved engine the current layout cannot honour is therefore
+/// still shown as selected rather than silently dropped, and it is the hint
+/// that says which engine is in force instead.
 fn engine_row<'a>(prefs: &Preferences, skin: Skin) -> Element<'a, App> {
-    let chosen = prefs.effective_engine();
-    let options: Vec<(&'static str, Engine)> = prefs
-        .usable_engines()
-        .into_iter()
-        .map(|engine| (engine.label(), engine))
-        .collect();
+    let choices = prefs.engine_choices();
+
+    let mut options: Vec<(&'static str, Option<Engine>)> = vec![("自动", None)];
+    options.extend(choices.iter().map(|engine| (engine.label(), Some(*engine))));
+
+    // What the control *shows* as chosen is not quite what is stored: the
+    // store is portable, so a settings file carried in from another machine can
+    // name an engine this one cannot run. A segment strip with nothing lit reads
+    // as broken, so such a choice is shown as 自动 — which is precisely what it
+    // has become — and the hint is left to say which engine is really in force.
+    let shown = prefs.engine.filter(|engine| choices.contains(engine));
+
+    let effective = prefs.effective_engine();
+    let hint = match prefs.engine {
+        Some(stored) if stored != effective => format!(
+            "当前环境运行不了 {}，实际使用 {}",
+            stored.label(),
+            effective.label()
+        ),
+        _ if prefs.engine.is_none() => {
+            format!("按系统自动识别，当前使用 {}", effective.label())
+        }
+        _ => effective.hint().to_owned(),
+    };
 
     let control = Column::with_children(vec![
-        widgets::segmented(&options, chosen, skin, |value| msg(Core::SetEngine(value))),
-        widgets::hint(chosen.hint(), skin),
+        widgets::segmented(&options, shown, skin, |value| msg(Core::SetEngine(value))),
+        widgets::hint(hint, skin),
     ])
     .spacing(8.0)
     .width(Length::Fill);
@@ -1122,6 +1147,18 @@ fn settings_group<'a>(
     let prefs = &session.prefs;
 
     let rows: Vec<Element<'a, App>> = match group {
+        // The tab that answers "what will this program actually do here",
+        // before any of the pages that answer "how does it look". 制作方案 is
+        // the row it exists for: which program partitions the drive is not a
+        // property of the U 盘 page, it is a property of the machine, and it
+        // was the only row on that page a user could not have looked for there.
+        //
+        // One row is a thin tab on purpose — it is the first tab in the strip,
+        // so it is also the page that opens by default, and a thin page that
+        // says the program's one machine-wide choice is better than burying it
+        // under a page about making a stick.
+        SettingsGroup::General => vec![engine_row(prefs, skin)],
+
         SettingsGroup::Appearance => vec![
             widgets::setting(
                 Glyph::Contrast,
@@ -1222,24 +1259,6 @@ fn settings_group<'a>(
                         |value| msg(Core::SetSidebarStyle(value)),
                     ),
                     Some("卡片式与内容区分开，通栏式更省空间"),
-                    skin,
-                ),
-                skin,
-            ),
-            widgets::setting(
-                Glyph::FoldBack,
-                "折叠后文本",
-                setting_control(
-                    widgets::segmented(
-                        &[
-                            ("显示", panda_core::model::FoldText::Show),
-                            ("隐藏", panda_core::model::FoldText::Hide),
-                        ],
-                        prefs.fold_text,
-                        skin,
-                        |value| msg(Core::SetFoldText(value)),
-                    ),
-                    Some("「隐藏」只留居中图标，当前页名称落到侧栏底部"),
                     skin,
                 ),
                 skin,
@@ -1588,9 +1607,64 @@ fn setting_number<'a>(text_value: String, skin: Skin) -> Element<'a, App> {
 
 // --- about ------------------------------------------------------------------
 
-fn about<'a>(_session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a, App> {
+/// Which half of the About page is open.
+///
+/// A view of the page and nothing else, exactly like [`SettingsGroup`] one page
+/// over: what this program *is* and what it asks of the user are two different
+/// things to come here for, and putting the second one behind a tab is what
+/// keeps the first from ending in a request for money.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AboutTab {
+    #[default]
+    About,
+    Sponsor,
+}
+
+impl AboutTab {
+    /// Every tab, in strip order.
+    pub const ALL: [AboutTab; 2] = [AboutTab::About, AboutTab::Sponsor];
+
+    /// Tab title.
+    pub const fn label(self) -> &'static str {
+        match self {
+            AboutTab::About => "关于",
+            AboutTab::Sponsor => "赞助",
+        }
+    }
+}
+
+fn about<'a>(
+    _session: &'a Session,
+    skin: Skin,
+    tab: AboutTab,
+    back: Option<App>,
+) -> Element<'a, App> {
     let header = widgets::page_header(Glyph::Info, Section::About.label(), None, back, skin);
 
+    // The same pinned strip the settings page uses, at the same height, so the
+    // two pages that have tabs have them in the same place: a tab strip that
+    // moved between pages would read as two different controls.
+    let options: Vec<(&'static str, AboutTab)> = AboutTab::ALL
+        .iter()
+        .map(|value| (value.label(), *value))
+        .collect();
+
+    let strip = widgets::tabs(&options, tab, skin, App::AboutTab);
+
+    let head = Column::with_children(vec![header, strip])
+        .spacing(14.0)
+        .width(Length::Fill);
+
+    let body = match tab {
+        AboutTab::About => about_the_product(skin),
+        AboutTab::Sponsor => sponsor(skin),
+    };
+
+    shell(head.into(), body, no_bar())
+}
+
+/// What this is, where to find it, and what its licence is.
+fn about_the_product<'a>(skin: Skin) -> Vec<Element<'a, App>> {
     // The one place besides the title bar where the mark stands on its own
     // accent tile. That is also the only background the two-tone panda is drawn
     // for: its face is the accent's foreground and its cut-outs are the accent.
@@ -1630,39 +1704,123 @@ fn about<'a>(_session: &'a Session, skin: Skin, back: Option<App>) -> Element<'a
         widgets::CARD_PAD,
     );
 
-    let links = widgets::form_card(
+    // 社区交流: the three places this product is, each with the mark of the site
+    // it goes to.
+    //
+    // The three used to be rows of «地址 + 打开», which is a shape that says
+    // "this is a link" three times and never says which link. A logo says which
+    // one at a glance, and the tooltip gives the name back for anyone who does
+    // not recognise it — which is why the buttons carry no label of their own:
+    // the name is already on the left of the row.
+    let community = widgets::form_card(
         vec![
-            link_row("官网", brand::WEBSITE_URL, Core::OpenOfficialSite, skin),
-            link_row("问题反馈", brand::ISSUES_URL, Core::OpenIssues, skin),
-            link_row("开源许可", "GPL-3.0", Core::OpenLicense, skin),
+            community_row(
+                Glyph::Globe,
+                "官网",
+                "产品主页，版本公告与使用说明",
+                "官网",
+                Core::OpenOfficialSite,
+                skin,
+            ),
+            community_row(
+                Glyph::Github,
+                "问题反馈",
+                "遇到 bug 或有好点子，到 GitHub 提一个 issue",
+                "Github",
+                Core::OpenIssues,
+                skin,
+            ),
+            community_row(
+                Glyph::Bilibili,
+                "哔哩哔哩",
+                "制作教程与更新演示",
+                "哔哩哔哩",
+                Core::OpenBilibili,
+                skin,
+            ),
         ],
         skin,
     );
 
-    shell(
-        header,
-        vec![identity, widgets::section("相关链接", skin), links],
-        no_bar(),
-    )
+    // The licence keeps the plain row the three above it used to have, and the
+    // name is the workspace's own — see `brand::LICENSE_NAME`, which is asserted
+    // against the manifest. It had said GPL-3.0 while every file that could
+    // answer the question said MIT.
+    let licence = widgets::form_card(
+        vec![licence_row(skin)],
+        skin,
+    );
+
+    vec![
+        identity,
+        widgets::section("社区交流", skin),
+        community,
+        widgets::section("开源许可", skin),
+        licence,
+    ]
 }
 
-/// One line of the "相关链接" card: what it is, where it goes, and the button.
-fn link_row<'a>(label: &str, value: &str, message: Core, skin: Skin) -> Element<'a, App> {
+/// One row of 社区交流: where it goes, what for, and the mark that opens it.
+fn community_row<'a>(
+    glyph: Glyph,
+    name: &str,
+    detail: &str,
+    tip: &str,
+    message: Core,
+    skin: Skin,
+) -> Element<'a, App> {
+    let words = Column::with_children(vec![
+        text(name.to_owned())
+            .size(14)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(detail.to_owned())
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .into(),
+    ])
+    .spacing(3.0)
+    .width(Length::Fill);
+
+    row![
+        words,
+        // The button is wrapped rather than given a `Length`, and that is the
+        // point: it is a fixed 34px circle at the end of a row whose other child
+        // is the `Fill`, which is the order the row has to resolve in anyway —
+        // iced measures the non-`Fill` children first and hands the sentence
+        // whatever is left. Neither the words nor the button can be squeezed by
+        // the other, and at 794px of column the two are nowhere near touching.
+        widgets::tip(
+            widgets::icon_button(glyph, skin, Some(msg(message))),
+            tip,
+            skin,
+        )
+    ]
+    .spacing(10.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// 开源许可: what the licence is, and the file that says so.
+fn licence_row<'a>(skin: Skin) -> Element<'a, App> {
     widgets::field(
-        label,
+        "许可协议",
         row![
-            text(value.to_string())
+            text(brand::LICENSE_NAME.to_owned())
                 .size(13)
                 .font(skin.ui_font())
                 .color(skin.primary()),
             Space::new(Length::Fill, Length::Fixed(0.0)),
             widgets::action_inline(
-                "打开",
+                "查看",
                 None,
                 Kind::Regular,
                 Length::Shrink,
                 skin,
-                Some(msg(message)),
+                Some(msg(Core::OpenLicense)),
             ),
         ]
         .spacing(10.0)
@@ -1671,6 +1829,70 @@ fn link_row<'a>(label: &str, value: &str, message: Core, skin: Skin) -> Element<
         .into(),
         skin,
     )
+}
+
+/// 赞助: the one thing on this page that asks the user for something.
+fn sponsor<'a>(skin: Skin) -> Vec<Element<'a, App>> {
+    // The button is drawn whether or not there is an address behind it, and it
+    // is *pressable* only when there is one. A tab that offered nothing at all
+    // while the address is unpublished would leave a blank page two clicks from
+    // the home screen; a button that is visibly disabled, under a line saying
+    // why, is the honest version of the same fact — and filling
+    // `brand::DONATE_URL` in is the whole of what turns it on.
+    let offered = !brand::DONATE_URL.is_empty();
+
+    let mut words: Vec<Element<'a, App>> = vec![
+        text("支持 PanDa PE")
+            .size(17)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(
+            "PanDa PE 是免费开源的：没有广告，没有会员，也没有需要付费才能用的功能。\
+             如果它帮你省下过一次折腾 U 盘的时间，可以请开发者喝杯咖啡。",
+        )
+        .size(13)
+        .font(skin.ui_font())
+        .color(skin.t60())
+        .width(Length::Fill)
+        .into(),
+    ];
+
+    words.push(widgets::action(
+        "给开发者捐赠",
+        Some(Glyph::Heart),
+        Kind::Primary,
+        Length::Shrink,
+        skin,
+        offered.then(|| msg(Core::OpenDonate)),
+    ));
+
+    if !offered {
+        words.push(widgets::hint("捐赠地址还未发布，这个按钮暂时不可用", skin));
+    }
+
+    vec![
+        widgets::card(
+            Column::with_children(words)
+                .spacing(12.0)
+                .align_x(Alignment::Start)
+                .width(Length::Fill)
+                .into(),
+            skin,
+            [20.0, 22.0],
+        ),
+        widgets::section("其它方式", skin),
+        widgets::card(
+            text("把项目分享给同样在做启动盘的人，或者在 GitHub 上点一个 star，也是一样的支持。")
+                .size(13)
+                .font(skin.ui_font())
+                .color(skin.t60())
+                .width(Length::Fill)
+                .into(),
+            skin,
+            [16.0, 20.0],
+        ),
+    ]
 }
 
 // --- running / done / failed ------------------------------------------------

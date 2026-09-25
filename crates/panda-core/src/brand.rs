@@ -36,8 +36,29 @@ pub const WEBSITE_URL: &str = "https://pandadatech.cn";
 /// Where users file issues.
 pub const ISSUES_URL: &str = "https://github.com/PanDaDaTech/PanDaPE-Maker/issues";
 
+/// The project's own page: the About card links here for the source.
+pub const REPOSITORY_URL: &str = "https://github.com/PanDaDaTech/PanDaPE-Maker";
+
+/// The video channel.
+pub const BILIBILI_URL: &str = "https://space.bilibili.com/89526348/";
+
+/// Where a user can support the work.
+///
+/// Empty means the offer is not made: the About page's 赞助 tab disables its
+/// button rather than sending anyone to a page that does not exist. Set this
+/// and the offer appears, with no other change needed.
+pub const DONATE_URL: &str = "";
+
 /// Open-source licence page.
 pub const LICENSE_URL: &str = "https://github.com/PanDaDaTech/PanDaPE-Maker/blob/main/LICENSE";
+
+/// The licence, by name.
+///
+/// Kept beside [`LICENSE_URL`] and asserted against the workspace manifest in
+/// the tests below, because the About page used to say `GPL-3.0` while the
+/// repository had shipped MIT since the first commit. One product, one name for
+/// its licence — the two can only stay in step if they are in one place.
+pub const LICENSE_NAME: &str = "MIT";
 
 /// Default label written to the USB data partition.
 pub const DEFAULT_USB_LABEL: &str = "PanDaPE-USB";
@@ -58,3 +79,38 @@ pub const LOCAL_INSTALL_SUBPATH: &str = r"PanDaTech\PE";
 /// Relative path used when the system drive is not writable. Expanded against
 /// `%ProgramData%` at runtime.
 pub const LOCAL_INSTALL_SUBPATH_FALLBACK: &str = r"PanDaTech\PE";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_licence_the_about_page_names_is_the_licence_the_workspace_ships() {
+        // The About page is the only place a user is told what this program is
+        // licensed under, and it spent its whole life saying `GPL-3.0` while
+        // `LICENSE` and the manifest both said MIT. Cargo puts the manifest's
+        // answer in the environment, so this can be checked instead of
+        // remembered.
+        assert_eq!(LICENSE_NAME, env!("CARGO_PKG_LICENSE"));
+    }
+
+    #[test]
+    fn every_offered_link_is_a_web_address_or_deliberately_absent() {
+        // The About page draws a button per address and skips the empty ones,
+        // which is what makes an unset address an offer that is not made rather
+        // than a button that goes nowhere.
+        for url in [
+            WEBSITE_URL,
+            ISSUES_URL,
+            REPOSITORY_URL,
+            BILIBILI_URL,
+            DONATE_URL,
+            LICENSE_URL,
+        ] {
+            assert!(
+                url.is_empty() || url.starts_with("https://"),
+                "a link out of this program has to be https, got {url:?}"
+            );
+        }
+    }
+}

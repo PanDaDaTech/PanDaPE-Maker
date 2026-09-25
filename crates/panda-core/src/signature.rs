@@ -156,6 +156,15 @@ impl Report {
     /// One line by design: it lands in a `·`-separated metadata row, so a
     /// second line here would read as a second fact and a `·` of its own would
     /// split one certificate's state from its name.
+    ///
+    /// The `_Linux` entries the tool prints are left out. They are the same
+    /// certificate enrolled in the same variable for a second boot loader — the
+    /// tool lists them separately because it is reporting what is *in* the
+    /// variable, not what the user has to decide — and a one-line summary that
+    /// names `CA2011` twice says one thing twice while pushing the sentence off
+    /// the row it lives in. `CA2011_Linux` alone still counts: if every entry
+    /// the tool reported is a Linux one, nothing is filtered, because a state
+    /// the user needs to see is worth more than a short line.
     pub fn summary(&self) -> String {
         if let Some(problem) = &self.problem {
             return problem.clone();
@@ -167,10 +176,18 @@ impl Report {
             return "证书状态: 未能读取".to_string();
         }
 
-        let parts: Vec<String> = self
-            .certificates
+        let all: Vec<&Certificate> = self.certificates.iter().collect();
+        let desktop: Vec<&Certificate> = all
             .iter()
-            .map(Certificate::label)
+            .copied()
+            .filter(|certificate| !is_linux_variant(certificate))
+            .collect();
+
+        let listed = if desktop.is_empty() { &all } else { &desktop };
+
+        let parts: Vec<String> = listed
+            .iter()
+            .map(|certificate| certificate.label())
             .collect();
         format!("证书: {}", parts.join("、"))
     }
@@ -181,6 +198,17 @@ impl Report {
             .iter()
             .any(|certificate| certificate.installed && certificate.revoked == Some(true))
     }
+}
+
+/// Whether this is the `_Linux` twin of a certificate the tool also reports for
+/// Windows.
+///
+/// The suffix is the tool's own, so it is matched as a suffix rather than
+/// guessed at from a list of names: a certificate this build has never heard of
+/// and one the tool adds next year are filtered by the same rule, and a name
+/// that merely *contains* `_Linux` is left alone.
+fn is_linux_variant(certificate: &Certificate) -> bool {
+    certificate.name.ends_with("_Linux")
 }
 
 /// Reads one `已安装 <name> [<revocation>]` / `未安装 <name>` line.
@@ -340,14 +368,38 @@ mod tests {
     fn the_summary_lists_every_certificate_on_one_line() {
         let report = Report::from_output(REAL);
 
-        assert_eq!(
-            report.summary(),
-            "证书: CA2023 未安装、CA2011 已安装、CA2011_Linux 已安装"
-        );
+        assert_eq!(report.summary(), "证书: CA2023 未安装、CA2011 已安装");
         assert!(
             !report.summary().contains('·'),
             "the metadata row joins its items with that character"
         );
+    }
+
+    #[test]
+    fn the_linux_twin_of_a_certificate_is_not_a_second_certificate() {
+        // `CA2011_Linux` is the same certificate enrolled for the Linux loader.
+        // Naming it again makes the row longer without telling the user anything
+        // they have to decide about — see `Report::summary`.
+        let report = Report::from_output(REAL);
+
+        assert!(
+            report
+                .certificates
+                .iter()
+                .any(|certificate| certificate.name == "CA2011_Linux"),
+            "it is still parsed; only the sentence leaves it out"
+        );
+        assert!(!report.summary().contains("Linux"));
+    }
+
+    #[test]
+    fn a_report_of_nothing_but_linux_entries_still_names_them() {
+        // Filtering must not be able to turn a certificate into no sentence at
+        // all: a machine where the Windows entry is missing and the Linux one is
+        // there is exactly the machine whose user needs to read the line.
+        let report = Report::from_output("--- 状态 ---\n已安装 CA2011_Linux\n");
+
+        assert_eq!(report.summary(), "证书: CA2011_Linux 已安装");
     }
 
     #[test]

@@ -558,7 +558,11 @@ impl Section {
 /// The order here is the tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum SettingsGroup {
+    /// How the program behaves rather than how it looks: what it is allowed to
+    /// run, and what it is allowed to say. First in the strip, because it is
+    /// the one page whose rows change what a *job* does.
     #[default]
+    General,
     Appearance,
     Interface,
     Device,
@@ -570,7 +574,8 @@ pub enum SettingsGroup {
 
 impl SettingsGroup {
     /// Every group, in tab order.
-    pub const ALL: [SettingsGroup; 5] = [
+    pub const ALL: [SettingsGroup; 6] = [
+        SettingsGroup::General,
         SettingsGroup::Appearance,
         SettingsGroup::Interface,
         SettingsGroup::Device,
@@ -581,6 +586,7 @@ impl SettingsGroup {
     /// Tab title.
     pub const fn label(self) -> &'static str {
         match self {
+            SettingsGroup::General => "通用",
             SettingsGroup::Appearance => "外观",
             SettingsGroup::Interface => "界面",
             SettingsGroup::Device => "设备",
@@ -739,12 +745,10 @@ impl ToastKind {
     /// The navigation row a notice leaves its mark on once it has folded away.
     ///
     /// Folding a notice is not answering it, so the offer has to stay reachable.
-    /// The rail's answer to "where did it go" is the row for the part of the
-    /// product the offer is about, carrying a dot — which is what keeps the
-    /// navigation group at its approved size. The folded form used to be a strip
-    /// of its own, inserted into the same column; every row then had to give up
-    /// height to make room for it, on the one screen where an offer is least
-    /// likely to be read.
+    /// The rail's answer to "where did it go" is a card at its head holding the
+    /// notice in its folded form — a glyph and the two or three words naming what
+    /// the news is about — and this is the row that card stands for: clicking it
+    /// goes to the page the offer is about, which is also what retires it.
     ///
     /// `None` for the two kinds that never fold, so this and [`ToastKind::docks`]
     /// are one answer to one question — see the test that pins them together.
@@ -756,6 +760,25 @@ impl ToastKind {
             // The tool's own new version is the version on the About page.
             ToastKind::Maker => Some(Section::About),
             ToastKind::Signature | ToastKind::General => None,
+        }
+    }
+
+    /// What a folded notice calls itself in the rail's head card.
+    ///
+    /// Shorter than [`ToastKind::switch_label`] and for a different reader: that
+    /// one is a sentence about a switch, this one has to sit next to a 24px
+    /// glyph in a 190px rail, and its job is to say *what the news is about* so
+    /// that a click is worth making. The sentence the user actually read — which
+    /// drive, which version — was on the notice itself; the card carries the
+    /// same sentence as its hover tooltip.
+    pub const fn folded_label(self) -> &'static str {
+        match self {
+            ToastKind::Device => "接入设备",
+            ToastKind::Kernel => "PE 内核更新",
+            ToastKind::Ventoy => "Ventoy 更新",
+            ToastKind::Maker => "工具更新",
+            ToastKind::Signature => "签名结果",
+            ToastKind::General => "提示",
         }
     }
 }
@@ -888,16 +911,6 @@ pub enum SidebarStyle {
     Plain,
 }
 
-/// What the collapsed sidebar shows under each icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FoldText {
-    /// Icon on top, label underneath. The default.
-    #[default]
-    Show,
-    /// Icon only; the current section name moves to the bottom of the rail.
-    Hide,
-}
-
 /// Which of the four workspace screens is on show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Phase {
@@ -954,15 +967,6 @@ impl std::fmt::Display for SidebarStyle {
         formatter.write_str(match self {
             SidebarStyle::Card => "卡片",
             SidebarStyle::Plain => "通栏",
-        })
-    }
-}
-
-impl std::fmt::Display for FoldText {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            FoldText::Show => "显示",
-            FoldText::Hide => "隐藏",
         })
     }
 }
@@ -1143,7 +1147,10 @@ mod tests {
         }
 
         // And the rows it names are rows that exist: a section outside the two
-        // groups the rail draws would be a dot nobody could see.
+        // groups the rail draws would be an offer that folds into a box and
+        // then has nowhere to send anyone. The box itself is always drawn — it
+        // is in the head of the rail, not on a row — so what this is really
+        // checking is that pressing it goes somewhere.
         for kind in ToastKind::SWITCHED {
             if let Some(section) = kind.docks_to() {
                 assert!(
@@ -1160,14 +1167,37 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_strip_grew_a_notification_group_without_losing_one() {
-        // Five tabs, each labelled once. The page is driven by `ALL`, so a
+    fn the_settings_strip_lists_every_group_once_with_general_first() {
+        // Six tabs, each labelled once. The page is driven by `ALL`, so a
         // duplicate would show two tabs that open the same card.
-        assert_eq!(SettingsGroup::ALL.len(), 5);
+        assert_eq!(SettingsGroup::ALL.len(), 6);
         assert_eq!(
             SettingsGroup::ALL.map(SettingsGroup::label),
-            ["外观", "界面", "设备", "通知", "日志"]
+            ["通用", "外观", "界面", "设备", "通知", "日志"]
         );
         assert!(SettingsGroup::ALL.contains(&SettingsGroup::Notification));
+
+        // 通用 leads, and it is what the page opens on: the row it was built for
+        // — 制作方案 — decides what a job runs, and a tab that is not first is a
+        // tab nobody finds.
+        assert_eq!(SettingsGroup::ALL[0], SettingsGroup::General);
+        assert_eq!(SettingsGroup::default(), SettingsGroup::General);
+    }
+
+    #[test]
+    fn a_folded_notice_names_what_its_news_is_about() {
+        // The rail's head card is 190px wide with a glyph in it, so the label
+        // has to be a phrase and not a sentence. Every kind has one, the kinds
+        // that fold included — the card is only ever drawn for those.
+        for kind in ToastKind::SWITCHED {
+            let label = kind.folded_label();
+            assert!(!label.is_empty(), "{kind:?} has no folded label");
+            assert!(
+                label.chars().count() <= 10,
+                "{kind:?}'s folded label is a sentence: {label}"
+            );
+        }
+        assert_eq!(ToastKind::Device.folded_label(), "接入设备");
+        assert_eq!(ToastKind::General.folded_label(), "提示");
     }
 }

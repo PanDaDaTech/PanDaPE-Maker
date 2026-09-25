@@ -4,7 +4,9 @@
 //! action-bar rhythm lands everywhere at once instead of being retyped per
 //! screen.
 
-use iced::widget::{button, container, mouse_area, row, text, text_input, Column, Row, Space};
+use iced::widget::{
+    button, container, mouse_area, row, text, text_input, tooltip, Column, Row, Space,
+};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::icons::{self, Glyph};
@@ -1024,5 +1026,72 @@ pub fn chip<'a, M: 'a>(label: impl Into<String>, tone: style::Chip, skin: Skin) 
     )
     .padding(Padding::from([4.0, 10.0]))
     .style(style::chip(tone, skin))
+    .into()
+}
+
+/// The same, but a control: hovering it says what it does.
+///
+/// `FollowCursor` rather than a side of the widget, and the difference is not
+/// cosmetic. Each of these is the last thing in a row that already runs the
+/// width of a card, so a tooltip anchored above or below one would cover the
+/// description it belongs to, and one anchored to the right would hang off the
+/// card's edge with nothing between it and the window frame. Following the
+/// pointer puts it wherever there is room.
+///
+/// The surface is the one every other floating thing in the interface wears —
+/// see [`style::island`] — so a hover reads as part of the same product as the
+/// 灵动通知 rather than as a browser-style yellow box.
+pub fn tip<'a, M: 'a>(
+    content: Element<'a, M>,
+    label: impl Into<String>,
+    skin: Skin,
+) -> Element<'a, M> {
+    let body = container(
+        text(label.into())
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t90()),
+    )
+    .padding(Padding::from([5.0, 10.0]))
+    .style(style::island(skin, 1.0));
+
+    tooltip(content, body, tooltip::Position::FollowCursor)
+        .gap(6.0)
+        // The widget's own 5px of padding would sit outside the container's,
+        // which is where the capsule's border is — so it is turned off and the
+        // container's own padding is the whole of the inset.
+        .padding(0.0)
+        .into()
+}
+
+/// A round button carrying nothing but a glyph: one way into one place.
+///
+/// The size is the tile every other icon in the interface is drawn on, and the
+/// radius is half of it, which makes it a circle rather than a rounded square —
+/// the shape the design gives the row of marks under a community heading. The
+/// glyph is centred by hand for the reason [`action_weighted`] gives: a `Button`
+/// lays its content out at the padding origin and has no alignment of its own.
+pub fn icon_button<'a, M: Clone + 'a>(
+    glyph: Glyph,
+    skin: Skin,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    /// 34px across, 17px of glyph: the size of the smallest tile in the
+    /// interface, and a glyph at half of it.
+    const SIZE: f32 = 34.0;
+    const GLYPH: f32 = 17.0;
+
+    button(
+        container(icons::icon(glyph, GLYPH, skin.content()))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(SIZE))
+    .height(Length::Fixed(SIZE))
+    .padding(Padding::from([0.0, 0.0]))
+    .style(style::button(Kind::Regular, SIZE / 2.0, skin))
+    .on_press_maybe(on_press)
     .into()
 }

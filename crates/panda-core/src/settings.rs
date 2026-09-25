@@ -15,7 +15,7 @@
 
 use crate::json::{self, Object, Value};
 use crate::model::{
-    BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FoldText, FsType, JobKind, LogLevel,
+    BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, LogLevel,
     LogLimitMb, NoticeTimeout, PartitionMode, SidebarStyle, ThemeMode, ToastKind,
 };
 use crate::tokens::{DEFAULT_HUE, MAX_CORNER_SCALE};
@@ -33,7 +33,9 @@ pub struct Preferences {
 
     // --- interface --------------------------------------------------------
     pub sidebar: SidebarStyle,
-    pub fold_text: FoldText,
+    /// Whether the rail opens folded. Folded means icons only: the labels are
+    /// what the fold gives up, and there is no third form — see
+    /// `crates/panda-app/src/app.rs` for what the folded rail draws instead.
     pub sidebar_folded: bool,
     pub animate: bool,
 
@@ -80,9 +82,16 @@ pub struct Preferences {
     pub cert_plan: CertPlan,
     pub partition_mode: PartitionMode,
     pub boot_type: BootType,
-    /// Which program does the partitioning. Only offered when the host is new
-    /// enough for it and the payload carries it — see [`Engine::available_on`].
-    pub engine: Engine,
+    /// Which program does the partitioning, or `None` for 自动.
+    ///
+    /// `None` is the shipped default and means "whichever engine this host can
+    /// drive", answered by [`Preferences::auto_engine`] against the running
+    /// Windows and the payload. It is deliberately an `Option` rather than a
+    /// fourth `Engine` variant: nothing in the partitioning code should ever
+    /// have to ask what 自动 means, and an `Option` makes that impossible to
+    /// forget — every job reads [`Preferences::effective_engine`], which cannot
+    /// return `None`.
+    pub engine: Option<Engine>,
     /// Whether each EFI volume carries its own copy of the kernel or shares
     /// the first one. Only meaningful where there is more than one volume.
     pub boot_plan: BootPlan,
@@ -116,7 +125,6 @@ impl Default for Preferences {
             corner_scale: 1.0,
 
             sidebar: SidebarStyle::Card,
-            fold_text: FoldText::Show,
             // The approved design opens with the rail already folded.
             sidebar_folded: true,
             animate: true,
@@ -145,9 +153,11 @@ impl Default for Preferences {
             cert_plan: CertPlan::DefaultPca2011,
             partition_mode: PartitionMode::Double,
             boot_type: BootType::UsbHdd,
-            // The modern engine; the build step replaces this with the first
-            // one this host can actually run and the payload actually has.
-            engine: Engine::Diskpart,
+            // 自动, which is the default the brief asks for: a first run has no
+            // opinion to hold, and the tool that works here is exactly what
+            // `auto_engine` answers. A named engine is only ever stored once
+            // somebody has picked one.
+            engine: None,
             boot_plan: BootPlan::Independent,
             fs_type: FsType::Fat32,
             fs_memory: FsType::Ntfs,
@@ -206,18 +216,45 @@ impl Preferences {
             .collect()
     }
 
+    /// The engine 自动 means on this machine.
+    ///
+    /// The first of [`Preferences::usable_engines`], which is
+    /// [`Engine::available_on`]'s own preference order: the version of Windows
+    /// decides which engines *could* run, `is_present` decides which of those
+    /// are actually here, and the layout on screen decides which of those can
+    /// build it. `Pecmd` is the fallback for a host with nothing usable at all —
+    /// an incomplete payload — because it is the one engine that needs nothing
+    /// from Windows.
+    pub fn auto_engine(&self) -> Engine {
+        self.usable_engines()
+            .first()
+            .copied()
+            .unwrap_or(Engine::Pecmd)
+    }
+
     /// The engine a job will actually run.
     ///
     /// The stored choice is honoured whenever it is still offerable, so a
     /// configuration carried from another machine never silently changes
-    /// engine; otherwise the first one this host offers takes over.
+    /// engine; 自动 — and a stored engine this host can no longer run — resolve
+    /// to [`Preferences::auto_engine`].
     pub fn effective_engine(&self) -> Engine {
-        let usable = self.usable_engines();
-        if usable.contains(&self.engine) {
-            self.engine
-        } else {
-            usable.first().copied().unwrap_or(Engine::Pecmd)
+        match self.engine {
+            Some(chosen) if self.usable_engines().contains(&chosen) => chosen,
+            _ => self.auto_engine(),
         }
+    }
+
+    /// The engines the settings page offers by name, after 自动.
+    ///
+    /// Broader than [`Preferences::usable_engines`] by exactly one condition:
+    /// the layout. The settings row is not about the layout on screen — it is
+    /// about this machine, which is why it lists every engine the host could
+    /// drive — and a choice this list allows but the current layout cannot use
+    /// is simply not honoured while that layout is up. The row's hint says which
+    /// engine that leaves, so the difference is never a silent one.
+    pub fn engine_choices(&self) -> Vec<Engine> {
+        self.available_engines()
     }
 
     /// The engines worth offering for the layout on screen.
@@ -229,16 +266,6 @@ impl Preferences {
             .into_iter()
             .filter(|engine| engine.supports(self.partition_mode))
             .collect()
-    }
-
-    /// Whether the engine row is offered at all.
-    ///
-    /// Only a layout that goes through an engine: the single-partition shape
-    /// is `fbinst`'s whole disk and Ventoy partitions itself, so neither has
-    /// anything for the row to choose. It also goes away when this host has no
-    /// engine left to run, which only happens with an incomplete payload.
-    pub fn exposes_engine(&self) -> bool {
-        self.partition_mode.has_efi_volume() && !self.usable_engines().is_empty()
     }
 
     /// Whether the kernel-sharing row is offered at all.
@@ -351,7 +378,6 @@ impl Preferences {
         object.insert("hue".into(), Value::Number(self.hue as f64));
         object.insert("cornerScale".into(), Value::Number(self.corner_scale as f64));
         object.insert("sidebarStyle".into(), Value::String(sidebar_name(self.sidebar).into()));
-        object.insert("foldText".into(), Value::String(fold_name(self.fold_text).into()));
         object.insert("sidebarFolded".into(), Value::Bool(self.sidebar_folded));
         object.insert("animate".into(), Value::Bool(self.animate));
         object.insert("showAllDevices".into(), Value::Bool(self.show_all_devices));
@@ -378,6 +404,9 @@ impl Preferences {
             Value::String(partition_name(self.partition_mode).into()),
         );
         object.insert("bootType".into(), Value::String(boot_name(self.boot_type).into()));
+        // `auto` for 自动, so a configuration written by this build reads back as
+        // the choice it was rather than as whatever happened to be first on the
+        // machine that loaded it.
         object.insert("engine".into(), Value::String(engine_name(self.engine).into()));
         object.insert(
             "bootPlan".into(),
@@ -432,12 +461,6 @@ impl Preferences {
             prefs.sidebar = match value {
                 "plain" => SidebarStyle::Plain,
                 _ => SidebarStyle::Card,
-            };
-        }
-        if let Some(value) = text("foldText") {
-            prefs.fold_text = match value {
-                "hide" => FoldText::Hide,
-                _ => FoldText::Show,
             };
         }
         if let Some(value) = flag("sidebarFolded") {
@@ -512,10 +535,14 @@ impl Preferences {
             };
         }
         if let Some(value) = text("engine") {
+            // `auto`, and anything this build does not recognise, is 自动: a
+            // configuration from a newer build must not be read as a choice
+            // this one cannot honour.
             prefs.engine = match value {
-                "pecmd" => Engine::Pecmd,
-                "gdisk32" => Engine::Gdisk32,
-                _ => Engine::Diskpart,
+                "pecmd" => Some(Engine::Pecmd),
+                "gdisk32" => Some(Engine::Gdisk32),
+                "diskpart" => Some(Engine::Diskpart),
+                _ => None,
             };
         }
         if let Some(value) = text("bootPlan") {
@@ -872,13 +899,6 @@ fn sidebar_name(style: SidebarStyle) -> &'static str {
     }
 }
 
-fn fold_name(fold: FoldText) -> &'static str {
-    match fold {
-        FoldText::Show => "show",
-        FoldText::Hide => "hide",
-    }
-}
-
 fn log_level_name(level: LogLevel) -> &'static str {
     match level {
         LogLevel::Error => "error",
@@ -915,11 +935,12 @@ fn boot_name(boot: BootType) -> &'static str {
     }
 }
 
-fn engine_name(engine: Engine) -> &'static str {
+fn engine_name(engine: Option<Engine>) -> &'static str {
     match engine {
-        Engine::Diskpart => "diskpart",
-        Engine::Pecmd => "pecmd",
-        Engine::Gdisk32 => "gdisk32",
+        None => "auto",
+        Some(Engine::Diskpart) => "diskpart",
+        Some(Engine::Pecmd) => "pecmd",
+        Some(Engine::Gdisk32) => "gdisk32",
     }
 }
 
@@ -1031,6 +1052,55 @@ mod tests {
         assert_eq!(prefs.notice_timeout, NoticeTimeout::TenSeconds);
         assert_eq!(prefs.window_width, 1020.0);
         assert_eq!(prefs.window_height, 716.0);
+    }
+
+    #[test]
+    fn every_engine_choice_survives_a_save_including_auto() {
+        // 自动 is stored as `auto` rather than left out, so a profile that has
+        // never chosen an engine reads back as 自动 on a machine whose first
+        // available engine is another one. A default that is also "the key is
+        // absent" cannot be told from a file written before the key existed.
+        for engine in [None, Some(Engine::Diskpart), Some(Engine::Pecmd), Some(Engine::Gdisk32)]
+        {
+            let prefs = Preferences {
+                engine,
+                ..Preferences::default()
+            };
+            assert_eq!(Preferences::from_json(&prefs.to_json()).engine, engine);
+        }
+
+        // And an engine this build has never heard of — a profile written by a
+        // later version — is read as 自动 rather than as whatever `_` catches.
+        let object = Preferences::default().to_object();
+        let mut object = object;
+        object.insert("engine".into(), Value::String("bcdedit".into()));
+        assert_eq!(Preferences::from_object(&object).engine, None);
+    }
+
+    #[test]
+    fn auto_means_the_first_engine_this_host_can_drive() {
+        let prefs = Preferences {
+            engine: None,
+            ..Preferences::default()
+        };
+
+        // Nothing is stored, so the answer is the host's own list, in its own
+        // order — and it is never empty, because the job code has no way to
+        // deal with "no engine".
+        assert_eq!(prefs.effective_engine(), prefs.auto_engine());
+        assert_eq!(
+            prefs.auto_engine(),
+            prefs.usable_engines().first().copied().unwrap_or(Engine::Pecmd)
+        );
+
+        // The settings row lists a superset of what a job can use: it is about
+        // the machine rather than about the layout on screen.
+        for engine in prefs.usable_engines() {
+            assert!(
+                prefs.engine_choices().contains(&engine),
+                "{engine:?} is usable but not offered"
+            );
+        }
     }
 
     #[test]

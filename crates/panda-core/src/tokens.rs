@@ -149,9 +149,11 @@ pub mod metrics {
     /// deliberately not part of the trim — it is the one square the design gives
     /// a fixed size at the top of the window, and it has to stay legible.
     pub const SIDEBAR_WIDTH: f32 = 190.0;
-    pub const SIDEBAR_FOLDED: f32 = 84.0;
-    /// Folded width when the labels are hidden entirely.
-    pub const SIDEBAR_FOLDED_ICON_ONLY: f32 = 66.0;
+    /// The folded rail. Icons only: what the fold gives up is the labels, and
+    /// there is no third width — `折叠后文本` used to offer one and was removed,
+    /// because a rail 18px wider with a two-character caption under each tile is
+    /// two thirds of the way to unfolded for none of the benefit.
+    pub const SIDEBAR_FOLDED: f32 = 66.0;
     /// Gap between the sidebar and the content column.
     pub const BODY_GAP: f32 = 12.0;
     pub const BODY_PADDING: f32 = 12.0;
@@ -163,23 +165,35 @@ pub mod metrics {
     pub const NAV_GLYPH: f32 = 17.0;
     /// Icon tile in the folded rail.
     ///
-    /// A folded rail is a column of labelled tiles rather than a strip of rows,
-    /// so its tile is the wide rail's row height — the same 44px of vertical
-    /// rhythm either way, and the glyph grows with it.
+    /// A folded rail is a column of tiles rather than a strip of rows, so its
+    /// tile is the wide rail's row height — the same 44px of vertical rhythm
+    /// either way, and the glyph grows with it.
     pub const NAV_ICON_TILE_FOLDED: f32 = 40.0;
     pub const NAV_GLYPH_FOLDED: f32 = 20.0;
-    /// The dot that marks the row a folded notice belongs to.
-    ///
-    /// The same seven pixels the update tab uses for the same job, and the same
-    /// as the mock-up's `.badge`: at this size it reads as a mark rather than as
-    /// a control, which is what it is — the row underneath it is the control.
-    pub const NAV_MARK: f32 = 7.0;
 
     /// The 灵动通知 while it is expanded: a pill floating over the top of the
     /// content column.
     pub const ISLAND_WIDTH: f32 = 360.0;
     /// And how far above the content column's first pixel it floats.
     pub const ISLAND_TOP: f32 = 14.0;
+    /// The pill's body, in pixels: two lines of its 13px sentence.
+    ///
+    /// Fixed rather than `Shrink`, and that is the whole reason the fold can be
+    /// animated at all. The gesture narrows the pill from this width to the rail
+    /// as it travels, and a body that grew a line every time the sentence
+    /// re-wrapped would have the surface stretching *taller* while it shrank
+    /// sideways — a notice being wrung out rather than one being put away. With
+    /// the body pinned, the sentence re-wraps unseen inside it.
+    ///
+    /// It is a little taller than a one-line notice needs, which is the price:
+    /// a notice has to be the same size every time for the box it shrinks into
+    /// to be worth aiming at. Every sentence the product raises is written to
+    /// fit — see `Session::announce_arrivals`.
+    pub const ISLAND_BODY: f32 = 34.0;
+    /// The head card a folded notice lands in: its row, and the inset that turns
+    /// that row into a card.
+    pub const ISLAND_BOX_ROW: f32 = 32.0;
+    pub const ISLAND_BOX_INSET: f32 = 10.0;
 
     /// Page header.
     pub const PAGE_ICON_TILE: f32 = 38.0;
@@ -779,8 +793,7 @@ mod tests {
         assert_eq!(metrics::ABOUT_TILE, 56.0);
         assert_eq!(metrics::ABOUT_GLYPH, 32.0);
         assert_eq!(metrics::SIDEBAR_WIDTH, 190.0);
-        assert_eq!(metrics::SIDEBAR_FOLDED, 84.0);
-        assert_eq!(metrics::SIDEBAR_FOLDED_ICON_ONLY, 66.0);
+        assert_eq!(metrics::SIDEBAR_FOLDED, 66.0);
         assert_eq!(metrics::DIALOG_ICON, 54.0);
         assert_eq!(metrics::FAIL_RING, 72.0);
         assert_eq!(metrics::DONE_RING, 88.0);
@@ -789,30 +802,48 @@ mod tests {
     }
 
     #[test]
-    fn a_navigation_row_has_room_for_its_tile_and_the_pill_for_its_mark() {
+    fn a_navigation_row_has_room_for_its_tile() {
         // The wide rail's row is a fixed box, so its tile has to fit inside it,
         // and the glyph inside the tile.
         assert!(metrics::NAV_ICON_TILE < metrics::NAV_ROW_HEIGHT);
         assert!(metrics::NAV_GLYPH < metrics::NAV_ICON_TILE);
 
-        // The folded rail stacks the tile over the label, so there is no fixed
-        // row height for it to fit: the tile is the rhythm there, and the glyph
-        // grows with it.
+        // The folded rail is a column of tiles with no fixed row height for
+        // them to fit in, so the tile is the rhythm there and the glyph grows
+        // with it.
         assert!(metrics::NAV_ICON_TILE_FOLDED > metrics::NAV_ICON_TILE);
         assert!(metrics::NAV_GLYPH_FOLDED < metrics::NAV_ICON_TILE_FOLDED);
         assert!(metrics::NAV_GLYPH_FOLDED > metrics::NAV_GLYPH);
 
-        // The mark is a dot on a row, so it has to stay a dot: smaller than the
-        // smallest tile the two rails draw.
-        assert!(metrics::NAV_MARK < metrics::NAV_ICON_TILE);
-        assert!(metrics::NAV_MARK < metrics::NAV_ICON_TILE_FOLDED);
-        // Odd, so that a dot centred on a pixel grid has a centre pixel rather
-        // than a seam between two.
-        assert_eq!(metrics::NAV_MARK % 2.0, 1.0);
+        // A folded tile still has to fit a folded rail: the rail is a card with
+        // its own inset on each side, and the tile has to sit inside that.
+        assert!(
+            metrics::NAV_ICON_TILE_FOLDED + 2.0 * metrics::BODY_PADDING
+                < metrics::SIDEBAR_FOLDED
+        );
+    }
 
+    #[test]
+    fn the_notice_pill_is_the_size_of_the_box_it_folds_into() {
         // The pill floats over the content column, below the title bar, and it
         // is narrower than the column it floats over.
         assert!(metrics::ISLAND_TOP < metrics::TITLEBAR_HEIGHT);
         assert!(metrics::ISLAND_WIDTH < metrics::WINDOW_W - metrics::SIDEBAR_WIDTH);
+
+        // The fold is a journey from the pill to the head card, so the two ends
+        // have to be the same kind of thing. The card is a row plus an inset;
+        // the pill is a two-line body plus its own padding. Within a few pixels
+        // of each other, so the last of the travel is a fade rather than a jump
+        // — see `island_pill`.
+        let card = metrics::ISLAND_BOX_ROW + 2.0 * metrics::ISLAND_BOX_INSET;
+        let pill = metrics::ISLAND_BODY + 2.0 * 10.0;
+        assert!(
+            (card - pill).abs() <= 6.0,
+            "card {card} and pill {pill} are too far apart to hand over"
+        );
+
+        // And the body has to be able to hold the sentences the product raises:
+        // two lines of 13px text at the default line height.
+        assert!(metrics::ISLAND_BODY >= 2.0 * 13.0);
     }
 }

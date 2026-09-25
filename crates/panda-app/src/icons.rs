@@ -110,6 +110,16 @@ pub enum Glyph {
     UsbDown,
     /// The watermark bleeding off the corner of the "已完成" card.
     MadeMark,
+
+    // outbound links, drawn as the marks people already know rather than as a
+    // generic "goes somewhere" arrow: the row is a row of logos, and a row of
+    // four identical arrows would tell nobody which one is the video channel.
+    Globe,
+    Github,
+    Bilibili,
+    /// The sponsor offer. The heart is the *ask*, not the act — nothing in this
+    /// program gives anything away, so a gift glyph would be a lie.
+    Heart,
 }
 
 /// One glyph's geometry.
@@ -292,6 +302,15 @@ impl Glyph {
 
             Glyph::UsbDown => "<rect x=\"7.5\" y=\"8\" width=\"9\" height=\"12\" rx=\"2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M10 8V4.5h4V8\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 11.5v4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M10 13.5l2 2 2-2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
             Glyph::MadeMark => "<circle cx=\"12\" cy=\"12\" r=\"9.3\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M7.4 12.4l3.2 3.2 6.1-7.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+
+            // Three marks that are not this interface's own vocabulary: the
+            // shape is the logo, and none of them is redrawn into a house
+            // style — a globe that is not the globe is a worse signpost than
+            // the word it replaced.
+            Glyph::Globe => "<circle cx=\"12\" cy=\"12\" r=\"8.4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M3.6 12h16.8\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\"/><path d=\"M12 3.6c2.2 2.3 3.4 5.2 3.4 8.4S14.2 18.1 12 20.4c-2.2-2.3-3.4-5.2-3.4-8.4S9.8 5.9 12 3.6z\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            Glyph::Github => "<path d=\"M12 2.6a9.4 9.4 0 0 0-2.97 18.32c.47.09.64-.2.64-.45v-1.57c-2.6.56-3.15-1.25-3.15-1.25-.43-1.08-1.04-1.37-1.04-1.37-.85-.58.07-.57.07-.57.94.07 1.44.97 1.44.97.84 1.44 2.2 1.02 2.73.78.08-.61.33-1.02.6-1.26-2.07-.23-4.25-1.04-4.25-4.61 0-1.02.36-1.86.97-2.51-.1-.24-.42-1.19.09-2.48 0 0 .78-.25 2.56.95a8.9 8.9 0 0 1 4.66 0c1.78-1.2 2.55-.95 2.55-.95.51 1.29.19 2.24.1 2.48.6.65.96 1.49.96 2.51 0 3.58-2.18 4.37-4.26 4.6.34.29.64.86.64 1.74v2.58c0 .25.16.55.65.45A9.4 9.4 0 0 0 12 2.6z\" fill=\"{FG}\" stroke=\"none\"/>",
+            Glyph::Bilibili => "<rect x=\"2.8\" y=\"7.6\" width=\"18.4\" height=\"12.2\" rx=\"4\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M7.2 4.4l2.7 3.2M16.8 4.4l-2.7 3.2\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><rect x=\"8.4\" y=\"11.6\" width=\"2.1\" height=\"4.2\" rx=\"1.05\" fill=\"{FG}\" stroke=\"none\"/><rect x=\"13.5\" y=\"11.6\" width=\"2.1\" height=\"4.2\" rx=\"1.05\" fill=\"{FG}\" stroke=\"none\"/>",
+            Glyph::Heart => "<path d=\"M12 20.2C10.3 18.9 4.4 14.6 4.4 10.7A4.1 4.1 0 0 1 12 8.4a4.1 4.1 0 0 1 7.6 2.3c0 3.9-5.9 8.2-7.6 9.5z\" fill=\"none\" stroke=\"{FG}\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
         };
 
         Art {

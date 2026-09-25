@@ -284,7 +284,8 @@ pub enum Message {
     SetCertPlan(CertPlan),
     SetPartitionMode(PartitionMode),
     SetBootPlan(BootPlan),
-    SetEngine(Engine),
+    /// One of the named engines, or `None` for 自动.
+    SetEngine(Option<Engine>),
     SetBootType(BootType),
     SetFileSystem(FsType),
     SetUsbLabel(String),
@@ -322,7 +323,6 @@ pub enum Message {
     SetHue(f32),
     SetCornerScale(f32),
     SetSidebarStyle(SidebarStyle),
-    SetFoldText(FoldText),
     SetAnimate(bool),
     SetShowAllDevices(bool),
     /// Whether the shell may raise a notification of its own when a job ends.
@@ -347,7 +347,16 @@ pub enum Message {
     OpenStoreFolder,
     OpenOfficialSite,
     OpenIssues,
+    OpenBilibili,
     OpenLicense,
+    /// The About page's donation button.
+    ///
+    /// It opens nothing at all while [`crate::brand::DONATE_URL`] is empty, and
+    /// that is deliberate rather than an oversight: the offer is made in the
+    /// interface and the address is not published yet, so the honest thing for
+    /// the message to do is nothing. Filling the constant in is the whole of
+    /// what is needed to make the button work — see the note there.
+    OpenDonate,
 
     // jobs
     /// Ask for a job; this opens its confirmation, it does not start it.
@@ -730,13 +739,19 @@ impl Session {
         // Two phrasings, because they are two different facts: one is "there is
         // a drive here that your settings are hiding from you", the other is
         // "a drive has just been plugged in".
+        //
+        // Both are kept to the width of two lines in the notice's body. That
+        // body has a fixed height — it is the box the notice shrinks into that
+        // decides it, and a surface that changed size as it travelled would
+        // pull itself apart on the way — so a sentence that ran to three lines
+        // would be drawn outside the notice rather than inside it. The drive's
+        // own name is the one part that cannot be shortened here and is allowed
+        // to be long; everything around it is trimmed to the least that still
+        // says which drive and what about it.
         let text = if is_hidden {
-            format!(
-                "检测到移动硬盘「{}」，当前设置只列出可移动设备",
-                drive.display_name()
-            )
+            format!("移动硬盘「{}」被过滤隐藏", drive.display_name())
         } else {
-            format!("已检测到设备「{}」", drive.display_name())
+            format!("发现新设备「{}」", drive.display_name())
         };
 
         self.raise(
@@ -767,8 +782,8 @@ impl Session {
 
         let (kind, text) = match tip {
             UpdateTip::Hidden => return,
-            UpdateTip::Kernel => (ToastKind::Kernel, "检测到 PE 内核新版本，可免格升级"),
-            UpdateTip::Ventoy => (ToastKind::Ventoy, "检测到 Ventoy 组件新版本"),
+            UpdateTip::Kernel => (ToastKind::Kernel, "PE 内核有新版本，可免格升级"),
+            UpdateTip::Ventoy => (ToastKind::Ventoy, "Ventoy 组件有新版本"),
             // One sentence covering two components, and two switches governing
             // it. It is therefore raised if *either* of them is on, through
             // whichever kind the user left enabled — which is also the kind
@@ -779,7 +794,7 @@ impl Session {
                 } else {
                     ToastKind::Ventoy
                 },
-                "检测到 PE 内核与 Ventoy 组件新版本",
+                "内核与 Ventoy 组件都有新版本",
             ),
         };
 
@@ -1109,20 +1124,21 @@ impl Session {
                 }
                 // And arriving at the page a folded notice points at answers it.
                 //
-                // The dot that notice left on the navigation row is a claim that
-                // there is something on that page to look at, and going to look is
-                // the only way to take a claim like that back. It has to be done
-                // here rather than by the window: the dot is drawn from the
-                // notice, the notice lives here, and a window that lit a mark it
-                // had no way to put out would leave the row lit for the rest of
-                // the session — which makes the mark worse than useless the second
-                // time it appears, because it stops meaning "new".
+                // The box that notice folded into is a claim that there is
+                // something on that page to look at, and going to look is the
+                // only way to take a claim like that back. It has to be done
+                // here rather than by the window: the box is drawn from the
+                // notice, the notice lives here, and a window that raised an
+                // offer it had no way to put down would leave the box standing
+                // at the head of the rail for the rest of the session — which
+                // makes it worse than useless the second time it appears,
+                // because it stops meaning "new".
                 //
                 // No distinction between a notice that is still on screen and one
-                // that has folded to a dot: both are the same claim about the same
-                // page, and the window draws whichever of the two forms the wait
-                // has reached. See `Boot::sync_notice`, which is what turns this
-                // into the pill going away or the dot fading out.
+                // that has folded into the box: both are the same claim about the
+                // same page, and the window draws whichever of the two forms the
+                // wait has reached. See `Boot::sync_notice`, which is what turns
+                // this into the pill going away or the box closing.
                 if self.toast.as_ref().and_then(|toast| toast.kind.docks_to()) == Some(section) {
                     self.toast = None;
                 }
@@ -1167,12 +1183,18 @@ impl Session {
                 self.prefs.boot_plan = plan;
                 vec![Effect::SavePreferences]
             }
-            // The engine choice is honoured only while the host can still run
-            // it: a configuration carried from a newer machine must not leave
-            // the form pointing at a program this one does not have, or the
-            // page would offer a layout it cannot build.
+            // 自动 is always storable — it is an answer about no engine in
+            // particular. A *named* engine is honoured only while this host can
+            // still run it: a configuration carried from a newer machine must
+            // not leave the settings page pointing at a program this one does
+            // not have.
             Message::SetEngine(engine) => {
-                if self.prefs.available_engines().contains(&engine) {
+                let storable = match engine {
+                    None => true,
+                    Some(engine) => self.prefs.available_engines().contains(&engine),
+                };
+
+                if storable {
                     self.prefs.engine = engine;
                     vec![Effect::SavePreferences]
                 } else {
@@ -1273,10 +1295,6 @@ impl Session {
                 self.prefs.sidebar = style;
                 vec![Effect::SavePreferences]
             }
-            Message::SetFoldText(fold) => {
-                self.prefs.fold_text = fold;
-                vec![Effect::SavePreferences]
-            }
             Message::SetAnimate(on) => {
                 self.prefs.animate = on;
                 vec![Effect::SavePreferences]
@@ -1339,7 +1357,15 @@ impl Session {
             Message::OpenStoreFolder => vec![Effect::Reveal(crate::paths::store_dir())],
             Message::OpenOfficialSite => vec![Effect::OpenUrl(crate::brand::WEBSITE_URL)],
             Message::OpenIssues => vec![Effect::OpenUrl(crate::brand::ISSUES_URL)],
+            Message::OpenBilibili => vec![Effect::OpenUrl(crate::brand::BILIBILI_URL)],
             Message::OpenLicense => vec![Effect::OpenUrl(crate::brand::LICENSE_URL)],
+            Message::OpenDonate => {
+                if crate::brand::DONATE_URL.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Effect::OpenUrl(crate::brand::DONATE_URL)]
+                }
+            }
 
             // --- jobs -----------------------------------------------------
             Message::Begin(job) => self.begin(job),
@@ -2142,6 +2168,14 @@ mod tests {
         let usable = session.prefs.usable_engines();
         assert!(!usable.is_empty(), "the payload always offers one engine");
 
+        // 自动 is what a profile that has never been asked holds, and it
+        // resolves to something this host can actually drive.
+        assert_eq!(session.prefs.engine, None);
+        assert_eq!(
+            session.prefs.effective_engine(),
+            session.prefs.auto_engine()
+        );
+
         // Something outside the list — a `Gdisk32` on a three-partition layout,
         // or a `diskpart` on a system too old for it — must not become the
         // form's answer, or the page would offer a layout the job refuses.
@@ -2150,16 +2184,27 @@ mod tests {
             .find(|engine| !usable.contains(engine));
         if let Some(engine) = unusable {
             let before = session.prefs.engine;
-            assert!(session.update(Message::SetEngine(engine)).is_empty());
+            assert!(session.update(Message::SetEngine(Some(engine))).is_empty());
             assert_eq!(session.prefs.engine, before);
         }
 
         let engine = usable[0];
         assert_eq!(
-            session.update(Message::SetEngine(engine)),
+            session.update(Message::SetEngine(Some(engine))),
             vec![Effect::SavePreferences]
         );
         assert_eq!(session.prefs.effective_engine(), engine);
+
+        // And 自动 is always accepted, whatever the host can run.
+        assert_eq!(
+            session.update(Message::SetEngine(None)),
+            vec![Effect::SavePreferences]
+        );
+        assert_eq!(session.prefs.engine, None);
+        assert_eq!(
+            session.prefs.effective_engine(),
+            session.prefs.auto_engine()
+        );
     }
 
     #[test]
@@ -2422,6 +2467,10 @@ mod tests {
             vec![Effect::OpenUrl(crate::brand::ISSUES_URL)]
         );
         assert_eq!(
+            session.update(Message::OpenBilibili),
+            vec![Effect::OpenUrl(crate::brand::BILIBILI_URL)]
+        );
+        assert_eq!(
             session.update(Message::OpenLicense),
             vec![Effect::OpenUrl(crate::brand::LICENSE_URL)]
         );
@@ -2432,6 +2481,28 @@ mod tests {
             session.update(Message::OpenOutputFolder),
             vec![Effect::Reveal(PathBuf::from(r"D:\输出"))]
         );
+    }
+
+    #[test]
+    fn the_donation_button_opens_the_address_or_nothing_at_all() {
+        // 赞助 is offered on the About page whether or not there is an address
+        // to give, and the one thing that must never happen is a button that
+        // opens the shell at an empty string. So the two states are pinned
+        // against each other: an address means that address, and no address
+        // means no effect at all — which is what the page reads to decide
+        // whether the button is pressable.
+        let mut session = session("donate");
+        let effects = session.update(Message::OpenDonate);
+
+        assert_eq!(
+            effects.is_empty(),
+            crate::brand::DONATE_URL.is_empty(),
+            "an address was published but the button still opens nothing, or the reverse"
+        );
+
+        if !effects.is_empty() {
+            assert_eq!(effects, vec![Effect::OpenUrl(crate::brand::DONATE_URL)]);
+        }
     }
 
     #[test]
@@ -2818,10 +2889,10 @@ mod tests {
 
     #[test]
     fn going_to_the_page_a_notice_points_at_answers_it() {
-        // The dot the notice leaves on the row means "there is something on this
-        // page", and going there is the only thing that can mean "seen". Without
-        // this the dot would stay lit for the rest of the session and be worth
-        // nothing the second time it was drawn.
+        // The box the notice folds into means "there is something on this page",
+        // and going there is the only thing that can mean "seen". Without this
+        // the box would stand at the head of the rail for the rest of the session
+        // and be worth nothing the second time it was drawn.
         let mut session = Session::with_store(temp_store("answer-by-going"));
 
         session.raise(ToastKind::Device, "x", false, None);
