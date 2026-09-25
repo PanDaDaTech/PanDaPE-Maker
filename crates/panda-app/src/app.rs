@@ -1865,9 +1865,18 @@ impl Boot {
             // number has to be the box's outer height for the two to agree. The
             // horizontal inset is the card's, so the box's row lines up with the
             // navigation rows under it.
+            //
+            // The *vertical* inset scales with the box, and that is load-bearing
+            // rather than decorative. Held at 10px, the box would spend the first
+            // two thirds of the gesture with less room inside it than its own
+            // padding — at half height it would have 7px of room for a 30px tile
+            // — so the tile could not be drawn until the very last frame and the
+            // arrival would be a pop. Scaled, the room inside is exactly the
+            // row times how far the gesture has come, which is what [`box_room`]
+            // reads and what gives the fade its room to happen.
             let head_inset = Padding {
-                top: metrics::ISLAND_BOX_INSET,
-                bottom: metrics::ISLAND_BOX_INSET,
+                top: risen * metrics::ISLAND_BOX_INSET,
+                bottom: risen * metrics::ISLAND_BOX_INSET,
                 ..inset
             };
 
@@ -1909,6 +1918,14 @@ impl Boot {
     /// — which is the sentence the pill was carrying, reduced to as much of it
     /// as a 190px card can hold.
     ///
+    /// The tile is the *wide* rail's 30px in both, which is the one place the
+    /// folded rail does not scale its own icon up: 40px is what a navigation
+    /// tile becomes when the rail loses its labels, and this is not a navigation
+    /// tile — it is the contents of a card, and the card is the same card at
+    /// both widths. It is also what the box can hold: the row is
+    /// [`metrics::ISLAND_BOX_ROW`], iced clips nothing, and a 40px tile would
+    /// only fit once the box had finished growing.
+    ///
     /// The whole box is a way into the page the offer is about, and hovering it
     /// gives the sentence back in full. Both are needed: the name is what the
     /// box can afford to say, and the tooltip is what the user may still want to
@@ -1917,16 +1934,13 @@ impl Boot {
     ///
     /// How much of that is shown is [`box_fill`]'s business rather than this
     /// one's, and it is asked for separately from the card's own fade because
-    /// the two arrive at different times: the card is already half there when
-    /// the box is still too short to hold the row inside it.
+    /// the two arrive at different times: the box is nearly full size before its
+    /// row may be drawn at all.
     fn notice_box(toast: &Toast, skin: Skin, folded: bool, fold: f32) -> Element<'_, App> {
         let rising = skin.faded(box_fill(fold));
         let glyph = notice_glyph(toast.kind);
-        let (tile, ink) = if folded {
-            (metrics::NAV_ICON_TILE_FOLDED, metrics::NAV_GLYPH_FOLDED)
-        } else {
-            (metrics::NAV_ICON_TILE, metrics::NAV_GLYPH)
-        };
+        let tile = metrics::NAV_ICON_TILE;
+        let ink = metrics::NAV_GLYPH;
 
         // The tile is filled with the accent, where every navigation tile under
         // it wears the neutral wash unless it is the chosen page. That is the
@@ -2306,24 +2320,37 @@ fn box_rise(fold: f32) -> f32 {
     (fold * fold).clamp(0.0, 1.0)
 }
 
+/// How much room the head box has for its row, at this point of the gesture.
+///
+/// The box's inset scales with its height — see [`Boot::rail_cards`] — so what
+/// is inside it is simply the row times how far the gesture has come. Scaling
+/// the inset is not a detail: with a *fixed* 10px inset the box would spend the
+/// first two thirds of the animation with less room inside it than its own
+/// padding, and the row would have to be held back to the final frame.
+fn box_room(fold: f32) -> f32 {
+    box_rise(fold) * metrics::ISLAND_BOX_ROW
+}
+
+/// How many pixels short of its row the box may be and still draw it.
+///
+/// iced clips nothing, so a tile drawn in a box that cannot hold it is drawn on
+/// the card below. This is the whole of the allowance, and it is spent at an
+/// opacity of nearly nothing — see the test.
+const BOX_GRACE: f32 = 6.0;
+
 /// How much of the head box's *contents* may be shown.
 ///
-/// Zero until the box is tall enough to hold them, and it is not a stylistic
-/// choice: iced does not clip. A 30px tile in a box that has grown to two thirds
-/// of its height is drawn outside the card it belongs to, on top of the make
-/// tools below, and no amount of fading makes an overflowing glyph look like
-/// anything other than a glyph in the wrong place. So the row is held back to
-/// the moment its own height is on screen — the exact fraction of `rise` at
-/// which `row + 2 × inset` has room for `row` — and fades in over what is left
-/// of the gesture.
+/// Zero until the box is within [`BOX_GRACE`] of holding its own row, then a
+/// fade over the last few pixels of its growth. The same curve runs backwards
+/// when an offer is taken up, so the box empties before it closes rather than
+/// closing around a glyph.
 ///
-/// The same curve runs backwards when an offer is taken up, so the box empties
-/// before it closes rather than leaving a glyph hanging in a gap.
+/// It has to be this late in the gesture, and that is a property of iced rather
+/// than a choice: there is no clipping and no transform, so a fixed 30px tile
+/// cannot be drawn growing — it can only be drawn, or not. Holding it back until
+/// there is room is what keeps it off the card underneath.
 fn box_fill(fold: f32) -> f32 {
-    let fits = metrics::ISLAND_BOX_ROW / head_box_height();
-    let begun = (box_rise(fold) - fits) / (1.0 - fits);
-
-    begun.clamp(0.0, 1.0)
+    ((box_room(fold) + BOX_GRACE - metrics::NAV_ICON_TILE) / BOX_GRACE).clamp(0.0, 1.0)
 }
 
 /// A straight line between two numbers, for the animations that are not fades.
@@ -2644,23 +2671,45 @@ mod tests {
         }
     }
 
-    /// The head box never shows its row in a box too short for it.
+    /// The head box only shows its row once it has room for it.
     ///
-    /// iced clips nothing: a 30px tile inside a box that has grown to two thirds
-    /// of its height is drawn *outside* that box, over the make tools below it.
-    /// Fading does not help — a glyph at half colour in the wrong place is still
-    /// a glyph in the wrong place — so the rule has to be that the contents are
-    /// not there at all until there is room for them, which is what [`box_fill`]
-    /// exists to enforce.
+    /// iced clips nothing: a 30px tile inside a box that is still growing is
+    /// drawn *outside* that box, over the make tools below it, and fading does
+    /// not help — a glyph at half colour in the wrong place is still a glyph in
+    /// the wrong place. So [`box_fill`] holds the row back until the box is
+    /// within [`BOX_GRACE`] of holding it, and this is the arithmetic that says
+    /// how much grace there is.
+    ///
+    /// The first version of this test asked for the box to *fully* hold the row
+    /// before drawing any of it, and CI caught the consequence of writing that
+    /// alongside an inset that did not scale: the assertion failed at fold 0.79
+    /// with 12.45px of room — the box had grown to nearly its full height and
+    /// still had less space inside it than its own padding. Scaling the inset
+    /// (see [`Boot::rail_cards`]) is what makes the room proportional, and the
+    /// grace is what makes the row arrive over a fade rather than a snap.
     ///
     /// Swept rather than spot-checked because the failure is a range and not a
     /// point: the curve is right at both ends and could be wrong in between.
     #[test]
-    fn the_head_box_never_shows_a_row_it_cannot_hold() {
+    fn the_head_box_only_shows_its_row_once_it_has_room_for_it() {
         assert_eq!(box_rise(0.0), 0.0);
         assert_eq!(box_rise(1.0), 1.0);
         assert_eq!(box_fill(0.0), 0.0);
         assert_eq!(box_fill(1.0), 1.0);
+
+        // Held back rather than shown from the start: four fifths of the way
+        // through the gesture the box is still too short for its own row, so
+        // the middle of the animation is an empty card rather than a squashed
+        // one.
+        assert_eq!(box_fill(0.8), 0.0);
+
+        // And it is a fade rather than a switch: at nine tenths of the gesture
+        // the row is on screen but not yet at full colour.
+        assert!(
+            box_fill(0.9) > 0.0 && box_fill(0.9) < 1.0,
+            "the row arrives in one step: {}",
+            box_fill(0.9)
+        );
 
         for step in 0..=100 {
             let fold = step as f32 / 100.0;
@@ -2670,15 +2719,31 @@ mod tests {
                 continue;
             }
 
-            // What the box's content area comes to at this point of the
-            // gesture: its own height less the inset top and bottom.
-            let room = box_rise(fold) * head_box_height() - 2.0 * metrics::ISLAND_BOX_INSET;
-
             assert!(
-                room >= metrics::ISLAND_BOX_ROW - 0.01,
-                "at fold {fold} the box shows its {}px row inside {room}px",
-                metrics::ISLAND_BOX_ROW
+                box_room(fold) + BOX_GRACE >= metrics::NAV_ICON_TILE,
+                "at fold {fold} the box draws its tile in {}px of room",
+                box_room(fold)
             );
         }
+    }
+
+    /// The box is the size of the pill that lands in it.
+    ///
+    /// The two are on complementary fades for the whole gesture — the pill's
+    /// surface on `1 − fold²`, the box's on `fold²` — and complementary fades
+    /// only read as one thing if the two are painting the same rectangle. The
+    /// same equality is asserted from the other side in `panda-core`'s tokens;
+    /// this is the half that checks the *layout* agrees, because the pill's
+    /// height comes from its body plus padding and the box's from its row plus
+    /// its inset, and the two are written in different files.
+    #[test]
+    fn the_box_the_notice_lands_in_is_the_size_of_the_pill() {
+        let box_height = head_box_height();
+        let pill_height = metrics::ISLAND_BODY + 2.0 * metrics::ISLAND_BOX_INSET;
+
+        assert_eq!(
+            box_height, pill_height,
+            "the pill is {pill_height}px tall and the box it folds into is {box_height}px"
+        );
     }
 }

@@ -190,9 +190,23 @@ pub mod metrics {
     /// to be worth aiming at. Every sentence the product raises is written to
     /// fit — see `Session::announce_arrivals`.
     pub const ISLAND_BODY: f32 = 34.0;
-    /// The head card a folded notice lands in: its row, and the inset that turns
-    /// that row into a card.
-    pub const ISLAND_BOX_ROW: f32 = 32.0;
+    /// The head card a folded notice lands in: the row it holds, and the inset
+    /// that turns that row into a card.
+    ///
+    /// The pair is not free. `row + 2 × inset` has to come to exactly the pill's
+    /// own `ISLAND_BODY + 2 × inset`, because the pill's last frame and the
+    /// box's first are meant to be the same rectangle — that is what makes the
+    /// hand-over between the two forms a crossfade rather than a jump, and the
+    /// two are on complementary fades for the whole of the gesture. A test pins
+    /// the equality, so changing either row without the other is caught.
+    ///
+    /// The row is what the box's *contents* have to fit in and iced clips
+    /// nothing, which is why it is a little taller than the 30px tile that goes
+    /// in it — see `box_fill`, which holds the tile back until the growing box
+    /// has room for it.
+    pub const ISLAND_BOX_ROW: f32 = 34.0;
+    /// And the inset on all four sides. Shared with the pill's own vertical
+    /// padding, which is what makes the two heights agree by construction.
     pub const ISLAND_BOX_INSET: f32 = 10.0;
 
     /// Page header.
@@ -831,16 +845,25 @@ mod tests {
         assert!(metrics::ISLAND_WIDTH < metrics::WINDOW_W - metrics::SIDEBAR_WIDTH);
 
         // The fold is a journey from the pill to the head card, so the two ends
-        // have to be the same kind of thing. The card is a row plus an inset;
-        // the pill is a two-line body plus its own padding. Within a few pixels
-        // of each other, so the last of the travel is a fade rather than a jump
-        // — see `island_pill`.
+        // have to be the same kind of thing — and the same *size* of thing, not
+        // approximately. The card is a row plus an inset; the pill is a body
+        // plus its own padding; the two insets are the same number, so the
+        // equality is really `ISLAND_BOX_ROW == ISLAND_BODY`. It is asserted
+        // rather than assumed because it is what lets the hands-over be a
+        // crossfade: the pill's surface fades out on `1 − fold²` and the box's
+        // fades in on `fold²`, and those two only read as one gesture if the
+        // rectangles they are painting are the same rectangle.
         let card = metrics::ISLAND_BOX_ROW + 2.0 * metrics::ISLAND_BOX_INSET;
-        let pill = metrics::ISLAND_BODY + 2.0 * 10.0;
-        assert!(
-            (card - pill).abs() <= 6.0,
-            "card {card} and pill {pill} are too far apart to hand over"
+        let pill = metrics::ISLAND_BODY + 2.0 * metrics::ISLAND_BOX_INSET;
+        assert_eq!(
+            card, pill,
+            "the box a notice lands in is not the size of the pill that lands in it"
         );
+
+        // And the box has to be taller than the tile that goes in it: iced clips
+        // nothing, so a box that could not hold its own row would paint that row
+        // onto the card below.
+        assert!(metrics::ISLAND_BOX_ROW > metrics::NAV_ICON_TILE);
 
         // And the body has to be able to hold the sentences the product raises:
         // two lines of 13px text at the default line height.
