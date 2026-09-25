@@ -1962,9 +1962,16 @@ impl Boot {
         // Wide, the row fills and the label takes what is left of it. Folded,
         // the tile *is* the box's content and has to be centred in it: a `Row`
         // packs its children from the start and has only a cross-axis
-        // alignment, so one 40px tile in a 46px box would sit three pixels left
-        // of the centre line — visible, because the navigation rows below it are
-        // centred by their own containers and the two lines would disagree.
+        // alignment, so a lone tile would sit against the box's left inner edge
+        // — visible, because the navigation rows below are centred by their own
+        // containers and the two lines would disagree. Measured on the `d40d839`
+        // build with the rail folded: the tile's wash spans logical y 64..94
+        // (30 tall, `NAV_ICON_TILE`) and sits on the rail's own centre line at
+        // x = 54, i.e. centred rather than packed.
+        //
+        // The tile is `NAV_ICON_TILE` in *both* rails. The folded navigation
+        // rows use the larger `NAV_ICON_TILE_FOLDED` because their tile stands
+        // alone above a label; this box is 30 in a 34px row either way.
         let body: Element<'_, App> = if folded {
             container(mark)
                 .width(Length::Fill)
