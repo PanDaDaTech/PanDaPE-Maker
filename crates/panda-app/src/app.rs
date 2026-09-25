@@ -17,6 +17,7 @@ use iced::{
 use panda_core::brand;
 use panda_core::chrome;
 use panda_core::model::{NoticeTimeout, Section, SettingsGroup, ThemeMode, ToastKind};
+use panda_core::motion::{self, box_fill, box_rise, head_box, rail_width};
 use panda_core::os;
 use panda_core::paths;
 use panda_core::process;
@@ -1857,6 +1858,11 @@ impl Boot {
         fold: f32,
     ) -> Element<'a, App> {
         let risen = box_rise(fold);
+        // Height and inset arrive together, already in step. Asking for them
+        // separately is what the first version of this did, and it is how the
+        // box came to be taller than its own padding for two thirds of the
+        // gesture — see [`motion::head_box`].
+        let head_size = head_box(fold);
         let mut column: Vec<Element<'a, App>> = Vec::new();
 
         if !head.is_empty() {
@@ -1872,18 +1878,19 @@ impl Boot {
             // padding — at half height it would have 7px of room for a 30px tile
             // — so the tile could not be drawn until the very last frame and the
             // arrival would be a pop. Scaled, the room inside is exactly the
-            // row times how far the gesture has come, which is what [`box_room`]
-            // reads and what gives the fade its room to happen.
+            // row times how far the gesture has come, which is what
+            // [`motion::box_fill`] reads and what gives the fade its room to
+            // happen.
             let head_inset = Padding {
-                top: risen * metrics::ISLAND_BOX_INSET,
-                bottom: risen * metrics::ISLAND_BOX_INSET,
+                top: head_size.inset,
+                bottom: head_size.inset,
                 ..inset
             };
 
             column.push(
                 container(Column::with_children(head).spacing(2.0))
                     .width(Length::Fill)
-                    .height(Length::Fixed(risen * head_box_height()))
+                    .height(Length::Fixed(head_size.height))
                     .align_y(Alignment::Center)
                     .padding(head_inset)
                     .style(style::rail(skin.faded(risen)))
@@ -2245,20 +2252,6 @@ async fn query_signature() -> panda_core::signature::Report {
     panda_core::signature::run()
 }
 
-/// How wide the rail wants to be. The animation moves `Ease::current` towards
-/// this; nothing else decides the width.
-///
-/// Two widths and no third. `折叠后文本` used to offer a rail 18px wider that kept
-/// a two-character caption under each tile; it was removed, so the folded rail
-/// is the icon-only one and this is a two-way choice.
-fn rail_width(folded: bool) -> f32 {
-    if folded {
-        metrics::SIDEBAR_FOLDED
-    } else {
-        metrics::SIDEBAR_WIDTH
-    }
-}
-
 /// One of the two window buttons. `close` is the only place in the interface
 /// where hovering turns a control red, because it is the only control that ends
 /// the program.
@@ -2300,68 +2293,12 @@ fn fold_button<'a>(folded: bool, skin: Skin) -> Element<'a, App> {
         .into()
 }
 
-/// The head box's height, in pixels, once it is fully open.
-///
-/// Its row plus its own inset above and below — and the number that matters is
-/// the *outer* one, because it is matched against the pill's own outer height by
-/// `the_notice_pill_is_the_size_of_the_box_it_folds_into`. See
-/// [`metrics::ISLAND_BOX_ROW`].
-fn head_box_height() -> f32 {
-    metrics::ISLAND_BOX_ROW + 2.0 * metrics::ISLAND_BOX_INSET
-}
-
-/// How far the head box has opened, and how much of its colour it has.
-///
-/// Squared, so the box spends the first half of the gesture looking like it is
-/// not moving and the second half arriving — which is what makes it meet the
-/// pill, whose own surface is on the exact complement of this curve. The two add
-/// up to one at every point, so the hand-over really is a crossfade.
-fn box_rise(fold: f32) -> f32 {
-    (fold * fold).clamp(0.0, 1.0)
-}
-
-/// How much room the head box has for its row, at this point of the gesture.
-///
-/// The box's inset scales with its height — see [`Boot::rail_cards`] — so what
-/// is inside it is simply the row times how far the gesture has come. Scaling
-/// the inset is not a detail: with a *fixed* 10px inset the box would spend the
-/// first two thirds of the animation with less room inside it than its own
-/// padding, and the row would have to be held back to the final frame.
-fn box_room(fold: f32) -> f32 {
-    box_rise(fold) * metrics::ISLAND_BOX_ROW
-}
-
-/// How many pixels short of its row the box may be and still draw it.
-///
-/// iced clips nothing, so a tile drawn in a box that cannot hold it is drawn on
-/// the card below. This is the whole of the allowance, and it is spent at an
-/// opacity of nearly nothing — see the test.
-const BOX_GRACE: f32 = 6.0;
-
-/// How much of the head box's *contents* may be shown.
-///
-/// Zero until the box is within [`BOX_GRACE`] of holding its own row, then a
-/// fade over the last few pixels of its growth. The same curve runs backwards
-/// when an offer is taken up, so the box empties before it closes rather than
-/// closing around a glyph.
-///
-/// It has to be this late in the gesture, and that is a property of iced rather
-/// than a choice: there is no clipping and no transform, so a fixed 30px tile
-/// cannot be drawn growing — it can only be drawn, or not. Holding it back until
-/// there is room is what keeps it off the card underneath.
-fn box_fill(fold: f32) -> f32 {
-    ((box_room(fold) + BOX_GRACE - metrics::NAV_ICON_TILE) / BOX_GRACE).clamp(0.0, 1.0)
-}
-
-/// A straight line between two numbers, for the animations that are not fades.
-///
-/// `amount` is clamped rather than trusted: it comes from an easing that closes
-/// the last half per cent in one step, so it arrives at 0.995 as often as at 1.0,
-/// and an interpolation read past its end is how a row ends up a pixel taller
-/// than the design.
-fn lerp(from: f32, to: f32, amount: f32) -> f32 {
-    from + (to - from) * amount.clamp(0.0, 1.0)
-}
+// The head box's geometry — its height, its inset, how much room that leaves and
+// when its contents may be drawn — lives in `panda_core::motion` rather than
+// here. It is arithmetic rather than painting, and this crate is the one that
+// cannot be compiled on the machine it is being written on: `panda-app`'s only
+// compiler is CI, so anything that lives here gets one chance per build to be
+// right. `motion` is covered by the same `cargo test` as the rest of the core.
 
 /// The 灵动通知 while it is unfolded: a pill floating over the top of the content
 /// column, on its way into the box at the head of the rail.
@@ -2399,6 +2336,12 @@ fn island_pill<'a>(
 ) -> Element<'a, App> {
     let fold = fold.clamp(0.0, 1.0);
 
+    // Where it is, and how wide, in one value — see [`motion::pill`]. Both ends
+    // are numbers the layout already uses: unfolded it sits over the content
+    // column, level with the top of the page; folded it sits exactly on the
+    // rail's head box, at the width the box's card has.
+    let place = motion::pill(fold, rail);
+
     // Three curves, and they are three different things rather than one with a
     // fudge factor.
     //
@@ -2412,8 +2355,12 @@ fn island_pill<'a>(
     // * and the entrance multiplies both, because it is the same kind of
     //   quantity: `faded` is a colour blend, so two amounts of it compose by
     //   multiplying. It is a no-op at 1.0, which is the settled case.
-    let surface = (1.0 - fold * fold).clamp(0.0, 1.0);
-    let contents = (1.0 - fold.powf(0.6)).clamp(0.0, 1.0);
+    //
+    // The two are complements — `surface + box_rise == 1` at every point, which
+    // `panda_core::motion` asserts — so the pill and the box crossfade rather
+    // than doubling up or leaving a gap.
+    let surface = motion::surface_fade(fold);
+    let contents = motion::contents_fade(fold);
 
     let showing = (arrive.clamp(0.0, 1.0) * contents).clamp(0.0, 1.0);
     let visible = (arrive.clamp(0.0, 1.0) * surface).clamp(0.0, 1.0);
@@ -2512,11 +2459,13 @@ fn island_pill<'a>(
     // The body's height is fixed and its side padding closes up as it narrows.
     //
     // `Container::height` is the box *including* its padding, so the fixed
-    // number is the two lines plus the pill's own 10px above and below —
-    // [`metrics::ISLAND_BODY`] is the writing, not the card. The contents are
-    // centred inside that by `align_y`, which is not decoration either: the
-    // container's default is the top, and a one-line notice would otherwise sit
-    // against the top of a box sized for two.
+    // number is the writing plus the pill's own 10px above and below —
+    // [`metrics::ISLAND_BODY`] is the writing, not the card. The number comes
+    // from [`motion::pill_body_height`], which is the same expression the head
+    // box's outer height is built from, so the two rectangles cannot drift.
+    // The contents are centred inside it by `align_y`, which is not decoration
+    // either: the container's default is the top, and a one-line notice would
+    // otherwise sit against the top of a box sized for two.
     //
     // The side padding is 18px when the pill is over the content column and the
     // head box's own 10px inset when it has landed, interpolated on the fold.
@@ -2526,38 +2475,24 @@ fn island_pill<'a>(
     // and it makes the pill's last frame a different shape from the box's first.
     let bar = container(Row::with_children(parts).spacing(10.0).align_y(Alignment::Center))
         .width(Length::Fill)
-        .height(Length::Fixed(
-            metrics::ISLAND_BODY + 2.0 * metrics::ISLAND_BOX_INSET,
-        ))
+        .height(Length::Fixed(place.height()))
         .align_y(Alignment::Center)
-        .padding(Padding::from([
-            metrics::ISLAND_BOX_INSET,
-            lerp(18.0, metrics::ISLAND_BOX_INSET, fold),
-        ]))
+        .padding(Padding::from([metrics::ISLAND_BOX_INSET, place.side]))
         .style(style::island(arriving, visible));
-
-    // Where it is, as a function of the fold. Both ends are numbers the layout
-    // already uses: unfolded it sits over the content column, level with the top
-    // of the page; folded it sits exactly on the rail's head box. The width ends
-    // on the rail's own, and the left padding on the body's, so the last frame of
-    // the pill and the first of the box are the same rectangle.
-    let left = lerp(rail + metrics::BODY_GAP, metrics::BODY_PADDING, fold);
-    let top = metrics::TITLEBAR_HEIGHT + metrics::ISLAND_TOP * (1.0 - fold);
-    let width = lerp(metrics::ISLAND_WIDTH, rail, fold);
 
     container(
         container(mouse_area(bar).on_press(App::Session(Core::DismissToast)))
-            .width(Length::Fixed(width)),
+            .width(Length::Fixed(place.width)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
     .align_x(Alignment::Center)
     .align_y(Alignment::Start)
     .padding(Padding {
-        top,
+        top: place.top,
         right: metrics::BODY_PADDING,
         bottom: 0.0,
-        left,
+        left: place.left,
     })
     .into()
 }
@@ -2671,79 +2606,9 @@ mod tests {
         }
     }
 
-    /// The head box only shows its row once it has room for it.
-    ///
-    /// iced clips nothing: a 30px tile inside a box that is still growing is
-    /// drawn *outside* that box, over the make tools below it, and fading does
-    /// not help — a glyph at half colour in the wrong place is still a glyph in
-    /// the wrong place. So [`box_fill`] holds the row back until the box is
-    /// within [`BOX_GRACE`] of holding it, and this is the arithmetic that says
-    /// how much grace there is.
-    ///
-    /// The first version of this test asked for the box to *fully* hold the row
-    /// before drawing any of it, and CI caught the consequence of writing that
-    /// alongside an inset that did not scale: the assertion failed at fold 0.79
-    /// with 12.45px of room — the box had grown to nearly its full height and
-    /// still had less space inside it than its own padding. Scaling the inset
-    /// (see [`Boot::rail_cards`]) is what makes the room proportional, and the
-    /// grace is what makes the row arrive over a fade rather than a snap.
-    ///
-    /// Swept rather than spot-checked because the failure is a range and not a
-    /// point: the curve is right at both ends and could be wrong in between.
-    #[test]
-    fn the_head_box_only_shows_its_row_once_it_has_room_for_it() {
-        assert_eq!(box_rise(0.0), 0.0);
-        assert_eq!(box_rise(1.0), 1.0);
-        assert_eq!(box_fill(0.0), 0.0);
-        assert_eq!(box_fill(1.0), 1.0);
-
-        // Held back rather than shown from the start: four fifths of the way
-        // through the gesture the box is still too short for its own row, so
-        // the middle of the animation is an empty card rather than a squashed
-        // one.
-        assert_eq!(box_fill(0.8), 0.0);
-
-        // And it is a fade rather than a switch: at nine tenths of the gesture
-        // the row is on screen but not yet at full colour.
-        assert!(
-            box_fill(0.9) > 0.0 && box_fill(0.9) < 1.0,
-            "the row arrives in one step: {}",
-            box_fill(0.9)
-        );
-
-        for step in 0..=100 {
-            let fold = step as f32 / 100.0;
-            let shown = box_fill(fold);
-
-            if shown <= 0.0 {
-                continue;
-            }
-
-            assert!(
-                box_room(fold) + BOX_GRACE >= metrics::NAV_ICON_TILE,
-                "at fold {fold} the box draws its tile in {}px of room",
-                box_room(fold)
-            );
-        }
-    }
-
-    /// The box is the size of the pill that lands in it.
-    ///
-    /// The two are on complementary fades for the whole gesture — the pill's
-    /// surface on `1 − fold²`, the box's on `fold²` — and complementary fades
-    /// only read as one thing if the two are painting the same rectangle. The
-    /// same equality is asserted from the other side in `panda-core`'s tokens;
-    /// this is the half that checks the *layout* agrees, because the pill's
-    /// height comes from its body plus padding and the box's from its row plus
-    /// its inset, and the two are written in different files.
-    #[test]
-    fn the_box_the_notice_lands_in_is_the_size_of_the_pill() {
-        let box_height = head_box_height();
-        let pill_height = metrics::ISLAND_BODY + 2.0 * metrics::ISLAND_BOX_INSET;
-
-        assert_eq!(
-            box_height, pill_height,
-            "the pill is {pill_height}px tall and the box it folds into is {box_height}px"
-        );
-    }
+    // The head box's geometry is asserted in `panda_core::motion`, which the
+    // local test suite can actually run — see
+    // `the_box_always_has_exactly_the_room_it_claims` and its neighbours. Two
+    // copies of the same sweep, one of them in a crate that only CI can compile,
+    // is one copy more than the invariant needs and one place for it to rot.
 }

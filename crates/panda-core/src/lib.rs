@@ -10,7 +10,7 @@
 //! ## Platform split
 //!
 //! * Pure logic (planning, argument construction, parsing, colour maths,
-//!   configuration) compiles and is unit tested on any host.
+//!   animation curves, configuration) compiles and is unit tested on any host.
 //! * Anything that talks to Windows is behind [`cfg(windows)`]. Those modules
 //!   declare the Win32 entry points they use by hand instead of pulling in a
 //!   bindings crate, which keeps the dependency graph empty.
@@ -28,6 +28,7 @@ pub mod color;
 pub mod error;
 pub mod icon;
 pub mod model;
+pub mod motion;
 pub mod notice;
 pub mod settings;
 pub mod tokens;
