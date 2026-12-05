@@ -690,7 +690,27 @@ pub struct Boot {
     typed: String,
 }
 
+/// The window this screen can hold: the design size on a desktop, the screen
+/// minus a margin on a laptop or a VM, and a floor that follows the screen down
+/// instead of insisting on a height the display does not have.
+fn initial_window() -> (Size, Size) {
+    let (available_w, available_h) =
+        chrome::work_area().unwrap_or((metrics::WINDOW_W, metrics::WINDOW_H));
+
+    (
+        Size::new(
+            chrome::fit_to(metrics::WINDOW_W, metrics::WINDOW_MIN_W, available_w),
+            chrome::fit_to(metrics::WINDOW_H, metrics::WINDOW_MIN_H, available_h),
+        ),
+        Size::new(
+            metrics::WINDOW_MIN_W.min(available_w),
+            metrics::WINDOW_MIN_H.min(available_h),
+        ),
+    )
+}
+
 pub fn run() -> iced::Result {
+    let (size, min_size) = initial_window();
     iced::application(brand::PRODUCT_NAME, Boot::update, Boot::view)
         .subscription(Boot::subscription)
         .theme(Boot::theme)
@@ -706,8 +726,8 @@ pub fn run() -> iced::Result {
             ..iced::Settings::default()
         })
         .window(window::Settings {
-            size: Size::new(metrics::WINDOW_W, metrics::WINDOW_H),
-            min_size: Some(Size::new(metrics::WINDOW_MIN_W, metrics::WINDOW_MIN_H)),
+            size,
+            min_size: Some(min_size),
             position: window::Position::Centered,
             // The window is drawn by this program from its own 52px bar, and
             // that bar is the only place the product name and the two buttons

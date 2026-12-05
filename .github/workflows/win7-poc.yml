@@ -6,7 +6,15 @@ name: win7-poc
 # so a Windows 7 binary has to come from the Tier 3 target
 # `x86_64-win7-windows-msvc`, which ships no pre-built standard library: it is
 # produced here with `-Z build-std`, and that needs a nightly compiler plus the
-# `rust-src` component.
+# `rust-src` component. Because the target stays Tier 3, this job can never
+# share a compiler with the stable line — they are two toolchains by
+# construction, not by preference.
+#
+# The nightly is pinned by date rather than tracking `@nightly`. `-Z build-std`
+# is an unstable feature and the Tier 3 std is rebuilt from whatever source that
+# nightly happens to carry, so a floating nightly turns this job into a lottery:
+# it can break on a day when nothing in this repository changed. Bump the date
+# deliberately, in a commit of its own, when there is a reason to.
 #
 # This job is manually triggered and allowed to fail. It answers one question —
 # "does the engine and the software renderer still compile for that target?" —
@@ -20,6 +28,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Single source of truth for the pinned nightly; the install step and the
+  # cargo invocation below both read it so they cannot drift apart.
+  RUST_WIN7_TOOLCHAIN: nightly-2026-10-26
 
 jobs:
   poc:
@@ -31,19 +42,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-10-26
           components: rust-src
 
+      # `-Z build-std` rebuilds the standard library from source, so this job is
+      # minutes of compiler work even on a warm cache — the target directory is
+      # the whole point of caching it. `cache-all-crates` also keeps the registry
+      # and the `rust-src` component's dependencies; `cache-on-failure` means a
+      # link failure still leaves the next run with everything compiled.
+      #
+      # The key carries the nightly date: std is rebuilt from whatever source
+      # that nightly carries, so a cache from another date would be wrong.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: win7-poc
+          key: win7-poc-${{ env.RUST_WIN7_TOOLCHAIN }}
+          cache-all-crates: true
+          cache-on-failure: true
 
       # The workspace profile sets `panic = "abort"`, so the abort runtime has
       # to be rebuilt alongside the standard library.
       - name: Build for the Windows 7 target
         run: >-
-          cargo +nightly build
+          cargo +nightly-2026-10-26 build
           --release
           -p panda-app
           --target x86_64-win7-windows-msvc

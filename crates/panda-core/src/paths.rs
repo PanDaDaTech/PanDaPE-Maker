@@ -8,6 +8,7 @@ use crate::wide::{from_wide_string, to_wide};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -285,7 +286,18 @@ pub fn is_writable(path: &Path) -> bool {
     if ensure_dir(path).is_err() {
         return false;
     }
-    let probe = path.join(".pandape-write-test");
+    // The probe name carries a per-call serial. A fixed name let two threads
+    // delete each other's probe mid-write, so `is_writable` reported a false
+    // negative and `store_dir()` silently moved to `%APPDATA%\PanDaPE` — a
+    // change of destination nobody asked for and nobody was told about. A
+    // probe is written whenever a job resolves its working directory, and jobs
+    // run off the UI thread, so the collision was reachable outside tests.
+    static PROBES: AtomicU64 = AtomicU64::new(0);
+    let probe = path.join(format!(
+        ".pandape-write-test-{}-{}",
+        std::process::id(),
+        PROBES.fetch_add(1, Ordering::Relaxed)
+    ));
     match fs::write(&probe, b"probe") {
         Ok(()) => {
             let _ = fs::remove_file(&probe);
@@ -462,7 +474,19 @@ mod tests {
         let mut dir = std::env::temp_dir();
         dir.push(format!("pandape-write-{}", std::process::id()));
         assert!(is_writable(&dir));
-        assert!(!dir.join(".pandape-write-test").exists());
+        // Whatever it is called — the name now carries a per-call serial so
+        // that concurrent probes cannot erase each other — none may survive.
+        let leftover = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".pandape-write-test")
+            })
+            .count();
+        assert_eq!(leftover, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

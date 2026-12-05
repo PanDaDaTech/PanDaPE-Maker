@@ -36,12 +36,22 @@ jobs:
       # installed once instead of being downloaded twice by rustup.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.90.0
+          toolchain: 1.99.1
           components: rustfmt, clippy
 
+      # `key` separates the two jobs' caches: they build in different target
+      # directories and would evict each other otherwise. `cache-on-failure`
+      # saves what did compile even when a test fails, which is exactly when the
+      # next run needs it; `save-if` restores everywhere but saves only from the
+      # trunk, so a pull request cannot overwrite the cache main relies on.
+      #
+      # No `cache-all-crates` here: panda-core has no third-party dependencies,
+      # so there is no registry for it to keep.
       - uses: Swatinem/rust-cache@v2
         with:
           key: core
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # panda-core has no dependencies, so this is a plain `cargo test` with no
       # system prerequisites at all.
@@ -62,12 +72,18 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.90.0
+          toolchain: 1.99.1
           components: clippy
 
+      # Same split as the core job's cache, plus `cache-all-crates`: iced and
+      # its tree are most of what a cold run downloads, and keeping the whole
+      # registry means a dependency bump re-downloads nothing.
       - uses: Swatinem/rust-cache@v2
         with:
           key: app
+          cache-all-crates: true
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The interface is checked before it is built so a lint error surfaces
       # with a file/line instead of only failing the linker step.
@@ -91,9 +107,21 @@ jobs:
       - name: Test
         run: cargo test -p panda-app
 
+      # `target/` is already cached above, which is what makes a warm run fast.
+      # sccache covers the other case: when the rust-cache key changes — a
+      # dependency bump, a toolchain move, an eviction — the target directory is
+      # empty again, and object files from the previous build are still usable.
+      # It wraps the release build only, so lint and tests behave exactly as
+      # before; artifacts live in the Actions cache, never in the repository.
+      - name: sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       # Release profile comes from the workspace manifest: thin LTO, one codegen
       # unit, symbols stripped, panic = abort. That is what ships.
       - name: Build
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
         run: cargo build --release -p panda-app
 
       # The icon is painted by `crates/panda-app/build.rs` and compiled in with

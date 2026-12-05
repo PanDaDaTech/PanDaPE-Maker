@@ -28,6 +28,11 @@
 //! be caught. It raises a flag and says nothing else, because a window
 //! procedure runs on the message thread and may not touch the session.
 //!
+//! One more thing is answered here, before the window exists rather than
+//! after: **how big it opens**. The design size assumes a desktop, and
+//! [`work_area`] plus [`fit_to`] are what keep the window inside a laptop
+//! screen or a VM instead of opening taller than the display.
+//!
 //! The module is deliberately thin: every decision that can be a pure function
 //! is one, so the behaviour is testable without a window.
 
@@ -151,6 +156,104 @@ extern "system" {
         wparam: usize,
         lparam: isize,
     ) -> isize;
+    fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, win_ini: u32) -> i32;
+    fn GetDC(window: Hwnd) -> Hdc;
+    fn ReleaseDC(window: Hwnd, dc: Hdc) -> i32;
+}
+
+/// A device context. Only ever passed back to [`ReleaseDC`] here.
+type Hdc = *mut c_void;
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn GetDeviceCaps(dc: Hdc, index: i32) -> i32;
+}
+
+/// `SPI_GETWORKAREA` — the desktop minus the taskbar.
+const SPI_GETWORKAREA: u32 = 0x0030;
+/// `LOGPIXELSX` — dots per inch on the display, asked of the screen DC.
+const LOGPIXELSX: i32 = 88;
+/// The DPI every measurement in this program is written against.
+const REFERENCE_DPI: i32 = 96;
+
+/// The primary monitor's work area, in **logical** pixels — the unit
+/// `window::Settings` speaks.
+///
+/// Without this the window opens at its design size whatever the screen:
+/// 1020×716 logical is 1275×895 physical at 125%, which is taller than a
+/// 768-line display, so on a VM the window comes up with its bottom edge below
+/// the taskbar. `None` when Win32 cannot answer, and the caller then keeps the
+/// design size.
+pub fn work_area() -> Option<(f32, f32)> {
+    let mut rect = Rect::default();
+    // SAFETY: `rect` is a live, correctly typed `RECT` for the duration of the
+    // call, which is what `SPI_GETWORKAREA` writes into.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rect as *mut Rect as *mut c_void,
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+
+    let width = (rect.right - rect.left) as f32;
+    let height = (rect.bottom - rect.top) as f32;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+
+    let scale = system_scale();
+    Some((width / scale, height / scale))
+}
+
+/// The system DPI as a multiplier, read off the screen's device context.
+///
+/// `GetDpiForSystem` would be cleaner but only exists from Windows 10 1607;
+/// this program also ships for 7, and the device-context answer has been there
+/// since 2000 — which is why this is `gdi32` rather than the newer entry point.
+fn system_scale() -> f32 {
+    // SAFETY: a null window asks for the screen DC, which `ReleaseDC` is then
+    // given back. Both handles are only used inside this block.
+    unsafe {
+        let dc = GetDC(core::ptr::null_mut());
+        if dc.is_null() {
+            return 1.0;
+        }
+        let dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(core::ptr::null_mut(), dc);
+        if dpi > 0 {
+            dpi as f32 / REFERENCE_DPI as f32
+        } else {
+            1.0
+        }
+    }
+}
+
+/// How big to open the window, and how small it is allowed to get.
+///
+/// The design size when the screen has room for it *and* a margin around it —
+/// a window that touches every edge reads as maximised, and this one cannot be
+/// maximised on purpose. On a smaller screen the window takes the available
+/// space minus that margin, and if even the minimum does not fit, the minimum
+/// comes down to what the screen has: refusing to open smaller than a size the
+/// display cannot hold is how the window ends up taller than the desktop.
+pub fn fit_to(design: f32, min: f32, available: f32) -> f32 {
+    const MARGIN: f32 = 48.0;
+    const SHARE: f32 = 0.94;
+
+    if available >= design + MARGIN {
+        design
+    } else if available * SHARE >= min {
+        (available * SHARE).round()
+    } else if available >= min {
+        min
+    } else {
+        available.floor().max(320.0)
+    }
 }
 
 // `dwmapi` ships with every supported system, but the call is only needed on
@@ -395,6 +498,19 @@ mod tests {
             0x00CE_0000
         );
         assert_eq!(without_maximize_box(0), 0);
+    }
+
+    #[test]
+    fn the_window_shrinks_when_the_screen_cannot_hold_the_design() {
+        // Plenty of room: the design size, no bigger.
+        assert_eq!(fit_to(1020.0, 960.0, 1920.0), 1020.0);
+        // Room, but not the margin: 94% of what is there.
+        assert_eq!(fit_to(1020.0, 960.0, 1060.0), 996.0);
+        // Not even 94% clears the floor — the floor still fits, so keep it.
+        assert_eq!(fit_to(1020.0, 960.0, 1000.0), 960.0);
+        // A screen smaller than the floor itself (a 125% 768-line VM): take
+        // the screen, because a floor the display cannot hold is not a floor.
+        assert_eq!(fit_to(716.0, 640.0, 582.0), 582.0);
     }
 
     #[test]

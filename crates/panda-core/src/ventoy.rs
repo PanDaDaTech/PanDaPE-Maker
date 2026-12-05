@@ -444,6 +444,16 @@ pub fn read_version(root: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A per-call serial for naming scratch directories.
+    ///
+    /// Tests run in parallel and share one PID, so a name derived from the PID
+    /// alone puts every test on the same directory and the writes collide.
+    fn unique_serial() -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SERIAL: AtomicUsize = AtomicUsize::new(0);
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn request(action: Action) -> VentoyRequest {
         let mut request = VentoyRequest::new(action, Target::PhysicalDrive(1));
         request.working_directory = std::env::temp_dir();
@@ -585,7 +595,11 @@ mod tests {
 
     #[test]
     fn status_is_read_back_from_the_three_files() {
-        let directory = std::env::temp_dir().join(format!("pandape-ventoy-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!(
+            "pandape-ventoy-{}-{}",
+            std::process::id(),
+            unique_serial()
+        ));
         std::fs::create_dir_all(&directory).unwrap();
         let files = OutputFiles::in_directory(&directory);
         clear_status(&files).unwrap();
@@ -691,7 +705,11 @@ mod tests {
 
     #[test]
     fn read_version_prefers_the_package_file_then_the_partition() {
-        let root = std::env::temp_dir().join(format!("pandape-ventoy-pkg-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "pandape-ventoy-pkg-{}-{}",
+            std::process::id(),
+            unique_serial()
+        ));
         let _ = std::fs::remove_dir_all(&root);
 
         // Nothing there at all.

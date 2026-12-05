@@ -578,8 +578,19 @@ mod tests {
 
     /// A stand-in payload: the entry builder insists on real files, which is
     /// exactly the check being tested elsewhere.
+    ///
+    /// The directory name carries a per-call serial. Tests run in parallel and
+    /// share one PID, so a name derived from the PID alone made every test
+    /// write `boot.wim` to the same path at the same time — and on Windows two
+    /// concurrent creates of one path do not both win.
     fn payload() -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("pandape-local-{}", std::process::id()));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SERIAL: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pandape-local-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let wim = dir.join("boot.wim");
         let sdi = dir.join("boot.sdi");

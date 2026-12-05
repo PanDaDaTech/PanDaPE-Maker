@@ -3,8 +3,14 @@
 #
 # The Windows 7 compatibility build is a separate, manually triggered workflow
 # (`.github/workflows/win7-poc.yml`) because it needs a nightly compiler plus
-# the Tier 3 `x86_64-win7-windows-msvc` target and `-Z build-std`.
+# the Tier 3 `x86_64-win7-windows-msvc` target and `-Z build-std`. That target
+# has no pre-built standard library, so stable can never produce a Win7 binary
+# and the two lines stay on two different compilers by construction.
+#
+# NOTE: this file is only honoured by rustup. A standalone toolchain (no
+# `rustup` on PATH) ignores it entirely, so a local build may use a newer
+# compiler than CI does — see the version notes in README.
 [toolchain]
-channel = "1.90.0"
+channel = "1.99.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
