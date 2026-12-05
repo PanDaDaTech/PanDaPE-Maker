@@ -18,6 +18,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A push that supersedes another cancels the older run. Without this, a few
+# commits in a row queue a few builds and the last one finishes last — the queue
+# is the slowest part of the pipeline, not the compiler.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -39,17 +46,17 @@ jobs:
           toolchain: 1.99.1
           components: rustfmt, clippy
 
-      # `key` separates the two jobs' caches: they build in different target
-      # directories and would evict each other otherwise. `cache-on-failure`
-      # saves what did compile even when a test fails, which is exactly when the
-      # next run needs it; `save-if` restores everywhere but saves only from the
-      # trunk, so a pull request cannot overwrite the cache main relies on.
-      #
-      # No `cache-all-crates` here: panda-core has no third-party dependencies,
-      # so there is no registry for it to keep.
+      # `key` separates the two jobs' caches: they build different profiles in
+      # different target directories and would evict each other otherwise.
+      # `cache-on-failure` saves what did compile even when a test fails, which
+      # is exactly when the next run needs it; `save-if` restores everywhere but
+      # saves only from the trunk, so a pull request cannot overwrite the cache
+      # main relies on. `cache-all-crates` because this job also lints the
+      # interface, and iced is most of what it would otherwise download.
       - uses: Swatinem/rust-cache@v2
         with:
           key: core
+          cache-all-crates: true
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -63,17 +70,33 @@ jobs:
       - name: Lint
         run: cargo clippy -p panda-core --all-targets
 
+      # The interface is linted here, and only here. `cargo clippy` is a type
+      # check with lints on top: it needs iced compiled to metadata, which in
+      # `check` mode is ~45s, while the app job needs iced compiled for real.
+      # Doing both in that job meant paying for the tree three times — check,
+      # debug test, release build. This job has the spare minutes: it is 25s
+      # against the app job's five minutes, so the lint moved to the shorter one
+      # and the two jobs now run in parallel.
+      #
+      # `--all-targets` so the test modules are type checked too.
+      - name: Lint the interface
+        run: cargo clippy -p panda-app --all-targets
+
   app:
     name: app — build windows x64
     runs-on: windows-latest
-    needs: core
+    # Deliberately not `needs: core`. The two jobs share nothing but the
+    # checkout — the core job lints the interface for itself — and waiting for
+    # it spent 99s per run on the clock without saving a single compile. The
+    # workflow still goes red if either half fails.
     steps:
       - uses: actions/checkout@v4
 
+      # No `clippy` component: the linting happens in the core job, so this one
+      # only needs a compiler and cargo.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
-          components: clippy
 
       # Same split as the core job's cache, plus `cache-all-crates`: iced and
       # its tree are most of what a cold run downloads, and keeping the whole
@@ -85,36 +108,33 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The interface is checked before it is built so a lint error surfaces
-      # with a file/line instead of only failing the linker step.
-      #
-      # `--all-targets` so the test modules are type checked too, which is a
-      # backstop for the step below rather than a substitute for it.
-      - name: Lint
-        run: cargo clippy -p panda-app --all-targets
-
-      # This crate's tests used to never run anywhere: `panda-core` is what
-      # `cargo test` was pointed at, so a `#[test]` here only compiled if
-      # somebody remembered to ask for `--all-targets`, and it ran if somebody
-      # remembered to run it by hand.
-      #
-      # Both of the bugs that prompted this were of exactly that kind — an
-      # animation whose amount no clock ever advanced, and a colour token that
-      # dropped its alpha — and neither was reachable from `panda-core`, because
-      # neither is about the engine. They are here because this is the crate
-      # they are about, and they are run because a test nobody runs is a comment
-      # with syntax.
-      - name: Test
-        run: cargo test -p panda-app
-
       # `target/` is already cached above, which is what makes a warm run fast.
       # sccache covers the other case: when the rust-cache key changes — a
       # dependency bump, a toolchain move, an eviction — the target directory is
       # empty again, and object files from the previous build are still usable.
-      # It wraps the release build only, so lint and tests behave exactly as
-      # before; artifacts live in the Actions cache, never in the repository.
+      # It wraps the release builds below (test and binary), never the lints,
+      # which live in the other job; artifacts stay in the Actions cache.
       - name: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
+
+      # `--release` on purpose. A debug test build compiles the same iced tree a
+      # second time, into a second profile, and that was 103s spent on artefacts
+      # the build never reused. Release is the profile the binary is built in,
+      # so the dependencies compiled here are the ones `cargo build` asks for
+      # next: the test pays for the tree once and the build only adds the
+      # crate's own object files.
+      #
+      # This crate's tests used to never run anywhere: `panda-core` is what
+      # `cargo test` was pointed at, so a `#[test]` here only compiled if
+      # somebody remembered to ask for `--all-targets`, and it ran if somebody
+      # remembered to run it by hand. Both of the bugs that prompted this were
+      # of exactly that kind — an animation whose amount no clock ever advanced,
+      # and a colour token that dropped its alpha.
+      - name: Test
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
+        run: cargo test --release -p panda-app
 
       # Release profile comes from the workspace manifest: thin LTO, one codegen
       # unit, symbols stripped, panic = abort. That is what ships.
