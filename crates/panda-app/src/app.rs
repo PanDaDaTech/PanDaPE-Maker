@@ -138,6 +138,14 @@ pub enum App {
     CustomSave,
     /// 「还原默认」 on the 自定义 page.
     CustomReset,
+    /// 主页上的「自定义」入口，或者从自定义页退回来。
+    ///
+    /// 自定义 is a page hanging off home rather than a navigation row of its
+    /// own: the rail's folded height has a test that the seven existing rows
+    /// only just fit, and an eighth would push the last one past the window's
+    /// bottom edge. So it opens the way a settings tab does — as a view of the
+    /// page it hangs off.
+    OpenCustom(bool),
     /// A row on the 自定义 page that opens a page of its own.
     ///
     /// The name travels rather than a section, because those six pages are not
@@ -717,6 +725,8 @@ pub struct Boot {
     /// panel are on, the input method is on, and the "only on touch devices"
     /// rule is the one that decides the keyboard at boot.
     custom: [bool; 6],
+    /// Whether the 自定义 page is the one on screen.
+    custom_open: bool,
 }
 
 /// The window this screen can hold: the design size on a desktop, the screen
@@ -855,6 +865,7 @@ impl Boot {
                 // empty string and not a seeded number.
                 typed: String::new(),
                 custom: [true, true, true, true, true, true],
+                custom_open: false,
             },
             window::get_oldest().map(App::Window),
         )
@@ -1309,6 +1320,11 @@ impl Boot {
 
     fn dispatch(&mut self, message: App) -> Task<App> {
         match message {
+            App::OpenCustom(open) => {
+                self.custom_open = open;
+                Task::none()
+            }
+
             App::CustomToggle(index) => {
                 if let Some(flag) = self.custom.get_mut(index as usize) {
                     *flag = !*flag;
@@ -1888,6 +1904,7 @@ impl Boot {
                 None,
                 typing,
                 self.custom,
+                self.custom_open,
             ))
             .padding(Padding {
                     top: 0.0,
@@ -1911,7 +1928,8 @@ impl Boot {
                 self.about_tab,
                 back,
                 typing,
-                self.custom
+                self.custom,
+                self.custom_open
             )
         ]
         .spacing(metrics::BODY_GAP)
@@ -2746,7 +2764,6 @@ fn island_pill<'a>(
 pub fn glyph_for(section: Section) -> Glyph {
     match section {
         Section::Home => Glyph::Home,
-        Section::Custom => Glyph::Palette,
         Section::Usb => Glyph::Usb,
         Section::Iso => Glyph::Disc,
         Section::Local => Glyph::Drive,

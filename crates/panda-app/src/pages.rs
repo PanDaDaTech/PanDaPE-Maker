@@ -87,9 +87,12 @@ pub fn workspace<'a>(
     back: Option<App>,
     typing: Option<Typing<'a>>,
     custom: [bool; 6],
+    custom_open: bool,
 ) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(session, skin, settings, about_tab, back, typing, custom),
+        Screen::Idle => page(
+            session, skin, settings, about_tab, back, typing, custom, custom_open,
+        ),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
@@ -104,10 +107,16 @@ fn page<'a>(
     back: Option<App>,
     typing: Option<Typing<'a>>,
     custom: [bool; 6],
+    custom_open: bool,
 ) -> Element<'a, App> {
+    // 自定义 hangs off home rather than sitting in the rail — see
+    // `App::OpenCustom` — so it is answered before the section is read.
+    if custom_open {
+        return custom_page(custom, skin);
+    }
+
     match session.section {
         Section::Home => home(session, skin),
-        Section::Custom => custom_page(custom, skin),
         Section::Usb => usb(session, skin, back),
         Section::Iso => iso(session, skin, back),
         Section::Local => local(session, skin, back),
@@ -163,7 +172,7 @@ fn custom_page<'a>(custom: [bool; 6], skin: Skin) -> Element<'a, App> {
         Glyph::Palette,
         "自定义",
         Some("写入之前，先改好 PE 里的样子"),
-        None,
+        Some(App::OpenCustom(false)),
         skin,
     );
 
@@ -397,6 +406,28 @@ fn home<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
 
     items.push(current_device(session, skin));
     items.push(quick_start(skin));
+
+    // The way into 自定义. It is a card rather than a rail row because the
+    // folded rail is already full — see `App::OpenCustom`.
+    items.push(widgets::card(
+        widgets::list_row(
+            Glyph::Palette,
+            "自定义 PE",
+            "开始菜单 · 工具 · 驱动 · 注册表 · 启动配置",
+            vec![widgets::action_inline(
+                "打开",
+                Some(Glyph::Forward),
+                Kind::Plain,
+                Length::Shrink,
+                skin,
+                Some(App::OpenCustom(true)),
+            )],
+            skin,
+            Some(App::OpenCustom(true)),
+        ),
+        skin,
+        [2.0, 2.0],
+    ));
 
     if let Some(recent) = recent(session, skin) {
         items.push(recent);
