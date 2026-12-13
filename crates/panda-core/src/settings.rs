@@ -240,14 +240,14 @@ impl Preferences {
     /// [`Engine::available_on`]'s own preference order: the version of Windows
     /// decides which engines *could* run, `is_present` decides which of those
     /// are actually here, and the layout on screen decides which of those can
-    /// build it. `Pecmd` is the fallback for a host with nothing usable at all —
-    /// an incomplete payload — because it is the one engine that needs nothing
-    /// from Windows.
+    /// build it. `Diskoa` is the fallback for a host with nothing usable at all
+    /// — an incomplete payload — because it is the one engine that needs
+    /// nothing from Windows.
     pub fn auto_engine(&self) -> Engine {
         self.usable_engines()
             .first()
             .copied()
-            .unwrap_or(Engine::Pecmd)
+            .unwrap_or(Engine::Diskoa)
     }
 
     /// The engine a job will actually run.
@@ -561,9 +561,11 @@ impl Preferences {
             // configuration from a newer build must not be read as a choice
             // this one cannot honour.
             prefs.engine = match value {
-                "pecmd" => Some(Engine::Pecmd),
-                "gdisk32" => Some(Engine::Gdisk32),
+                "diskoa" => Some(Engine::Diskoa),
                 "diskpart" => Some(Engine::Diskpart),
+                // 两个已经不存在的引擎：它们写过盘的配置读回来时落到现在的
+                // 默认上，而不是变成「自动」——用户当时确实挑过一个内置方案。
+                "pecmd" | "gdisk32" => Some(Engine::Diskoa),
                 _ => None,
             };
         }
@@ -969,8 +971,7 @@ fn engine_name(engine: Option<Engine>) -> &'static str {
     match engine {
         None => "auto",
         Some(Engine::Diskpart) => "diskpart",
-        Some(Engine::Pecmd) => "pecmd",
-        Some(Engine::Gdisk32) => "gdisk32",
+        Some(Engine::Diskoa) => "diskoa",
     }
 }
 
@@ -1096,8 +1097,7 @@ mod tests {
         // never chosen an engine reads back as 自动 on a machine whose first
         // available engine is another one. A default that is also "the key is
         // absent" cannot be told from a file written before the key existed.
-        for engine in [None, Some(Engine::Diskpart), Some(Engine::Pecmd), Some(Engine::Gdisk32)]
-        {
+        for engine in [None, Some(Engine::Diskpart), Some(Engine::Diskoa)] {
             let prefs = Preferences {
                 engine,
                 ..Preferences::default()
@@ -1126,7 +1126,7 @@ mod tests {
         assert_eq!(prefs.effective_engine(), prefs.auto_engine());
         assert_eq!(
             prefs.auto_engine(),
-            prefs.usable_engines().first().copied().unwrap_or(Engine::Pecmd)
+            prefs.usable_engines().first().copied().unwrap_or(Engine::Diskoa)
         );
 
         // The settings row lists a superset of what a job can use: it is about

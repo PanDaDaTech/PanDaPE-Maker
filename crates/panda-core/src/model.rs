@@ -209,36 +209,40 @@ impl CertPlan {
 
 /// Which program carries out the partitioning.
 ///
-/// All three produce the same layout; they differ in what the host system can
-/// offer. `Diskpart` is the modern one and the only one that can shrink an
-/// existing volume, `Pecmd` is the payload's own script host and works back to
-/// Windows 7, and `Gdisk32` is the last resort on systems where neither of the
-/// other two is usable. The order of [`Engine::ALL`] is the order they are
+/// Both produce the same layout; they differ in what the host system can
+/// offer. `Diskoa` is bundled and writes the partition entries itself, so it
+/// works on every Windows the product supports; `Diskpart` is the system tool
+/// and the only one that can shrink an existing volume, which is what it needs
+/// Windows 10 1703 for. The order of [`Engine::ALL`] is the order they are
 /// preferred in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Engine {
+    /// 内置 diskoa：直接改扇区写分区表，XP 起都能用。
+    ///
+    /// 它是默认。系统自带的 `diskpart` 要到 Windows 10 1703 才肯收缩一个正在
+    /// 使用的卷，而这里要分的那块盘在制作时正是被系统挂着的；diskoa 不靠
+    /// `diskpart` 的收缩，自己按偏移把分区放在该在的位置。
+    Diskoa,
+    /// 系统自带 `diskpart`。
     Diskpart,
-    Pecmd,
-    Gdisk32,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 3] = [Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32];
+    /// 顺序就是优先顺序：自动先挑 diskoa，它不在盘上才轮到 diskpart。
+    pub const ALL: [Engine; 2] = [Engine::Diskoa, Engine::Diskpart];
 
     pub fn label(self) -> &'static str {
         match self {
+            Engine::Diskoa => "diskoa",
             Engine::Diskpart => "diskpart",
-            Engine::Pecmd => "PECMD",
-            Engine::Gdisk32 => "Gdisk32",
         }
     }
 
     /// What the choice means, in the row under the dropdown.
     pub fn hint(self) -> &'static str {
         match self {
-            Engine::Diskpart => "系统自带 diskpart，Win10 1703 及以上可用，最稳",
-            Engine::Pecmd => "内置 PECMD 分区与格式化，Win7 及以上都能用",
-            Engine::Gdisk32 => "内置 Gdisk32，最后的兜底方案，老系统上更可靠",
+            Engine::Diskoa => "内置 diskoa，直接改扇区 · 默认，XP 起都能用",
+            Engine::Diskpart => "系统自带 diskpart，Win10 1703 及以上可用",
         }
     }
 
@@ -246,13 +250,13 @@ impl Engine {
     ///
     /// `diskpart` only became able to shrink a mounted volume in the 1703
     /// release of Windows 10, and the layout needs that to carve the EFI
-    /// volumes out of the data partition; before it, the two payload engines
-    /// take over. This is the version half of the decision — whether the
-    /// program is actually on disk is [`Engine::is_present`].
+    /// volumes out of the data partition. diskoa writes the partition entries
+    /// itself and needs none of it. This is the version half of the decision —
+    /// whether the program is actually on disk is [`Engine::is_present`].
     pub fn runs_on(self, version: crate::os::WindowsVersion) -> bool {
         match self {
+            Engine::Diskoa => true,
             Engine::Diskpart => version.major >= 10 && version.build >= DISKPART_MIN_BUILD,
-            Engine::Pecmd | Engine::Gdisk32 => true,
         }
     }
 
@@ -271,36 +275,21 @@ impl Engine {
     /// as the version. `diskpart` is a system tool and is looked up the way
     /// Windows looks it up; a bare `Path::exists` on the name would answer for
     /// the current directory instead.
-    ///
-    /// The writer this program follows probes a **marker file** instead —
-    /// `Bin\2` for its `PECMD` engine and `Bin\3` for its `Gdisk32` one — so a
-    /// distribution can ship the marker without the program and still count as
-    /// supporting the engine. That is a packaging answer to a packaging
-    /// question, and this build answers the same question by looking for the
-    /// program itself: both engines' executables sit in `Bin\tools` and are
-    /// packaged from there, so a marker beside them could only ever disagree
-    /// with the thing it is standing in for.
     pub fn is_present(self, tools: &crate::partition::ToolPaths) -> bool {
         match self {
+            Engine::Diskoa => tools.diskoa.is_file(),
             Engine::Diskpart => crate::paths::find_system_tool(&tools.diskpart).is_some(),
-            Engine::Pecmd => tools.pecmd.is_file(),
-            Engine::Gdisk32 => tools.gdisk32.is_file(),
         }
     }
 
     /// Whether this engine can lay out `mode` at all.
     ///
-    /// `Gdisk32` places partitions by taking successive free space and has no
-    /// way to say where one starts, so it cannot keep the ten megabytes at the
-    /// front of the disk that `fbinst`'s UD area needs in the three-partition
-    /// layout. That layout is therefore offered with the other two engines
-    /// only, rather than with a sequence that would produce a drive whose
-    /// legacy BIOS path has nowhere to live.
-    pub fn supports(self, mode: PartitionMode) -> bool {
-        match self {
-            Engine::Gdisk32 => mode != PartitionMode::Triple,
-            Engine::Diskpart | Engine::Pecmd => true,
-        }
+    /// Both can produce all three partitioned shapes. It stays a method rather
+    /// than being folded away because the interface asks it while building the
+    /// dropdown, and a layout an engine cannot build must not be offered with
+    /// it.
+    pub fn supports(self, _mode: PartitionMode) -> bool {
+        true
     }
 
     /// The first engine that both suits the host and is on disk.
@@ -1043,12 +1032,12 @@ mod tests {
     fn the_engine_list_follows_the_host_build() {
         use crate::os::WindowsVersion;
 
-        // Windows 10 from 1703 onwards: all three, `diskpart` first.
+        // Windows 10 from 1703 onwards: both, diskoa first.
         for build in [15_063, 19_041, 22_621] {
             let version = WindowsVersion::new(10, 0, build);
             assert_eq!(
                 Engine::available_on(version),
-                vec![Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32],
+                vec![Engine::Diskoa, Engine::Diskpart],
                 "build {build}"
             );
         }
@@ -1063,15 +1052,15 @@ mod tests {
         ] {
             assert_eq!(
                 Engine::available_on(version),
-                vec![Engine::Pecmd, Engine::Gdisk32],
+                vec![Engine::Diskoa],
                 "{version:?}"
             );
         }
 
-        // A machine with no engine at all never happens, and `ALL` is what the
-        // dropdown is built from, so the two must not drift apart.
-        assert_eq!(Engine::ALL.len(), 3);
-        assert_eq!(Engine::ALL[0], Engine::Diskpart);
+        // `ALL` is what the dropdown is built from, so the two must not drift
+        // apart — and the first entry is what 自动 picks.
+        assert_eq!(Engine::ALL.len(), 2);
+        assert_eq!(Engine::ALL[0], Engine::Diskoa);
     }
 
     #[test]
@@ -1091,15 +1080,14 @@ mod tests {
 
         let absent = ToolPaths {
             diskpart: PathBuf::from("no-such-diskpart-7b2e.exe"),
-            pecmd: PathBuf::from(r"C:\no-such-directory\PECMD.EXE"),
-            gdisk32: PathBuf::from(r"C:\no-such-directory\gdisk32.exe"),
+            diskoa: PathBuf::from(r"C:\no-such-directory\diskoa.exe"),
             bcdedit: PathBuf::from("no-such-bcdedit-7b2e.exe"),
             ..ToolPaths::bundled()
         };
         // A stripped-down image that carries neither the program nor the
         // tool: nothing is offered, rather than a program that would fail to
         // start halfway through laying out a disk.
-        for engine in [Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32] {
+        for engine in [Engine::Diskoa, Engine::Diskpart] {
             assert!(!engine.is_present(&absent), "{engine:?} claimed to be there");
         }
         assert_eq!(Engine::preferred_for(crate::os::detect(), &absent), None);

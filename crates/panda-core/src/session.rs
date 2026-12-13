@@ -2269,9 +2269,9 @@ mod tests {
             session.prefs.auto_engine()
         );
 
-        // Something outside the list — a `Gdisk32` on a three-partition layout,
-        // or a `diskpart` on a system too old for it — must not become the
-        // form's answer, or the page would offer a layout the job refuses.
+        // Something outside the list — a `diskpart` on a system too old for it —
+        // must not become the form's answer, or the page would offer a layout
+        // the job refuses.
         let unusable = Engine::ALL
             .into_iter()
             .find(|engine| !usable.contains(engine));

@@ -170,22 +170,21 @@ pub fn fatio_executable() -> PathBuf {
     tools_dir().join("fatio.exe")
 }
 
-/// `Bin\tools\PECMD.EXE` — the script host whose `PART`, `DFMT` and `SHOW`
-/// commands carry out the layout on systems that have no usable `diskpart`.
+/// `Bin\tools\diskoa.exe` — the bundled partitioner, and the default engine.
 ///
-/// It ships in the payload rather than being borrowed from the host because
-/// the whole point of this engine is the machines the host cannot serve:
-/// Windows 7, 8 and 8.1, and the 1607 build of Windows 10.
-pub fn pecmd_executable() -> PathBuf {
-    tools_dir().join("PECMD.EXE")
+/// It writes partition entries straight into the sector, so it can lay out a
+/// disk Windows is holding — which is exactly the situation a USB stick is in
+/// while it is being made.
+pub fn diskoa_executable() -> PathBuf {
+    tools_dir().join("diskoa.exe")
 }
 
-/// `Bin\tools\gdisk32.exe` — the oldest of the three partition engines.
+/// `Bin\tools\cdoa.exe` — reads an ISO's directory without mounting it.
 ///
-/// It addresses a disk by a **one-based** number, which is why every command
-/// built for it adds one to the index the rest of the program uses.
-pub fn gdisk32_executable() -> PathBuf {
-    tools_dir().join("gdisk32.exe")
+/// Kept beside diskoa because the pair works as one: `cdoa` lists what is in
+/// the image and copies it onto a partition `diskoa` has just made.
+pub fn cdoa_executable() -> PathBuf {
+    tools_dir().join("cdoa.exe")
 }
 
 /// `Bin\tools\ud.fba` — the UD image loaded into the hidden area.
@@ -411,9 +410,9 @@ mod tests {
         assert!(ud_image().ends_with(r"Bin\tools\ud.fba"));
         assert!(fbinst_executable().ends_with(r"Bin\tools\fbinst.exe"));
         assert!(fatio_executable().ends_with(r"Bin\tools\fatio.exe"));
-        // The two engines that back up `diskpart` on older systems.
-        assert!(pecmd_executable().ends_with(r"Bin\tools\PECMD.EXE"));
-        assert!(gdisk32_executable().ends_with(r"Bin\tools\gdisk32.exe"));
+        // The bundled partitioner and the ISO reader that feeds it.
+        assert!(diskoa_executable().ends_with(r"Bin\tools\diskoa.exe"));
+        assert!(cdoa_executable().ends_with(r"Bin\tools\cdoa.exe"));
         assert!(external_config_file().ends_with(r"Bin\加载外置设置.wcs"));
         assert!(local_nt5_loader().ends_with(r"Bin\local\FENPE"));
     }

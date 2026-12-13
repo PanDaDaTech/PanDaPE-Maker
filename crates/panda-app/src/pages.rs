@@ -1787,7 +1787,7 @@ fn boot_plan_row<'a>(chosen: BootPlan, skin: Skin) -> Element<'a, App> {
     widgets::field("启动方案", control.into(), skin)
 }
 
-/// 自动 / diskpart / PECMD / Gdisk32.
+/// 自动 / diskoa / diskpart.
 ///
 /// 自动 comes first and is the default, and what it means is deliberately not
 /// this widget's business: [`Preferences::effective_engine`] answers it, and

@@ -29,19 +29,19 @@
 //! is how an upgrade tells the two apart later, which is also why only the
 //! *first* volume follows the size chosen on the 设备 tab.
 //!
-//! ## Three engines
+//! ## Two engines
 //!
-//! `diskpart` is the modern one: it builds the data partition and carves the
-//! EFI volumes out of its tail with `shrink`, which is why it needs Windows 10
-//! 1703 or newer. `PECMD` and `Gdisk32` are the payload's own tools and place
-//! every partition at an explicit offset instead, working inwards from the
-//! disk's own size — which is why they need [`LayoutRequest::disk_size_mib`]
-//! and `diskpart` does not.
+//! `diskoa` is the default: a bundled partitioner that writes the partition
+//! entries into the sector itself. It lays each volume at an explicit offset,
+//! working inwards from the disk's own size, which is why it needs
+//! [`LayoutRequest::disk_size_mib`]. Because it never asks the system to shrink
+//! a mounted volume, it works on every Windows the product supports, back to
+//! XP — and on the stick currently plugged in, which `diskpart` cannot touch
+//! before Windows 10 1703.
 //!
-//! `Gdisk32` cannot place a partition at a given offset at all, and the
-//! three-partition layout depends on ten megabytes of free space at the very
-//! front of the disk for `fbinst`'s UD area. [`Engine::supports`] rules that
-//! one combination out rather than shipping a sequence nobody could verify.
+//! `diskpart` is the system tool, kept as the second choice. It builds the data
+//! partition and carves the EFI volumes out of its tail with `shrink`, so it is
+//! only offered from build 15063 onwards.
 //!
 //! ## One deviation, on purpose
 //!
@@ -164,10 +164,12 @@ pub struct ToolPaths {
     pub bootice: PathBuf,
     pub fbinst: PathBuf,
     pub fatio: PathBuf,
-    /// The payload's own script host, for [`Engine::Pecmd`].
-    pub pecmd: PathBuf,
-    /// The fallback partitioner, for [`Engine::Gdisk32`].
-    pub gdisk32: PathBuf,
+    /// The bundled partitioner, for [`Engine::Diskoa`].
+    ///
+    /// It writes partition entries into the sector instead of asking the system
+    /// to shrink a volume, which is what makes it work on a stick Windows is
+    /// holding.
+    pub diskoa: PathBuf,
     /// `ud.fba`, loaded into the hidden UD area of the three-partition layout.
     pub ud_image: PathBuf,
     /// System tool, resolved through `PATH` like `diskpart`.
@@ -195,8 +197,7 @@ impl ToolPaths {
             bootice: paths::bootice_executable(),
             fbinst: paths::fbinst_executable(),
             fatio: paths::fatio_executable(),
-            pecmd: paths::pecmd_executable(),
-            gdisk32: paths::gdisk32_executable(),
+            diskoa: paths::diskoa_executable(),
             ud_image: paths::ud_image(),
             bcdedit: paths::bcdedit_executable(),
         }
@@ -205,8 +206,9 @@ impl ToolPaths {
     /// Every path that must exist before a job may start.
     ///
     /// Only the tools the chosen engine actually drives are required, so a
-    /// payload missing `gdisk32.exe` still builds a drive on a modern system
-    /// and only refuses on one that would have to fall back to it.
+    /// payload missing `diskoa.exe` still builds a drive on a machine whose
+    /// `diskpart` is new enough, and only refuses where it would have to fall
+    /// back to the bundled one.
     pub fn required_for(&self, mode: PartitionMode, engine: Engine) -> Vec<(&'static str, &PathBuf)> {
         let mut required: Vec<(&'static str, &PathBuf)> = Vec::new();
 
@@ -225,19 +227,11 @@ impl ToolPaths {
                 }
                 match engine {
                     Engine::Diskpart => self.require(&mut required, "diskpart", &self.diskpart),
-                    // The payload engines clear the disk with `fbinst` before
-                    // `PART` or `Gdisk32` can say anything about it, and give
-                    // each volume its file system with `fatio`.
-                    Engine::Pecmd => {
-                        self.require(&mut required, "fbinst", &self.fbinst);
-                        self.require(&mut required, "fatio", &self.fatio);
-                        self.require(&mut required, "PECMD", &self.pecmd);
-                    }
-                    Engine::Gdisk32 => {
-                        self.require(&mut required, "fbinst", &self.fbinst);
-                        self.require(&mut required, "fatio", &self.fatio);
-                        self.require(&mut required, "Gdisk32", &self.gdisk32);
-                    }
+                    // `diskoa` clears the disk and formats as it creates, so it
+                    // needs neither `fbinst` nor `fatio` to lay the volumes
+                    // out. The UD area of the three-partition layout is still
+                    // `fbinst`'s, and that is required above.
+                    Engine::Diskoa => self.require(&mut required, "diskoa", &self.diskoa),
                 }
             }
         }
@@ -245,14 +239,6 @@ impl ToolPaths {
         // BOOTICE installs the boot code on every layout that has a partition
         // table of its own.
         self.require(&mut required, "BOOTICE", &self.bootice);
-
-        // `SHOW -` takes the drive letter off an EFI volume once it has been
-        // hidden, and `PECMD` is the only tool here that can, so every layout
-        // with an EFI volume needs it rather than only the engine that
-        // partitions with it. At most one copy is added in either case.
-        if matches!(mode, PartitionMode::Double | PartitionMode::Triple) {
-            self.require(&mut required, "PECMD", &self.pecmd);
-        }
 
         required
     }
@@ -516,9 +502,8 @@ impl PlanProblem {
                 .with_detail("Ventoy 模式由 Ventoy 组件自行分区，不经过内置分区计划"),
             PlanProblem::EngineCannotLayout { engine, mode } => {
                 Failure::new(error::require("PD-1005")).with_detail(format!(
-                    "{} 无法完成{}布局：它按顺序占用连续空间，而{}需要在磁盘前端预留 UD 区。请改用 PECMD 方案",
+                    "{} 无法完成{}布局：这种布局要在磁盘前端预留 UD 区，而它没有按偏移创建分区的方式。请改用另一种方案",
                     engine.label(),
-                    mode.label(),
                     mode.label()
                 ))
             }
@@ -588,9 +573,8 @@ pub fn plan(request: &LayoutRequest, tools: &ToolPaths) -> Result<Vec<Step>, Pla
     }
 
     Ok(match request.engine {
+        Engine::Diskoa => diskoa_plan(request, tools),
         Engine::Diskpart => diskpart_plan(request, tools),
-        Engine::Pecmd => pecmd_plan(request, tools),
-        Engine::Gdisk32 => gdisk32_plan(request, tools),
     })
 }
 
@@ -642,33 +626,6 @@ fn diskpart_plan(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
     steps
 }
 
-/// `PECMD`: `fbinst` clears the disk, then `PART` places the partitions by
-/// offset and `fatio` gives each one its file system and label.
-///
-/// `fatio` does the formatting rather than `PART -fs` because it addresses a
-/// partition by disk and index — the same way the copy step does — so nothing
-/// in this path needs a drive letter to exist first.
-fn pecmd_plan(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
-    let layout = request.layout();
-    let mut steps = vec![initialise_step(request, tools)];
-    steps.extend(pecmd_partition_steps(request, tools));
-    steps.extend(post_process(request, tools, &layout));
-    steps
-}
-
-/// `Gdisk32`: the oldest engine, kept for systems where neither `diskpart` nor
-/// the payload's own `PECMD` can be relied on.
-///
-/// Its disk numbers are **one-based**, so every command built here adds one to
-/// the index the rest of the program uses.
-fn gdisk32_plan(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
-    let layout = request.layout();
-    let mut steps = vec![initialise_step(request, tools)];
-    steps.extend(gdisk32_partition_steps(request, tools));
-    steps.extend(post_process(request, tools, &layout));
-    steps
-}
-
 /// Single partition: `fbinst` lays the whole stick out as raw FAT32, `fatio`
 /// labels it and BOOTICE installs the boot code.
 ///
@@ -716,23 +673,6 @@ fn single(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
     ]
 }
 
-/// The first thing both payload engines do: hand the disk to `fbinst`, which
-/// writes a fresh MBR and a single FAT32 area, and then re-initialise the
-/// partition table on top of it.
-///
-/// This is the step that makes those engines work at all on a disk Windows
-/// will not let them touch directly — after it, the disk is a plain MBR disk
-/// with one volume, and every later command is an ordinary partition edit.
-fn initialise_step(request: &LayoutRequest, tools: &ToolPaths) -> Step {
-    step(
-        Stage::Partition,
-        "初始化磁盘",
-        CommandSpec::new(&tools.fbinst)
-            .arg(format!("(hd{})", request.disk_index))
-            .args(["format", "--force", "--raw", "--fat32", "--align"]),
-    )
-}
-
 /// The hidden UD area the three-partition layout keeps for legacy BIOS boards.
 ///
 /// `fbinst` finds room for it in the unallocated sectors at the front of the
@@ -761,209 +701,109 @@ fn ud_steps(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
     ]
 }
 
-// --- PECMD ------------------------------------------------------------------
+// --- diskoa -----------------------------------------------------------------
 
-/// A `PECMD` command line: the payload's script host runs one built-in command
-/// with the arguments split the way the writer's own scripts pass them.
-fn pecmd_command(tools: &ToolPaths, line: &str) -> CommandSpec {
-    CommandSpec::new(&tools.pecmd).args(line.split(' '))
-}
-
-fn pecmd_step(stage: Stage, label: &'static str, tools: &ToolPaths, line: String) -> Step {
-    step(stage, label, pecmd_command(tools, &line))
-}
-
-/// The partitions the `PECMD` engine places, and the order it places them in.
+/// A `diskoa` command line.
 ///
-/// The EFI volumes go at the **end** of the disk and the data partition fills
-/// what is left at the front. Working inwards from the tail is what makes this
-/// engine safe on a disk of any size: each EFI volume gets exactly the room it
-/// needs and nothing has to be shrunk afterwards. The data partition is made
-/// last, so it is numbered last and a pair of swaps moves it to the front.
-fn pecmd_partition_steps(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
+/// Every number in it is **one-based**: the disk the way `list disk` prints
+/// it, and the partition the way `list part` prints its 「物理号」 column. The
+/// rest of this module counts disks the same way (from zero, which for a
+/// physical drive is the same number `\\\\.\\PhysicalDrive0` means), so nothing
+/// is translated here.
+fn diskoa_step(stage: Stage, label: &'static str, tools: &ToolPaths, parts: Vec<String>) -> Step {
+    step(stage, label, CommandSpec::new(&tools.diskoa).args(parts))
+}
+
+/// `diskoa`: clear the disk, place the EFI volumes from the tail inwards, then
+/// let the data partition take what is left at the front.
+///
+/// This is the default engine. It writes the partition entries itself, so it
+/// does not care that Windows is holding the stick, and it formats as it
+/// creates — which is why the plan below has no separate `fatio` step and no
+/// `fbinst` initialisation ahead of it.
+fn diskoa_plan(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
+    let layout = request.layout();
     let disk = request.disk_index;
     let sizes = request.efi_sizes();
     let labels = request.efi_labels();
-    let disk_size = request.disk_size_mib;
 
-    let mut steps = vec![pecmd_step(
+    let mut steps = vec![diskoa_step(
         Stage::Partition,
-        "初始化分区表",
+        "清除原有分区",
         tools,
-        format!("PART -xup -super -force -fs0 -mbr init {disk}"),
+        vec!["clean".to_string(), disk.to_string()],
     )];
 
+    // `end` places each volume at the tail of the free space, so every EFI
+    // volume takes exactly the room it needs and the front of the disk keeps
+    // the rest for the data partition. The volumes therefore come out in
+    // reverse: the first chain's volume is the last partition, which is what
+    // the swap below puts right.
     for (index, size) in sizes.iter().enumerate() {
-        // One megabyte of daylight ahead of each volume, and ahead of the
-        // data partition's own end: the arithmetic of a disk whose size has
-        // been rounded to whole megabytes never lands on the last sector.
-        let trailing: u64 = sizes[index..].iter().map(|size| u64::from(*size)).sum();
-        let gaps = (sizes.len() - index) as u64;
-        let start = disk_size - trailing - gaps;
-        let partition = index + 1;
-
-        steps.push(pecmd_step(
+        steps.push(diskoa_step(
             Stage::Partition,
             "创建 EFI 分区",
             tools,
-            format!("PART -super -force -mbr -xup {disk}#{partition} 0x0C {start}M {size}M"),
+            vec![
+                "create".to_string(),
+                disk.to_string(),
+                "end".to_string(),
+                format!("size={size}"),
+                "fat32".to_string(),
+                labels[index].to_string(),
+            ],
         ));
-        steps.extend(format_volume_steps(request, tools, partition, "FAT32", labels[index]));
     }
 
-    let data_partition = sizes.len() + 1;
-    let data_size = disk_size - request.reserved_mib();
-    steps.push(pecmd_step(
-        Stage::Partition,
-        "创建数据分区",
-        tools,
-        format!(
-            "PART -super -force -mbr -xup {disk}#{data_partition} 0x07 {}M {data_size}M",
-            request.data_offset_mib()
-        ),
-    ));
-    steps.extend(format_volume_steps(
-        request,
-        tools,
-        data_partition,
-        request.effective_fs().label(),
-        &request.data_label,
-    ));
+    let data_size = request
+        .disk_size_mib
+        .saturating_sub(request.reserved_mib())
+        .max(MIN_DATA_MIB);
+    let mut data = vec![
+        "create".to_string(),
+        disk.to_string(),
+        format!("size={data_size}"),
+        request.effective_fs().diskpart_name().to_string(),
+        request.data_label.clone(),
+    ];
+    if request.mode == PartitionMode::Triple {
+        // `offset=` is in KB. The three-partition layout keeps the front of the
+        // disk for `fbinst`'s hidden UD area, and this is the same ten
+        // megabytes the other layouts simply do without.
+        data.insert(2, format!("offset={}", request.data_offset_mib() * 1024));
+    }
+    steps.push(diskoa_step(Stage::Partition, "创建数据分区", tools, data));
 
-    steps.extend(swap_steps(request, tools, data_partition));
+    steps.extend(diskoa_swap_steps(request, tools, sizes.len() + 1));
+    steps.extend(post_process(request, tools, &layout));
     steps
-}
-
-/// Give one freshly created partition its file system and its label.
-///
-/// `fatio` addresses a partition by disk and index, so this needs no drive
-/// letter — which matters, because a letter for a volume that is about to be
-/// hidden again would be one the user watches appear and vanish.
-fn format_volume_steps(
-    request: &LayoutRequest,
-    tools: &ToolPaths,
-    partition: usize,
-    fs: &str,
-    label: &str,
-) -> Vec<Step> {
-    let disk = request.disk_index.to_string();
-    let partition = partition.to_string();
-    vec![
-        step(
-            Stage::Format,
-            "格式化分区",
-            CommandSpec::new(&tools.fatio)
-                .arg("mkfs")
-                .arg(&disk)
-                .arg(&partition)
-                .arg(fs),
-        ),
-        step(
-            Stage::Format,
-            "设置卷标",
-            CommandSpec::new(&tools.fatio)
-                .arg("label")
-                .arg(&disk)
-                .arg(&partition)
-                .arg(label),
-        ),
-    ]
 }
 
 /// Move the data partition to the front, where a removable disk's boot code
 /// and the user's files are expected to be.
 ///
-/// The payload engines create it last, so it is numbered last and every
-/// earlier volume shifts one place down. Swapping the last entry forwards one
-/// step at a time — rather than one swap of the two ends — is what keeps the
-/// EFI volumes in the order their chains were written.
-fn swap_steps(request: &LayoutRequest, tools: &ToolPaths, data_partition: usize) -> Vec<Step> {
+/// It is created last, so it is numbered last; walking it forwards one place at
+/// a time keeps the EFI volumes in the order their chains were written, which a
+/// single swap of the two ends would not.
+fn diskoa_swap_steps(request: &LayoutRequest, tools: &ToolPaths, last: usize) -> Vec<Step> {
     let disk = request.disk_index;
-    (2..=data_partition)
+
+    (2..=last)
+        .rev()
         .map(|target| {
-            pecmd_step(
+            diskoa_step(
                 Stage::Partition,
                 "调整分区顺序",
                 tools,
-                format!("PART -super -xup -swap:{target} {disk}#1"),
+                vec![
+                    "swap".to_string(),
+                    disk.to_string(),
+                    target.to_string(),
+                    (target - 1).to_string(),
+                ],
             )
         })
         .collect()
-}
-
-// --- Gdisk32 ----------------------------------------------------------------
-
-/// The `Gdisk32` partitions, created tail-inwards like the `PECMD` engine's.
-///
-/// `Gdisk32` has no way to say where a partition starts, only how large it is
-/// and whether it goes at the end of the free space, so an EFI volume is
-/// placed with `/END` and the data partition is left to take whatever remains
-/// at the front. It also formats as it creates, but only knows NTFS and FAT32,
-/// so every volume is re-made with `fatio` — the same way `PECMD` does it, and
-/// the only way the payload has of guaranteeing the EFI volumes end up FAT32
-/// rather than whatever the size heuristic picks.
-fn gdisk32_partition_steps(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
-    let disk = request.disk_index;
-    // `Gdisk32` counts disks from one, unlike every other tool in the payload.
-    let gdisk = disk + 1;
-    let sizes = request.efi_sizes();
-    let labels = request.efi_labels();
-
-    let mut steps = vec![
-        pecmd_step(
-            Stage::Partition,
-            "初始化分区表",
-            tools,
-            format!("PART -xup -super -force -fs0 -mbr init {disk}"),
-        ),
-        step(
-            Stage::Partition,
-            "清除原有分区",
-            CommandSpec::new(&tools.gdisk32)
-                .arg(gdisk.to_string())
-                .args(["/del", "/all"]),
-        ),
-    ];
-
-    for (index, size) in sizes.iter().enumerate() {
-        steps.push(step(
-            Stage::Partition,
-            "创建 EFI 分区",
-            CommandSpec::new(&tools.gdisk32)
-                .arg(gdisk.to_string())
-                .args(["/cre", "/pri", &format!("/sz:{size}"), "/END"]),
-        ));
-        steps.extend(format_volume_steps(
-            request,
-            tools,
-            index + 1,
-            "FAT32",
-            labels[index],
-        ));
-    }
-
-    let data_partition = sizes.len() + 1;
-    steps.push(step(
-        Stage::Partition,
-        "创建数据分区",
-        CommandSpec::new(&tools.gdisk32)
-            .arg(gdisk.to_string())
-            .args(["/cre", "/pri", "/for", "/NTFS", "/q"])
-            .arg(format!("/v:{}", request.data_label))
-            .arg("/y"),
-    ));
-    if request.effective_fs() != FsType::Ntfs {
-        steps.extend(format_volume_steps(
-            request,
-            tools,
-            data_partition,
-            request.effective_fs().label(),
-            &request.data_label,
-        ));
-    }
-
-    steps.extend(swap_steps(request, tools, data_partition));
-    steps
 }
 
 /// `diskpart` reads its script from stdin and needs the trailing `exit`.
@@ -1084,23 +924,32 @@ fn post_process(request: &LayoutRequest, tools: &ToolPaths, layout: &PartitionLa
         // Hiding changes the partition type; it does not unmount anything, and
         // a volume Windows has already mounted keeps its letter. So the letter
         // is taken away here, the way the batch this program replaces does it —
-        // every `PART ... 0x1C` there is followed by a `SHOW -`. `PECMD` is the
-        // only tool in the payload that can, which is why it is required on
-        // every layout that has an EFI volume rather than only by its own
-        // engine. Best effort, because a volume Windows never mounted has no
-        // letter to take and that is not a reason to call a finished drive
-        // broken.
-        // BOOTICE counts a disk's partitions from zero and `PECMD` counts them
+        // every `PART ... 0x1C` there is followed by a `SHOW -`. `diskoa letter`
+        // does the same thing here. Best effort, because a volume Windows never
+        // mounted has no letter to take and that is not a reason to call a
+        // finished drive broken.
+        //
+        // BOOTICE counts a disk's partitions from zero and `diskoa` counts them
         // from one, and this list is in BOOTICE's numbering — the same one the
         // hide step above was just handed. `job::Volume::partition_number` does
         // the same translation for the layer above.
+        //
+        // `hide` changes the partition type; it does not unmount anything, and
+        // a volume Windows has already mounted keeps its letter. `letter` with
+        // no drive named takes it away again. Best effort, because a volume
+        // Windows never mounted has no letter to take and that is not a reason
+        // to call a finished drive broken.
         let number = partition + 1;
         steps.push(
-            pecmd_step(
+            diskoa_step(
                 Stage::WriteBoot,
                 "移除 EFI 分区盘符",
                 tools,
-                format!("SHOW - {disk}#{number}"),
+                vec![
+                    "letter".to_string(),
+                    disk.to_string(),
+                    number.to_string(),
+                ],
             )
             .best_effort(),
         );
@@ -1147,11 +996,10 @@ fn bootice_hide(tools: &ToolPaths, disk: i32, partition: i32) -> CommandSpec {
 // why the reference writer takes a spare letter, rewrites the store and gives
 // the letter straight back. That is exactly what these two steps are for.
 //
-// `diskpart` lends the letter rather than the payload's own script host, so
-// all three engines can do it — including the ones whose whole reason for
-// existing is a machine where `PECMD` is the only tool that works. `diskpart`
-// is present everywhere these layouts are; this is the one thing the payload
-// engines borrow from the host.
+// `diskpart` lends the letter rather than the bundled partitioner, because a
+// letter is a system concept: assigning one is something only the volume
+// manager can do. It is present everywhere these layouts are, so this is the
+// one thing borrowed from the host.
 
 /// Give one partition a letter for the length of a rewrite.
 ///
@@ -1230,43 +1078,6 @@ mod tests {
             .collect()
     }
 
-    /// The `PART` arguments a payload engine writes for one volume.
-    ///
-    /// Built rather than written out at each call site because the offsets and
-    /// sizes are arithmetic on [`EFI_SIZE_MIB`], which the 设备 tab can move: a
-    /// literal in an expectation is a second copy of the layout, and the one
-    /// thing that catches a wrong copy is this very comparison.
-    fn part_args(number: &str, kind: &str, offset_mib: u64, size_mib: u64) -> Vec<String> {
-        let mut args: Vec<String> = ["PART", "-super", "-force", "-mbr", "-xup", number, kind]
-            .iter()
-            .map(|value| (*value).to_owned())
-            .collect();
-        args.push(format!("{offset_mib}M"));
-        args.push(format!("{size_mib}M"));
-        args
-    }
-
-    /// The megabyte of slop between two volumes, out of [`LAYOUT_PAD_MIB`].
-    ///
-    /// The three that constant holds are one ahead of the data partition, one
-    /// between the volumes and one after the last; this is the middle one.
-    const LAYOUT_GAP_MIB: u64 = 1;
-
-    /// Where the payload engines put the two EFI volumes on a [`DISK_MIB`] disk.
-    ///
-    /// Read off the request rather than recomputed. The volumes' size is a
-    /// setting now, and what these tests are *for* is catching the arithmetic
-    /// that follows it: a second copy of that arithmetic in the expectation
-    /// would be a second thing to be wrong, and it would agree with itself.
-    fn efi_offsets(asked: &LayoutRequest) -> (u64, u64) {
-        let efi = u64::from(asked.efi_size_mib);
-        // The data partition takes everything the volumes, the UD area and the
-        // slop do not, so the first volume begins where it ends.
-        let first = asked.data_offset_mib() + data_size(asked);
-        (first, first + efi + LAYOUT_GAP_MIB)
-    }
-
-    /// How much room the payload engines leave the data partition.
     fn data_size(asked: &LayoutRequest) -> u64 {
         DISK_MIB - asked.reserved_mib()
     }
@@ -1429,7 +1240,7 @@ mod tests {
         // volume exists, so the letter goes too — the same pairing the batch
         // this program replaces writes, where every `PART ... 0x1C` is followed
         // by a `SHOW -`.
-        for engine in [Engine::Diskpart, Engine::Pecmd, Engine::Gdisk32] {
+        for engine in [Engine::Diskoa, Engine::Diskpart] {
             let steps = plan(
                 &request(PartitionMode::Double, FsType::Ntfs)
                     .with_certs(CertPlan::MultiCert)
@@ -1457,16 +1268,16 @@ mod tests {
                 .iter()
                 .filter(|step| step.label == "移除 EFI 分区盘符")
                 .collect();
-            // Named the way `PECMD` names a partition — `disk#partition`, both
-            // counted from one — and run through the payload's own script host,
-            // which is the only tool in it that can do this.
+            // Named the way `diskoa` names a partition — disk first, then the
+            // 「物理号」 `list part` prints, both counted from one — with no
+            // drive letter after them, which is what takes the letter away.
             let named: Vec<Vec<String>> = unmounting
                 .iter()
                 .map(|step| args_of(&step.command))
                 .collect();
             assert_eq!(
                 named,
-                vec![vec!["SHOW", "-", "1#2"], vec!["SHOW", "-", "1#3"]],
+                vec![vec!["letter", "1", "2"], vec!["letter", "1", "3"]],
                 "{engine:?}"
             );
 
@@ -1578,174 +1389,87 @@ mod tests {
     }
 
     #[test]
-    fn the_payload_engine_places_its_partitions_from_the_disk_size() {
-        // Bound rather than inlined so the expectations below can read the same
-        // request the planner was given.
+    fn diskoa_places_its_partitions_from_the_tail_inwards() {
         let asked = request(PartitionMode::Double, FsType::Ntfs)
-            .with_engine(Engine::Pecmd)
+            .with_engine(Engine::Diskoa)
             .with_certs(CertPlan::MultiCert);
         let steps = plan(&asked, &tools()).unwrap();
 
         assert_eq!(
-            labels(&steps)[..13],
+            labels(&steps)[..6],
             [
-                "初始化磁盘",
-                "初始化分区表",
+                "清除原有分区",
                 "创建 EFI 分区",
-                "格式化分区",
-                "设置卷标",
                 "创建 EFI 分区",
-                "格式化分区",
-                "设置卷标",
                 "创建数据分区",
-                "格式化分区",
-                "设置卷标",
                 "调整分区顺序",
                 "调整分区顺序",
             ]
         );
 
-        assert_eq!(
-            args_of(&steps[0].command),
-            vec!["(hd1)", "format", "--force", "--raw", "--fat32", "--align"]
-        );
+        // 清除是老式的 `clean <disk>`，磁盘号与程序内部用的一致（都从零数）。
+        assert_eq!(args_of(&steps[0].command), vec!["clean", "1"]);
+
+        // 每个 EFI 卷都建在空闲空间的尾部：`end` 让它自己找位置，所以前面的
+        // 空间一点没被占掉，数据区才有地方。
         assert_eq!(
             args_of(&steps[1].command),
-            vec!["PART", "-xup", "-super", "-force", "-fs0", "-mbr", "init", "1"]
+            vec![
+                "create",
+                "1",
+                "end",
+                &format!("size={EFI_SIZE_MIB}"),
+                "fat32",
+                "EFI2011",
+            ]
+        );
+        assert_eq!(args_of(&steps[2].command)[5], "EFI2023");
+
+        // 数据区带显式体积：EFI 卷、UD 区与余量之外剩下的都给它。
+        assert_eq!(
+            args_of(&steps[3].command),
+            vec![
+                "create",
+                "1",
+                &format!("size={}", data_size(&asked)),
+                "ntfs",
+                "PanDaPE-USB",
+            ]
         );
 
-        // Two EFI volumes off the tail, three megabytes of slop, and the data
-        // partition taking everything in front of them.
-        let efi = u64::from(asked.efi_size_mib);
-        let (first, second) = efi_offsets(&asked);
-        assert_eq!(
-            args_of(&steps[2].command),
-            part_args("1#1", "0x0C", first, efi)
-        );
-        assert_eq!(
-            args_of(&steps[5].command),
-            part_args("1#2", "0x0C", second, efi)
-        );
-        assert_eq!(
-            args_of(&steps[8].command),
-            part_args("1#3", "0x07", asked.data_offset_mib(), data_size(&asked))
-        );
-
-        // The data partition was made last, so two swaps walk it to the front
-        // and leave the chains in the order they were written.
-        assert_eq!(
-            args_of(&steps[11].command),
-            vec!["PART", "-super", "-xup", "-swap:2", "1#1"]
-        );
-        assert_eq!(
-            args_of(&steps[12].command),
-            vec!["PART", "-super", "-xup", "-swap:3", "1#1"]
-        );
-
-        // Every volume is formatted by `fatio`, so no step ever needs a drive
-        // letter to exist first.
-        assert!(
-            calls(&steps, "fatio.exe")
-                .iter()
-                .all(|command| args_of(command)[0] == "mkfs" || args_of(command)[0] == "label"),
-            "{:?}",
-            calls(&steps, "fatio.exe")
-        );
+        // 它建得最晚、编号最靠后，所以要一路往前换；一次换一格，链的顺序不会乱。
+        assert_eq!(args_of(&steps[4].command), vec!["swap", "1", "3", "2"]);
+        assert_eq!(args_of(&steps[5].command), vec!["swap", "1", "2", "1"]);
     }
 
     #[test]
-    fn the_payload_engine_pushes_the_data_partition_past_the_ud_area() {
+    fn diskoa_pushes_the_data_partition_past_the_ud_area() {
         let asked = request(PartitionMode::Triple, FsType::Ntfs)
-            .with_engine(Engine::Pecmd)
+            .with_engine(Engine::Diskoa)
             .with_certs(CertPlan::MultiCert);
         let steps = plan(&asked, &tools()).unwrap();
-
-        // Start past the ten megabytes `fbinst` needs, and take the UD area's
-        // megabytes off the size rather than out of the volumes' room: the data
-        // partition is what is left after the volumes, the UD area and the slop.
-        assert_eq!(
-            args_of(&steps[8].command),
-            part_args("1#3", "0x07", asked.data_offset_mib(), data_size(&asked))
-        );
-    }
-
-    #[test]
-    fn gdisk32_counts_disks_from_one_and_fills_from_the_front() {
-        let steps = plan(
-            &request(PartitionMode::Double, FsType::Fat32)
-                .with_engine(Engine::Gdisk32)
-                .with_certs(CertPlan::MultiCert),
-            &tools(),
-        )
-        .unwrap();
-
-        assert_eq!(labels(&steps)[..7], [
-            "初始化磁盘",
-            "初始化分区表",
-            "清除原有分区",
-            "创建 EFI 分区",
-            "格式化分区",
-            "设置卷标",
-            "创建 EFI 分区",
-        ]);
-
-        // The program's own disk numbering is one higher than everyone else's.
-        assert_eq!(args_of(&steps[2].command), vec!["2", "/del", "/all"]);
-        assert_eq!(args_of(&steps[3].command)[..3], ["2", "/cre", "/pri"]);
-        // Its size is the one the 设备 tab chose — and the same number the two
-        // `diskpart` scripts above use, which is the point of asking for it
-        // rather than writing it down twice.
-        assert_eq!(
-            args_of(&steps[3].command)[3..],
-            [format!("/sz:{EFI_SIZE_MIB}"), "/END".to_owned()]
-        );
-        // Every EFI volume is re-made with `fatio`: Gdisk32's own format only
-        // knows NTFS and FAT32 and picks by size.
-        assert_eq!(args_of(&steps[4].command), vec!["mkfs", "1", "1", "FAT32"]);
-        assert_eq!(args_of(&steps[5].command), vec!["label", "1", "1", "EFI2011"]);
 
         let data = steps
             .iter()
             .find(|step| step.label == "创建数据分区")
             .expect("the data partition is created");
-        assert_eq!(
-            args_of(&data.command),
-            vec!["2", "/cre", "/pri", "/for", "/NTFS", "/q", "/v:PanDaPE-USB", "/y"]
-        );
+        let args = args_of(&data.command);
+
+        // `offset=` 的单位是 KB，所以这里是十兆字节的 KB 数；体积是把 UD 区
+        // 与余量都扣掉以后剩下的。
+        assert_eq!(args[2], format!("offset={}", asked.data_offset_mib() * 1024));
+        assert_eq!(args[3], format!("size={}", data_size(&asked)));
     }
 
     #[test]
-    fn the_oldest_engine_cannot_build_the_three_partition_layout() {
-        // It places partitions by successive free space and has no way to
-        // reserve the front of the disk for the UD area, so it declines rather
-        // than producing a drive with nowhere for `fbinst` to put one.
-        let problem = plan(
-            &request(PartitionMode::Triple, FsType::Ntfs).with_engine(Engine::Gdisk32),
-            &tools(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(problem, PlanProblem::EngineCannotLayout { .. }),
-            "{problem:?}"
-        );
-        assert_eq!(problem.failure().code(), "PD-1005");
-        assert!(problem
-            .failure()
-            .context
-            .detail
-            .unwrap()
-            .contains("Gdisk32"));
-    }
-
-    #[test]
-    fn the_payload_engines_need_to_know_how_big_the_disk_is() {
+    fn the_bundled_engine_needs_to_know_how_big_the_disk_is() {
         let two_chains = |engine| {
             request(PartitionMode::Double, FsType::Ntfs)
                 .with_engine(engine)
                 .with_certs(CertPlan::MultiCert)
         };
 
-        let mut unknown = two_chains(Engine::Pecmd);
+        let mut unknown = two_chains(Engine::Diskoa);
         unknown.disk_size_mib = 0;
         assert_eq!(plan(&unknown, &tools()).unwrap_err(), PlanProblem::UnknownDiskSize);
 
@@ -1754,7 +1478,7 @@ mod tests {
         // the volumes' size is a setting now and a literal here would be a
         // second copy of a constant that has already moved once.
         let needed = 2 * u64::from(EFI_SIZE_MIB) + LAYOUT_PAD_MIB + MIN_DATA_MIB;
-        let mut cramped = two_chains(Engine::Pecmd);
+        let mut cramped = two_chains(Engine::Diskoa);
         cramped.disk_size_mib = needed - 159;
         assert_eq!(
             plan(&cramped, &tools()).unwrap_err(),
@@ -1909,35 +1633,26 @@ mod tests {
         }
 
         // The single-partition shape never runs an engine, so requiring one
-        // would refuse a drive the layout can build perfectly well. It has no
-        // EFI volume of its own either, so it needs nothing to unmount one.
-        let single = names(PartitionMode::Single, Engine::Diskpart);
-        assert!(!single.contains(&"diskpart"), "{single:?}");
-        assert!(!single.contains(&"PECMD"), "{single:?}");
+        // would refuse a drive the layout can build perfectly well.
+        let single = names(PartitionMode::Single, Engine::Diskoa);
+        assert!(!single.contains(&"diskoa"), "{single:?}");
         assert_eq!(single, vec!["fbinst", "fatio", "BOOTICE"]);
 
-        // Each engine brings its own partitioner, and `PECMD` is on every
-        // layout with an EFI volume besides — it is the only tool here that can
-        // take the drive letter off one after it has been hidden. See
-        // `post_process`.
-        for (engine, tool) in [
-            (Engine::Diskpart, "diskpart"),
-            (Engine::Pecmd, "PECMD"),
-            (Engine::Gdisk32, "Gdisk32"),
-        ] {
-            let double = names(PartitionMode::Double, engine);
-            assert!(double.contains(&tool), "{engine:?}: {double:?}");
-            assert!(double.contains(&"PECMD"), "{engine:?}: {double:?}");
-            for other in ["diskpart", "PECMD", "Gdisk32"] {
-                if other != tool && other != "PECMD" {
-                    assert!(!double.contains(&other), "{engine:?}: {double:?}");
-                }
-            }
-        }
+        // Each partitioned layout names exactly the partitioner it drives —
+        // `diskoa` formats as it creates and takes its own letters away, so
+        // neither `fatio` nor anything else is needed beside it.
+        assert_eq!(
+            names(PartitionMode::Double, Engine::Diskoa),
+            vec!["diskoa", "BOOTICE"]
+        );
+        assert_eq!(
+            names(PartitionMode::Double, Engine::Diskpart),
+            vec!["diskpart", "BOOTICE"]
+        );
 
         // The three-partition layout needs the UD image and the tool that
         // writes it; the others do not.
-        for engine in [Engine::Diskpart, Engine::Pecmd] {
+        for engine in [Engine::Diskoa, Engine::Diskpart] {
             let triple = names(PartitionMode::Triple, engine);
             assert!(triple.contains(&"ud.fba"), "{engine:?}: {triple:?}");
             assert!(triple.contains(&"fbinst"), "{engine:?}: {triple:?}");
@@ -1949,7 +1664,7 @@ mod tests {
 
         // A tool is never asked for twice, however many reasons there are to
         // want it.
-        let triple = names(PartitionMode::Triple, Engine::Pecmd);
+        let triple = names(PartitionMode::Triple, Engine::Diskoa);
         let mut sorted = triple.clone();
         sorted.sort_unstable();
         sorted.dedup();
