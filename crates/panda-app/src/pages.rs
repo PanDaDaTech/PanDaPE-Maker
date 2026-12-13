@@ -1080,19 +1080,14 @@ const KERNEL_TITLE: &str = "Windows 11 PE 网络版";
 
 /// 内核那一行：就位了说多大，没有就说没有，并给一个下载的按钮。
 ///
-/// 读盘只读一次：镜像在一次会话里不会变，而这一行每帧都要重画。
+/// 每次都读盘：下载完成的那一刻这一行就得跟着变，缓存一个「没有」会一直
+/// 说没有。两次 `is_file` + `metadata` 的代价，比一个说假话的界面小。
 fn kernel_row<'a>(skin: Skin) -> Element<'a, App> {
-    static STATE: std::sync::OnceLock<Option<(String, u64)>> = std::sync::OnceLock::new();
-
-    let found = STATE.get_or_init(|| {
-        panda_core::kernel::probe().map(|kernel| (kernel.path.display().to_string(), kernel.mib()))
-    });
-
-    match found {
-        Some((_, mib)) => widgets::list_row(
+    match panda_core::kernel::probe() {
+        Some(kernel) => widgets::list_row(
             Glyph::Drive,
             "Data\\wim\\boot.wim",
-            format!("{KERNEL_TITLE} · {mib} MB"),
+            format!("{KERNEL_TITLE} · {} MB", kernel.mib()),
             vec![widgets::chip("已就位", style::Chip::Ready, skin)],
             skin,
             None,
@@ -1141,25 +1136,49 @@ fn home<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     items.push(current_device(session, skin));
     items.push(quick_start(skin));
 
-    // The way into 自定义. A list row in its own right rather than a row
-    // inside a card: the card's 16px radius and the row's 16px radius stacked
-    // left a seam of bare page showing at every corner, and the two never
-    // agreed on where the edge was.
-    items.push(widgets::list_row(
-        Glyph::Palette,
-        "自定义 PE",
-        "开始菜单 · 工具 · 驱动 · 注册表 · 启动配置",
-        vec![widgets::action_inline(
-            "打开",
-            Some(Glyph::Forward),
-            Kind::Plain,
-            Length::Shrink,
+    // 自定义 is offered only when there is something to customise: every
+    // switch on it ends up inside `boot.wim`, and a page that cannot be applied
+    // is worse than no page. Without a kernel the slot says so, and offers the
+    // one thing that would fix it.
+    //
+    // A list row in its own right rather than a row inside a card: the card's
+    // 16px radius and the row's 16px radius stacked left a seam of bare page
+    // showing at every corner.
+    match panda_core::kernel::probe() {
+        Some(kernel) => items.push(widgets::list_row(
+            Glyph::Palette,
+            "自定义 PE",
+            format!("{} MB · 开始菜单 工具 驱动 注册表", kernel.mib()),
+            vec![widgets::action_inline(
+                "打开",
+                Some(Glyph::Forward),
+                Kind::Plain,
+                Length::Shrink,
+                skin,
+                Some(App::CustomGo(CustomView::Home)),
+            )],
             skin,
             Some(App::CustomGo(CustomView::Home)),
-        )],
-        skin,
-        Some(App::CustomGo(CustomView::Home)),
-    ));
+        )),
+        None => items.push(widgets::list_row(
+            Glyph::Drive,
+            "未下载内核",
+            "自定义要改的就是内核本身；先取一份，或者把 boot.wim 放进 data\\wim",
+            vec![
+                widgets::chip("未就位", style::Chip::Caution, skin),
+                widgets::action_inline(
+                    "在线获取",
+                    Some(Glyph::Export),
+                    Kind::Primary,
+                    Length::Shrink,
+                    skin,
+                    Some(msg(Core::Begin(JobKind::FetchKernel))),
+                ),
+            ],
+            skin,
+            None,
+        )),
+    }
 
     if let Some(recent) = recent(session, skin) {
         items.push(recent);
