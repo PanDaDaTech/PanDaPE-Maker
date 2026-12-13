@@ -57,6 +57,8 @@ pub enum Block {
     Iso,
     Restore,
     Local,
+    /// 自定义：改一份已经存在的 `boot.wim`。
+    Custom,
 }
 
 impl Block {
@@ -67,6 +69,7 @@ impl Block {
             Block::Iso => "ISO 生成",
             Block::Restore => "磁盘还原",
             Block::Local => "本地模式",
+            Block::Custom => "自定义",
         }
     }
 }
@@ -88,7 +91,8 @@ impl ErrorDef {
             b'2' => Block::Upgrade,
             b'3' => Block::Iso,
             b'4' => Block::Restore,
-            _ => Block::Local,
+            b'5' => Block::Local,
+            _ => Block::Custom,
         }
     }
 
@@ -386,6 +390,92 @@ pub const CATALOGUE: &[ErrorDef] = &[
             "在设置中改用其他安装位置",
         ],
     },
+    ErrorDef {
+        code: "PD-6001",
+        title: "找不到要修改的内核镜像",
+        stage: Stage::Preflight,
+        why: &[
+            "Data\\wim 下没有 boot.wim",
+            "镜像被移动或删除了",
+        ],
+        fix: &[
+            "先把 boot.wim 放进 Data\\wim",
+            "或者在这里点“在线获取”下载一份",
+        ],
+    },
+    ErrorDef {
+        code: "PD-6002",
+        title: "挂载内核镜像失败",
+        stage: Stage::External,
+        why: &[
+            "没有以管理员身份运行",
+            "镜像正被另一个 dism 会话挂载",
+            "上次的挂载没有清理干净",
+        ],
+        fix: &[
+            "以管理员身份重新打开本程序",
+            "用 dism /Cleanup-Wim 清理残留的挂载",
+            "确认镜像没有在别处打开",
+        ],
+    },
+    ErrorDef {
+        code: "PD-6003",
+        title: "文件复制到内核失败",
+        stage: Stage::CopyFiles,
+        why: &[
+            "源目录里有文件正被占用",
+            "镜像空间不足",
+            "目标路径在镜像里是只读的",
+        ],
+        fix: &[
+            "关掉正在使用该文件的程序",
+            "换一份体积小一些的组件",
+            "重新挂载后再试一次",
+        ],
+    },
+    ErrorDef {
+        code: "PD-6004",
+        title: "注册表导入失败",
+        stage: Stage::RegisterBoot,
+        why: &[
+            "注册表文件不是有效的 .reg",
+            "文件里的键名与所选 hive 对不上",
+            "hive 正被另一个进程加载",
+        ],
+        fix: &[
+            "用记事本打开确认文件头是 Windows Registry Editor",
+            "把这一行的 hive 改成文件里实际使用的那个",
+            "重启本程序，让上一次的临时 hive 卸载掉",
+        ],
+    },
+    ErrorDef {
+        code: "PD-6005",
+        title: "驱动集成失败",
+        stage: Stage::WriteBoot,
+        why: &[
+            "驱动包里没有 inf",
+            "inf 的架构与内核不一致",
+            "驱动包损坏或解包不完整",
+        ],
+        fix: &[
+            "确认这个包装的是 x64 驱动",
+            "换一个目录版本的驱动包",
+            "重新下载驱动包后再集成",
+        ],
+    },
+    ErrorDef {
+        code: "PD-6006",
+        title: "内核改动提交失败",
+        stage: Stage::Cleanup,
+        why: &[
+            "镜像文件被占用，无法写回",
+            "剩余空间不足以写入新的镜像",
+        ],
+        fix: &[
+            "关闭正在读取该镜像的程序",
+            "清理磁盘空间后重试",
+        ],
+    },
 ];
 
 /// Looks a code up by its `PD-xxxx` text.
@@ -412,8 +502,10 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalogue_has_the_fifteen_documented_codes() {
-        assert_eq!(CATALOGUE.len(), 15, "the design documents exactly 15 codes");
+    fn catalogue_has_the_documented_codes() {
+        // 15 for the four original blocks, plus the six 自定义 raises when an
+        // image cannot be mounted, filled or committed.
+        assert_eq!(CATALOGUE.len(), 21, "the design documents exactly 21 codes");
     }
 
     #[test]

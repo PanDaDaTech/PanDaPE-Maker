@@ -419,6 +419,12 @@ pub enum JobKind {
     LocalReboot,
     /// Boot the prepared drive in QEMU.
     Simulate,
+    /// Write the 自定义 choices into an existing `boot.wim`.
+    ///
+    /// Unlike every other kind this one does not touch a drive: it mounts the
+    /// kernel image, changes it, and commits it back. The image *is* rewritten,
+    /// which is why it still goes through the same progress screen.
+    Customize,
 }
 
 impl JobKind {
@@ -436,6 +442,7 @@ impl JobKind {
             JobKind::LocalUpgrade => "升级本地模式",
             JobKind::LocalReboot => "重启进入 PE",
             JobKind::Simulate => "模拟启动",
+            JobKind::Customize => "写入内核",
         }
     }
 
@@ -453,6 +460,7 @@ impl JobKind {
             JobKind::LocalUpgrade => "正在升级本地模式",
             JobKind::LocalReboot => "正在安排下次启动",
             JobKind::Simulate => "正在启动模拟器",
+            JobKind::Customize => "正在写入内核",
         }
     }
 
@@ -460,6 +468,7 @@ impl JobKind {
     pub fn failure_title(self) -> &'static str {
         match self {
             JobKind::BuildIso => "生成失败",
+            JobKind::Customize => "写入失败",
             _ => "制作失败",
         }
     }
@@ -467,7 +476,7 @@ impl JobKind {
     /// Whether the confirmation dialog counts down before the primary button
     /// unlocks. The two Ventoy dialogs deliberately do not.
     pub fn uses_countdown(self) -> bool {
-        !matches!(self, JobKind::VentoyUpdate)
+        !matches!(self, JobKind::VentoyUpdate | JobKind::Customize)
     }
 
     /// Whether the action rewrites user data and therefore needs the red button.

@@ -48,6 +48,7 @@ pub mod signature;
 
 // --- Task builders (pure: they produce plans, they do not execute) ---------
 
+pub mod custom;
 pub mod iso;
 pub mod job;
 pub mod local;

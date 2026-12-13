@@ -58,6 +58,7 @@ pub fn default_error_code(job: JobKind) -> &'static str {
         JobKind::Repair => "PD-1007",
         JobKind::VentoyUpdate => "PD-1007",
         JobKind::Restore => "PD-4001",
+        JobKind::Customize => "PD-6006",
         JobKind::BuildIso => "PD-3001",
         JobKind::LocalInstall
         | JobKind::LocalUninstall
@@ -382,6 +383,13 @@ pub enum Message {
     Choose(usize),
     ToggleExtraConfig,
 
+    /// 「保存到内核」: write the 自定义 choices into the kernel image.
+    ///
+    /// It does not open a confirmation: nothing outside `boot.wim` is touched,
+    /// the image can be downloaded again, and the progress screen already says
+    /// what is happening.
+    Customize,
+
     // progress reporting, produced by the runner
     Progress { percent: f32, remaining: String },
 
@@ -525,6 +533,12 @@ pub struct Session {
     /// The update offer last announced, so a scan that finds the same thing
     /// twice says it once. See [`Session::announce_updates`].
     announced: UpdateTip,
+    /// 自定义页上的那些选择。
+    ///
+    /// It lives here rather than in the window because 「保存到内核」 hands the
+    /// whole thing to the writer, and a copy in the front end would be a second
+    /// answer to "what did the user ask for".
+    pub custom: crate::custom::Custom,
 }
 
 /// A drive as the arrival check remembers it.
@@ -574,6 +588,7 @@ impl Session {
             scanned: false,
             offered: None,
             announced: UpdateTip::Hidden,
+            custom: crate::custom::Custom::default(),
         }
     }
 
@@ -854,6 +869,10 @@ impl Session {
             JobKind::LocalUninstall => Ok(Dialog::Confirm(self.confirm_for(job))),
             JobKind::LocalUpgrade => Ok(Dialog::Confirm(self.confirm_for(job))),
             JobKind::LocalReboot => Ok(Dialog::Confirm(self.confirm_for(job))),
+            // 自定义 never asks: nothing outside `boot.wim` is touched, and the
+            // image can be downloaded again. The arm exists because the match
+            // has to be total.
+            JobKind::Customize => Ok(Dialog::Confirm(self.confirm_for(job))),
         }
     }
 
@@ -954,6 +973,12 @@ impl Session {
                 None,
             ),
             JobKind::Simulate => (String::new(), None, None, None),
+            JobKind::Customize => (
+                "将把自定义页上的选择写入内核镜像，\n原有的镜像会在提交后替换掉。".to_string(),
+                Some(crate::paths::boot_wim().display().to_string()),
+                None,
+                None,
+            ),
         };
 
         Confirm {
@@ -1467,6 +1492,25 @@ impl Session {
                     false,
                 );
                 vec![Effect::ExportLog]
+            }
+
+            Message::Customize => {
+                self.screen = Screen::Running(Running {
+                    job: JobKind::Customize,
+                    percent: 0.0,
+                    remaining: "正在准备…".to_string(),
+                    params: vec![
+                        (
+                            "内核".to_string(),
+                            crate::paths::boot_wim().display().to_string(),
+                        ),
+                        (
+                            "改动".to_string(),
+                            format!("{} 项", self.custom.enabled()),
+                        ),
+                    ],
+                });
+                vec![Effect::Run(JobKind::Customize)]
             }
 
             Message::DismissToast => {

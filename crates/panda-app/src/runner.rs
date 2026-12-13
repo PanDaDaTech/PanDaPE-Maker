@@ -11,14 +11,27 @@ use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
 use iced::Task;
 
+use panda_core::custom::{self, Custom, Write};
 use panda_core::device::DriveInfo;
 use panda_core::job::{self, Inputs};
 use panda_core::model::JobKind;
+use panda_core::paths;
 use panda_core::session::Message;
 use panda_core::settings::{AppState, Preferences};
 
 /// How many reports may queue up in front of the interface.
 const QUEUE: usize = 64;
+
+/// What the worker thread is about to do.
+///
+/// Two shapes rather than one: a drive job goes through [`job`], which plans
+/// against a device, while 自定义 mounts an image that is already on disk and
+/// has no device to plan against. Both report progress the same way, which is
+/// the only thing the interface above this really cares about.
+enum Work {
+    Job(job::Request),
+    Custom(Box<Write>, Box<Custom>),
+}
 
 /// Runs `kind` on a worker thread and reports it as a stream of session
 /// messages.
@@ -27,6 +40,7 @@ pub fn run(
     preferences: Preferences,
     state: AppState,
     device: Option<DriveInfo>,
+    custom: Custom,
 ) -> Task<Message> {
     Task::stream(iced::stream::channel(QUEUE, move |mut output| async move {
         let inputs = Inputs {
@@ -37,16 +51,32 @@ pub fn run(
 
         // Planning is a pure function and fails fast, so an unplugged drive or a
         // missing payload is reported before a single byte is written.
-        let request = match job::build(kind, &inputs) {
-            Ok(request) => request,
-            Err(failure) => {
-                let _ = output
-                    .send(Message::Failed {
-                        code: failure.code(),
-                        win32: failure.context.win32,
-                    })
-                    .await;
-                return;
+        let work = if kind == JobKind::Customize {
+            let write = Write::bundled(paths::boot_wim());
+            match custom::blocker(&write) {
+                Some(failure) => {
+                    let _ = output
+                        .send(Message::Failed {
+                            code: failure.code(),
+                            win32: failure.context.win32,
+                        })
+                        .await;
+                    return;
+                }
+                None => Work::Custom(Box::new(write), Box::new(custom)),
+            }
+        } else {
+            match job::build(kind, &inputs) {
+                Ok(request) => Work::Job(request),
+                Err(failure) => {
+                    let _ = output
+                        .send(Message::Failed {
+                            code: failure.code(),
+                            win32: failure.context.win32,
+                        })
+                        .await;
+                    return;
+                }
             }
         };
 
@@ -69,7 +99,10 @@ pub fn run(
                     let _ = iced::futures::executor::block_on(sender.send(message));
                 };
 
-                job::execute(&request, &mut report)
+                match &work {
+                    Work::Job(request) => job::execute(request, &mut report),
+                    Work::Custom(write, custom) => custom::write(write, custom, &mut report),
+                }
             };
 
             let message = match outcome {

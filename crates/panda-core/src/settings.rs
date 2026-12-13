@@ -1010,6 +1010,7 @@ fn job_name(job: JobKind) -> &'static str {
         JobKind::LocalUninstall => "localUninstall",
         JobKind::LocalUpgrade => "localUpgrade",
         JobKind::LocalReboot => "localReboot",
+        JobKind::Customize => "customize",
         JobKind::Simulate => "simulate",
     }
 }

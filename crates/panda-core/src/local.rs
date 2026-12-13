@@ -38,8 +38,15 @@ pub fn state_file(install_directory: &Path) -> PathBuf {
 /// outcome anyway; what it is really testing is whether this session has the
 /// rights to write there.
 pub fn default_install_directory() -> PathBuf {
+    // Naming a place is not the same as making one. The old check asked
+    // `is_writable`, which creates the directory and writes a probe file into it
+    // — so merely opening 本地模式 left an empty `C://PanDaTech//PE` behind. A
+    // folder should appear when 安装 is pressed and not a moment before, so the
+    // choice here is made without touching the disk at all: the system drive is
+    // the answer whenever it can be named, and the install step reports PD-5001
+    // if it turns out not to be writable.
     let preferred = PathBuf::from(paths::expand_environment(r"%SystemDrive%\PanDaTech\PE"));
-    if preferred.is_absolute() && paths::is_writable(&preferred) {
+    if preferred.is_absolute() {
         return preferred;
     }
 

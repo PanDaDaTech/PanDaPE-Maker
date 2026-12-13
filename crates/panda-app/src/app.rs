@@ -18,6 +18,7 @@ use iced::{
 
 use panda_core::brand;
 use panda_core::chrome;
+use panda_core::custom;
 use panda_core::model::{NoticeTimeout, Section, SettingsGroup, ThemeMode, ToastKind};
 use panda_core::motion::{self, box_fill, box_rise, head_box, rail_width};
 use panda_core::os;
@@ -124,34 +125,43 @@ pub enum App {
     /// closes. The alternative — treating "no number" as zero — would turn a
     /// stray keystroke into the smallest EFI partition the product will build.
     CommitNumber,
-    /// One of the switches on the 自定义 page was flipped.
+    /// Navigation inside 自定义: its front page, one of the six below it, or
+    /// the way out.
+    ///
+    /// 自定义 hangs off home rather than sitting in the rail — the folded rail
+    /// has a test that its seven rows only just fit the smallest window, and an
+    /// eighth would push the last one past the bottom edge. So it opens the way
+    /// a settings tab does, as a view of the page it hangs off, and every step
+    /// inside it is a view change rather than a navigation.
+    CustomGo(pages::CustomView),
+    /// One of the switches on 自定义 was flipped.
     ///
     /// It carries the row rather than the new value, because the value is what
     /// the switch is *for* — a message that says "make this true" when the row
-    /// is already true is a message that can disagree with itself. What the row
-    /// means to the kernel is decided later, when the image is written.
-    CustomToggle(u8),
-    /// 「保存到内核」 on the 自定义 page.
-    ///
-    /// Not wired to the writer yet: the page is being built, and a button that
-    /// silently did nothing would be worse than one that says so.
+    /// is already true is a message that can disagree with itself.
+    CustomToggle(pages::CustomSwitch),
+    /// 输入方案被选了。
+    CustomScheme(custom::Scheme),
+    /// 深浅被选了。
+    CustomShade(custom::Shade),
+    /// 开始菜单的色相被拖了。
+    CustomHue(f32),
+    /// 资源管理器的新窗口样式被选了。
+    CustomExplorer(custom::ExplorerStyle),
+    /// 任务栏的一处开关。
+    CustomTaskbar(pages::TaskbarField),
+    /// 一组快捷方式被开或关了。
+    CustomTool(usize),
+    /// 一份注册表文件改了目标 hive。
+    CustomHive(usize, custom::Hive),
+    /// 一个驱动包被开或关了。
+    CustomDriver(usize),
+    /// 启动配置里的一处开关。
+    CustomBoot(pages::BootField),
+    /// 「保存到内核」: hand the choices to the writer.
     CustomSave,
     /// 「还原默认」 on the 自定义 page.
     CustomReset,
-    /// 主页上的「自定义」入口，或者从自定义页退回来。
-    ///
-    /// 自定义 is a page hanging off home rather than a navigation row of its
-    /// own: the rail's folded height has a test that the seven existing rows
-    /// only just fit, and an eighth would push the last one past the window's
-    /// bottom edge. So it opens the way a settings tab does — as a view of the
-    /// page it hangs off.
-    OpenCustom(bool),
-    /// A row on the 自定义 page that opens a page of its own.
-    ///
-    /// The name travels rather than a section, because those six pages are not
-    /// navigation targets yet — they hang off 自定义 the way the settings tabs
-    /// hang off 设置, and none of them is reachable from the rail.
-    CustomOpen(&'static str),
 }
 
 /// What the content area is showing.
@@ -166,6 +176,9 @@ struct ViewKey {
     screen: ScreenKind,
     settings: SettingsGroup,
     about: pages::AboutTab,
+    /// 自定义 is a view of its own, and so is every page under it: opening one
+    /// has to restart the fade, exactly as changing section does.
+    custom: pages::CustomView,
 }
 
 /// The four screens, without their contents.
@@ -724,9 +737,8 @@ pub struct Boot {
     /// the command line, the screen keyboard, the recycle bin and the hardware
     /// panel are on, the input method is on, and the "only on touch devices"
     /// rule is the one that decides the keyboard at boot.
-    custom: [bool; 6],
-    /// Whether the 自定义 page is the one on screen.
-    custom_open: bool,
+    /// Which page of 自定义 is on screen, if any.
+    custom: pages::CustomView,
 }
 
 /// The window this screen can hold: the design size on a desktop, the screen
@@ -842,6 +854,7 @@ impl Boot {
                     screen: ScreenKind::Idle,
                     settings: group,
                     about,
+                    custom: pages::CustomView::Closed,
                 },
                 frame: None,
                 // Nothing has been updated yet, so the clock has not started.
@@ -864,8 +877,7 @@ impl Boot {
                 // A read-out is never open on the first frame, so this is the
                 // empty string and not a seeded number.
                 typed: String::new(),
-                custom: [true, true, true, true, true, true],
-                custom_open: false,
+                custom: pages::CustomView::Closed,
             },
             window::get_oldest().map(App::Window),
         )
@@ -1315,36 +1327,131 @@ impl Boot {
             },
             settings: self.settings_group,
             about: self.about_tab,
+            custom: self.custom,
         }
     }
 
     fn dispatch(&mut self, message: App) -> Task<App> {
         match message {
-            App::OpenCustom(open) => {
-                self.custom_open = open;
+            App::CustomGo(view) => {
+                self.custom = view;
                 Task::none()
             }
 
-            App::CustomToggle(index) => {
-                if let Some(flag) = self.custom.get_mut(index as usize) {
+            App::CustomToggle(which) => {
+                match which {
+                    pages::CustomSwitch::Ps => self.session.custom.ps = !self.session.custom.ps,
+                    pages::CustomSwitch::Hrime => {
+                        let custom = &mut self.session.custom;
+                        custom.scheme = if custom.scheme == custom::Scheme::Off {
+                            custom::Scheme::Mixed
+                        } else {
+                            custom::Scheme::Off
+                        };
+                    }
+                    pages::CustomSwitch::Recycle => {
+                        self.session.custom.recycle = !self.session.custom.recycle
+                    }
+                    pages::CustomSwitch::Hardware => {
+                        self.session.custom.hardware = !self.session.custom.hardware
+                    }
+                    pages::CustomSwitch::Keyboard => {
+                        self.session.custom.keyboard = !self.session.custom.keyboard
+                    }
+                    pages::CustomSwitch::Net => {
+                        self.session.custom.menu.network = !self.session.custom.menu.network
+                    }
+                    pages::CustomSwitch::MapDrive => {
+                        self.session.custom.menu.map_drive = !self.session.custom.menu.map_drive
+                    }
+                    pages::CustomSwitch::Folder => {
+                        self.session.custom.menu.custom_folder =
+                            !self.session.custom.menu.custom_folder
+                    }
+                    pages::CustomSwitch::Badge => {
+                        self.session.custom.menu.badge = !self.session.custom.menu.badge
+                    }
+                }
+                Task::none()
+            }
+
+            App::CustomScheme(scheme) => {
+                self.session.custom.scheme = scheme;
+                Task::none()
+            }
+
+            App::CustomShade(shade) => {
+                self.session.custom.shade = shade;
+                Task::none()
+            }
+
+            App::CustomHue(hue) => {
+                self.session.custom.hue = hue;
+                Task::none()
+            }
+
+            App::CustomExplorer(style) => {
+                self.session.custom.explorer = style;
+                Task::none()
+            }
+
+            App::CustomTaskbar(field) => {
+                let taskbar = &mut self.session.custom.taskbar;
+                match field {
+                    pages::TaskbarField::Centered => taskbar.centered = !taskbar.centered,
+                    pages::TaskbarField::Tray => taskbar.tray = !taskbar.tray,
+                    pages::TaskbarField::Locked => taskbar.locked = !taskbar.locked,
+                }
+                Task::none()
+            }
+
+            App::CustomTool(index) => {
+                if let Some(flag) = self.session.custom.tools.get_mut(index) {
                     *flag = !*flag;
                 }
                 Task::none()
             }
 
-            App::CustomSave => {
-                self.toast("还没接上写入器：这一步要等 boot.wim 挂载那头做好", false);
+            App::CustomHive(index, hive) => {
+                if let Some(slot) = self.session.custom.registry.get_mut(index) {
+                    slot.hive = hive;
+                }
                 Task::none()
+            }
+
+            App::CustomDriver(index) => {
+                if let Some(flag) = self.session.custom.drivers.get_mut(index) {
+                    *flag = !*flag;
+                }
+                Task::none()
+            }
+
+            App::CustomBoot(field) => {
+                let boot = &mut self.session.custom.boot;
+                match field {
+                    pages::BootField::FixLetters => boot.fix_letters = !boot.fix_letters,
+                    pages::BootField::Hotkey => boot.hotkey_hardware = !boot.hotkey_hardware,
+                    pages::BootField::Pin => boot.pin_tools = !boot.pin_tools,
+                    pages::BootField::Tasks => boot.tasks = !boot.tasks,
+                    pages::BootField::Text => boot.boot_text = !boot.boot_text,
+                }
+                Task::none()
+            }
+
+            App::CustomSave => {
+                if let Some(reason) = custom::blocker(&custom::Write::bundled(
+                    panda_core::paths::boot_wim(),
+                )) {
+                    self.toast(reason.def.title.to_string(), true);
+                    Task::none()
+                } else {
+                    Task::done(App::Session(Core::Customize))
+                }
             }
 
             App::CustomReset => {
-                self.custom = [true, true, true, true, true, true];
-                self.toast("已还原：只有出厂的那几项是开的", false);
-                Task::none()
-            }
-
-            App::CustomOpen(what) => {
-                self.toast(format!("{what} 的子页还没接上"), false);
+                self.session.custom = custom::Custom::default();
+                self.toast("已还原成出厂设置", false);
                 Task::none()
             }
 
@@ -1466,6 +1573,10 @@ impl Boot {
                 // header should offer to return to.
                 if let Core::Navigate(to) = &message {
                     self.remember(*to);
+                    // A rail click is a request to leave wherever the user was,
+                    // 自定义 included — without this the page swallowed the
+                    // click and the rail looked broken.
+                    self.custom = pages::CustomView::Closed;
                 }
 
                 // An open read-out closes when anything else reaches the
@@ -1607,7 +1718,10 @@ impl Boot {
                     let preferences = self.session.prefs.clone();
                     let state = self.session.state.clone();
                     let device = self.session.selected_device().cloned();
-                    tasks.push(runner::run(job, preferences, state, device).map(App::Session));
+                    let custom = self.session.custom.clone();
+                    tasks.push(
+                        runner::run(job, preferences, state, device, custom).map(App::Session),
+                    );
                 }
 
                 Effect::Simulate(mode) => {
@@ -1904,7 +2018,6 @@ impl Boot {
                 None,
                 typing,
                 self.custom,
-                self.custom_open,
             ))
             .padding(Padding {
                     top: 0.0,
@@ -1928,8 +2041,7 @@ impl Boot {
                 self.about_tab,
                 back,
                 typing,
-                self.custom,
-                self.custom_open
+                self.custom
             )
         ]
         .spacing(metrics::BODY_GAP)

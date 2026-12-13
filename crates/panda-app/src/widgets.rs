@@ -982,19 +982,21 @@ pub fn list_row<'a, M: Clone + 'a>(
 /// three of them read as a row of destinations instead of a list of rows.
 pub fn quick_card<'a, M: Clone + 'a>(
     glyph: Glyph,
-    title: &str,
-    detail: &str,
+    title: impl Into<String>,
+    detail: impl Into<String>,
     skin: Skin,
     on_press: Option<M>,
 ) -> Element<'a, M> {
+    let title = title.into();
+    let detail = detail.into();
     let body = iced::widget::Column::with_children(vec![
         row_tile(glyph, skin),
-        text(title.to_owned())
+        text(title)
             .size(15)
             .font(skin.ui_font())
             .color(skin.t90())
             .into(),
-        text(detail.to_owned())
+        text(detail)
             .size(12)
             .font(skin.ui_font())
             .color(skin.t50())

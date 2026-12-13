@@ -1542,6 +1542,14 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
             "模拟启动由前端直接交给模拟器，不经过作业引擎",
         )),
 
+        // 自定义 writes an image that is already on disk, so it has no device
+        // to plan against and no form to read; the front end hands it straight
+        // to `custom::write`.
+        JobKind::Customize => Err(failure(
+            "PD-6001",
+            "写入内核由自定义页直接发起，不经过制作表单",
+        )),
+
         JobKind::BuildIso => {
             let output = preferences.iso_output.trim();
             if output.is_empty() {

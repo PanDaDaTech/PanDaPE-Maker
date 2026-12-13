@@ -15,6 +15,10 @@ use panda_core::model::{
     BootPlan, BootType, CertPlan, ChecksumAlgorithm, Engine, FsType, JobKind, NoticeTimeout,
     PartitionMode, Section, SettingsGroup, SidebarStyle, ThemeMode, ToastKind,
 };
+use panda_core::custom::{
+    Custom, ExplorerStyle, Hive, Scheme, Shade, BUILTIN_DRIVERS, DRIVER_PACKS, TOOL_GROUPS,
+    TOOL_TOTAL,
+};
 use panda_core::partition::{EFI_SIZE_MAX_MIB, EFI_SIZE_MIN_MIB, EFI_SIZE_STEP_MIB};
 use panda_core::session::{Dialog, Message as Core, Notice, Options, Screen, Session};
 use panda_core::settings::Preferences;
@@ -86,13 +90,10 @@ pub fn workspace<'a>(
     about_tab: AboutTab,
     back: Option<App>,
     typing: Option<Typing<'a>>,
-    custom: [bool; 6],
-    custom_open: bool,
+    custom: CustomView,
 ) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(
-            session, skin, settings, about_tab, back, typing, custom, custom_open,
-        ),
+        Screen::Idle => page(session, skin, settings, about_tab, back, typing, custom),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
@@ -106,13 +107,12 @@ fn page<'a>(
     about_tab: AboutTab,
     back: Option<App>,
     typing: Option<Typing<'a>>,
-    custom: [bool; 6],
-    custom_open: bool,
+    custom: CustomView,
 ) -> Element<'a, App> {
     // 自定义 hangs off home rather than sitting in the rail — see
-    // `App::OpenCustom` — so it is answered before the section is read.
-    if custom_open {
-        return custom_page(custom, skin);
+    // `App::CustomGo` — so it is answered before the section is read.
+    if custom != CustomView::Closed {
+        return custom_view(custom, &session.custom, skin);
     }
 
     match session.section {
@@ -160,82 +160,243 @@ fn blocks_column<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
 
 // --- custom -----------------------------------------------------------------
 
-/// The 自定义 page: what the kernel is turned into before it is written.
+/// 自定义里的一页。
 ///
-/// One card for the image being edited, one row into the start-menu editor,
-/// one card of switches, then the six places that open a page of their own.
-/// The switches are held by the window rather than the session — nothing on
-/// this page has been written to an image yet — so flipping one is a view
-/// change and nothing else.
-fn custom_page<'a>(custom: [bool; 6], skin: Skin) -> Element<'a, App> {
-    let header = widgets::page_header(
-        Glyph::Palette,
-        "自定义",
-        Some("写入之前，先改好 PE 里的样子"),
-        Some(App::OpenCustom(false)),
-        skin,
-    );
+/// Closed is the state the window opens in: 自定义 is not a rail row, it is a
+/// view hanging off home, and every page under it is another view of the same
+/// page. The variant is what the fade keys on, so opening one restarts the
+/// animation exactly as changing section does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CustomView {
+    Closed,
+    Home,
+    Menu,
+    Taskbar,
+    Explorer,
+    Tools,
+    Boot,
+    Registry,
+    Drivers,
+}
 
-    let kernel = widgets::card(
-        widgets::list_row(
-            Glyph::Drive,
-            "Data\\wim\\boot.wim",
-            "Windows 11 PE 网络版 · 976 MB · 内核日期 2025-10-12",
-            vec![
-                widgets::chip("已就位", style::Chip::Ready, skin),
-                widgets::action_inline("更换", None, Kind::Regular, Length::Shrink, skin, None),
-                widgets::action_inline(
-                    "在线获取",
-                    Some(Glyph::External),
-                    Kind::Primary,
-                    Length::Shrink,
-                    skin,
-                    None,
-                ),
-            ],
-            skin,
-            None,
-        ),
-        skin,
-        [2.0, 2.0],
-    );
+impl CustomView {
+    fn title(self) -> &'static str {
+        match self {
+            CustomView::Closed | CustomView::Home => "自定义",
+            CustomView::Menu => "开始菜单",
+            CustomView::Taskbar => "任务栏",
+            CustomView::Explorer => "资源管理器",
+            CustomView::Tools => "自定义工具",
+            CustomView::Boot => "启动配置",
+            CustomView::Registry => "注册表",
+            CustomView::Drivers => "驱动",
+        }
+    }
 
-    let start_menu = widgets::card(
-        widgets::list_row(
-            Glyph::Panel,
-            "开始菜单设置",
-            "开始菜单 · 任务栏 · 资源管理器 · 颜色与菜单项",
-            vec![widgets::action_inline(
-                "打开",
-                Some(Glyph::Forward),
+    fn subtitle(self) -> &'static str {
+        match self {
+            CustomView::Closed | CustomView::Home => "写入之前，先改好 PE 里的样子",
+            CustomView::Menu => "外观、颜色，以及菜单里放什么",
+            CustomView::Taskbar => "图标、通知区域、锁定",
+            CustomView::Explorer => "新窗口样式与桌面图标",
+            CustomView::Tools => "按 Shortcuts.ini 的分组，缺文件的自动隐藏",
+            CustomView::Boot => "六个开机用的 ini，改的是热键与固定项",
+            CustomView::Registry => "离线灌进内核，导入那一刻才换前缀",
+            CustomView::Drivers => "外置包按需带上，内建的直接改镜像",
+        }
+    }
+
+    fn glyph(self) -> Glyph {
+        match self {
+            CustomView::Closed | CustomView::Home => Glyph::Palette,
+            CustomView::Menu => Glyph::Panel,
+            CustomView::Taskbar => Glyph::Panel,
+            CustomView::Explorer | CustomView::Tools => Glyph::Folder,
+            CustomView::Boot => Glyph::Clock,
+            CustomView::Registry => Glyph::Doc,
+            CustomView::Drivers => Glyph::Drive,
+        }
+    }
+}
+
+/// 主页系统功能那几个开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomSwitch {
+    Ps,
+    Hrime,
+    Recycle,
+    Hardware,
+    Keyboard,
+    /// 开始菜单右侧的网络按钮。
+    Net,
+    /// 「此电脑」指向硬盘上的 Windows。
+    MapDrive,
+    /// 开始菜单里的自定义文件夹入口。
+    Folder,
+    /// 开始按钮上的徽标。
+    Badge,
+}
+
+/// 任务栏的三个开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarField {
+    Centered,
+    Tray,
+    Locked,
+}
+
+/// 启动配置的五处开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootField {
+    FixLetters,
+    Hotkey,
+    Pin,
+    Tasks,
+    Text,
+}
+
+/// Whatever page of 自定义 is on screen.
+fn custom_view<'a>(view: CustomView, custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    match view {
+        CustomView::Closed | CustomView::Home => custom_home(custom, skin),
+        CustomView::Menu => custom_menu(custom, skin),
+        CustomView::Taskbar => custom_taskbar(custom, skin),
+        CustomView::Explorer => custom_explorer(custom, skin),
+        CustomView::Tools => custom_tools(custom, skin),
+        CustomView::Boot => custom_boot(custom, skin),
+        CustomView::Registry => custom_registry(custom, skin),
+        CustomView::Drivers => custom_drivers(custom, skin),
+    }
+}
+
+/// 子页的页头：主页的返回键关掉整页，其余回主页。
+fn custom_header(view: CustomView, skin: Skin) -> Element<'static, App> {
+    let back = if view == CustomView::Home {
+        App::CustomGo(CustomView::Closed)
+    } else {
+        App::CustomGo(CustomView::Home)
+    };
+
+    widgets::page_header(
+        view.glyph(),
+        view.title(),
+        Some(view.subtitle()),
+        Some(back),
+        skin,
+    )
+}
+
+/// 页脚：一句现状，右边两个按钮。
+fn custom_bar<'a>(note: String, skin: Skin) -> Element<'a, App> {
+    container(
+        Row::with_children(vec![
+            text(note)
+                .size(12)
+                .font(skin.ui_font())
+                .color(skin.t60())
+                .into(),
+            Space::new(Length::Fill, 0.0).into(),
+            widgets::action(
+                "还原默认",
+                None,
                 Kind::Plain,
-                Length::Shrink,
+                Length::Fixed(116.0),
                 skin,
-                Some(App::CustomOpen("开始菜单设置")),
-            )],
-            skin,
-            Some(App::CustomOpen("开始菜单设置")),
-        ),
+                Some(App::CustomReset),
+            ),
+            widgets::action(
+                "保存到内核",
+                Some(Glyph::Check),
+                Kind::Primary,
+                Length::Fixed(148.0),
+                skin,
+                Some(App::CustomSave),
+            ),
+        ])
+        .spacing(10.0)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([10.0, 12.0]))
+    .style(style::actbar(skin))
+    .into()
+}
+
+/// A row inside a form card: tile, a title with a line under it, then whatever
+/// the caller puts on the right.
+fn custom_row<'a>(
+    glyph: Glyph,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    control: Element<'a, App>,
+    skin: Skin,
+) -> Element<'a, App> {
+    let body = Column::with_children(vec![
+        text(title.into())
+            .size(14)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(detail.into())
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .into(),
+    ])
+    .spacing(2.0)
+    .width(Length::Fill);
+
+    Row::with_children(vec![widgets::row_tile(glyph, skin), body.into(), control])
+        .spacing(14.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+/// 主页：内核、开始菜单入口、系统功能、六个去处。
+fn custom_home<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let kernel = widgets::list_row(
+        Glyph::Drive,
+        "Data\\wim\\boot.wim",
+        format!("{} · {}", KERNEL_TITLE, kernel_size()),
+        vec![widgets::chip("已就位", style::Chip::Ready, skin)],
         skin,
-        [2.0, 2.0],
+        None,
     );
+
+    let start_menu = widgets::list_row(
+        Glyph::Panel,
+        "开始菜单设置",
+        "开始菜单 · 任务栏 · 资源管理器",
+        vec![widgets::action_inline(
+            "打开",
+            Some(Glyph::Forward),
+            Kind::Plain,
+            Length::Shrink,
+            skin,
+            Some(App::CustomGo(CustomView::Menu)),
+        )],
+        skin,
+        Some(App::CustomGo(CustomView::Menu)),
+    );
+
+    let hrime_on = custom.scheme != Scheme::Off;
 
     let feature_rows = Column::with_children(vec![
         Row::with_children(vec![
             custom_switch_row(
                 Glyph::Bolt,
                 "PowerShell 7",
-                "绿色版 · 6 项文件关联已处理",
-                custom[0],
-                0,
+                "绿色版 · 文件关联一起写进内核",
+                custom.ps,
+                CustomSwitch::Ps,
                 skin,
             ),
             custom_switch_row(
                 Glyph::Doc,
                 "HRime 输入法",
-                "混输方案 · PE 里直接打中文",
-                custom[1],
-                1,
+                format!("{} · PE 里直接打中文", custom.scheme.label()),
+                hrime_on,
+                CustomSwitch::Hrime,
                 skin,
             ),
         ])
@@ -247,18 +408,32 @@ fn custom_page<'a>(custom: [bool; 6], skin: Skin) -> Element<'a, App> {
                 Glyph::Trash,
                 "显示回收站",
                 "PE 桌面上的系统图标只剩它一个",
-                custom[2],
-                2,
+                custom.recycle,
+                CustomSwitch::Recycle,
                 skin,
             ),
             custom_switch_row(
                 Glyph::Panel,
                 "硬件信息",
                 "HSpec 面板 · 桌面右下角常驻",
-                custom[3],
-                3,
+                custom.hardware,
+                CustomSwitch::Hardware,
                 skin,
             ),
+        ])
+        .spacing(18.0)
+        .width(Length::Fill)
+        .into(),
+        Row::with_children(vec![
+            custom_switch_row(
+                Glyph::Panel,
+                "屏幕键盘",
+                "只在触屏设备上加载 · 无触控不进自启",
+                custom.keyboard,
+                CustomSwitch::Keyboard,
+                skin,
+            ),
+            Space::new(Length::Fill, 0.0).into(),
         ])
         .spacing(18.0)
         .width(Length::Fill)
@@ -281,17 +456,53 @@ fn custom_page<'a>(custom: [bool; 6], skin: Skin) -> Element<'a, App> {
 
     let grid = Column::with_children(vec![
         Row::with_children(vec![
-            custom_cell(Glyph::Folder, "自定义工具", "62 项 · 缺文件的自动隐藏", "自定义工具", skin),
-            custom_cell(Glyph::Clock, "启动配置", "6 个 ini · 热键与固定项", "启动配置", skin),
-            custom_cell(Glyph::FolderUp, "外部配置", "3 个 · 含在线配置", "外部配置", skin),
+            custom_cell(
+                Glyph::Folder,
+                "自定义工具",
+                format!("{TOOL_TOTAL} 项 · 缺文件的自动隐藏"),
+                CustomView::Tools,
+                skin,
+            ),
+            custom_cell(
+                Glyph::Clock,
+                "启动配置",
+                "6 个 ini · 热键与固定项",
+                CustomView::Boot,
+                skin,
+            ),
+            custom_cell(
+                Glyph::Doc,
+                "注册表",
+                "5 个 .reg · 离线导入",
+                CustomView::Registry,
+                skin,
+            ),
         ])
         .spacing(10.0)
         .width(Length::Fill)
         .into(),
         Row::with_children(vec![
-            custom_cell(Glyph::Doc, "注册表", "5 个 .reg · 离线导入", "注册表", skin),
-            custom_cell(Glyph::Drive, "驱动", "2 个包 · 268 MB", "驱动", skin),
-            custom_cell(Glyph::Palette, "主题与颜色", "深浅 · 色相旋钮", "主题与颜色", skin),
+            custom_cell(
+                Glyph::Drive,
+                "驱动",
+                "2 个包 · 268 MB",
+                CustomView::Drivers,
+                skin,
+            ),
+            custom_cell(
+                Glyph::Panel,
+                "任务栏",
+                "居中 · 通知区域 · 锁定",
+                CustomView::Taskbar,
+                skin,
+            ),
+            custom_cell(
+                Glyph::Folder,
+                "资源管理器",
+                "新窗口样式 · 桌面图标",
+                CustomView::Explorer,
+                skin,
+            ),
         ])
         .spacing(10.0)
         .width(Length::Fill)
@@ -300,60 +511,547 @@ fn custom_page<'a>(custom: [bool; 6], skin: Skin) -> Element<'a, App> {
     .spacing(10.0)
     .width(Length::Fill);
 
-    let bar = container(
-        Row::with_children(vec![
-            text("改动保存在本机，写入 U 盘时生效")
-                .size(12)
-                .font(skin.ui_font())
-                .color(skin.t60())
-                .into(),
-            Space::new(Length::Fill, 0.0).into(),
-            widgets::action(
-                "还原默认",
-                None,
-                Kind::Plain,
-                Length::Fixed(120.0),
-                skin,
-                Some(App::CustomReset),
-            ),
-            widgets::action(
-                "保存到内核",
-                Some(Glyph::Check),
-                Kind::Primary,
-                Length::Fixed(150.0),
-                skin,
-                Some(App::CustomSave),
-            ),
-        ])
-        .spacing(10.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([10.0, 12.0]))
-    .style(style::actbar(skin));
-
     shell(
-        header,
+        custom_header(CustomView::Home, skin),
         vec![kernel, start_menu, features, grid.into()],
-        bar.into(),
+        custom_bar(
+            format!("{} 项已启用 · 写入时一次生效", custom.enabled()),
+            skin,
+        ),
     )
 }
 
-/// One switch row on the 自定义 page: tile, two lines, the switch.
+/// 开始菜单：外观、颜色、菜单里放什么。
+fn custom_menu<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let shade = widgets::form_card(
+        vec![
+            widgets::form_row(custom_row(
+                Glyph::Palette,
+                "深浅",
+                "只控任务栏与开始菜单，资源管理器不跟着走",
+                widgets::segmented(&Shade::ALL, custom.shade, skin, App::CustomShade),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Palette,
+                "开始菜单颜色",
+                format!("色相 {:.0}°", custom.hue),
+                row![
+                    widgets::swatches(&PRESET_HUES, custom.hue, skin, App::CustomHue),
+                    slider(HUE_MIN..=HUE_MAX, custom.hue, App::CustomHue)
+                        .step(1.0)
+                        .width(Length::Fixed(200.0)),
+                ]
+                .spacing(12.0)
+                .align_y(Alignment::Center)
+                .into(),
+                skin,
+            )),
+        ],
+        skin,
+    );
+
+    let switches = widgets::form_card(
+        vec![
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "网络项",
+                "开始菜单右侧那个网络按钮",
+                widgets::switch(
+                    custom.menu.network,
+                    skin,
+                    App::CustomToggle(CustomSwitch::Net),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Drive,
+                "映射硬盘",
+                "「此电脑」指向硬盘上的 Windows，多系统取 C 盘",
+                widgets::switch(
+                    custom.menu.map_drive,
+                    skin,
+                    App::CustomToggle(CustomSwitch::MapDrive),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Folder,
+                "自定义文件夹",
+                "在开始菜单里放一个自己的入口",
+                widgets::switch(
+                    custom.menu.custom_folder,
+                    skin,
+                    App::CustomToggle(CustomSwitch::Folder),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "开始徽标",
+                "显示开始按钮上的徽标",
+                widgets::switch(
+                    custom.menu.badge,
+                    skin,
+                    App::CustomToggle(CustomSwitch::Badge),
+                ),
+                skin,
+            )),
+        ],
+        skin,
+    );
+
+    shell(
+        custom_header(CustomView::Menu, skin),
+        vec![
+            widgets::card(
+                Column::with_children(vec![widgets::section("外观与颜色", skin), shade])
+                    .spacing(12.0)
+                    .width(Length::Fill)
+                    .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+            widgets::card(
+                Column::with_children(vec![widgets::section("菜单里放什么", skin), switches])
+                    .spacing(12.0)
+                    .width(Length::Fill)
+                    .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+        ],
+        custom_bar(
+            format!("{} · 色相 {:.0}°", custom.shade_label(), custom.hue),
+            skin,
+        ),
+    )
+}
+
+/// 任务栏。
+fn custom_taskbar<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let card = widgets::form_card(
+        vec![
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "图标居中",
+                "关掉就靠左，和旧版一样",
+                widgets::switch(
+                    custom.taskbar.centered,
+                    skin,
+                    App::CustomTaskbar(TaskbarField::Centered),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "通知区域",
+                "时钟、音量与网络这一块",
+                widgets::switch(
+                    custom.taskbar.tray,
+                    skin,
+                    App::CustomTaskbar(TaskbarField::Tray),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "锁定任务栏",
+                "锁定后不能拖动，PE 里一般锁着",
+                widgets::switch(
+                    custom.taskbar.locked,
+                    skin,
+                    App::CustomTaskbar(TaskbarField::Locked),
+                ),
+                skin,
+            )),
+        ],
+        skin,
+    );
+
+    shell(
+        custom_header(CustomView::Taskbar, skin),
+        vec![widgets::card(
+            Column::with_children(vec![widgets::section("任务栏", skin), card])
+                .spacing(12.0)
+                .width(Length::Fill)
+                .into(),
+            skin,
+            [14.0, 18.0],
+        )],
+        custom_bar("三处都写进 StartAllBack 的注册表".to_string(), skin),
+    )
+}
+
+/// 资源管理器。
+fn custom_explorer<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let card = widgets::form_card(
+        vec![
+            widgets::form_row(custom_row(
+                Glyph::Folder,
+                "新窗口样式",
+                "按外观挑一个，与装的 Windows 版本无关",
+                widgets::segmented(
+                    &ExplorerStyle::ALL,
+                    custom.explorer,
+                    skin,
+                    App::CustomExplorer,
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Trash,
+                "显示回收站",
+                "与主页那个开关是同一件事",
+                widgets::switch(custom.recycle, skin, App::CustomToggle(CustomSwitch::Recycle)),
+                skin,
+            )),
+        ],
+        skin,
+    );
+
+    shell(
+        custom_header(CustomView::Explorer, skin),
+        vec![widgets::card(
+            Column::with_children(vec![
+                widgets::section("资源管理器", skin),
+                card,
+                widgets::hint(
+                    "资源管理器不跟深浅走：PE 里的外壳还带着自己的标题栏，硬拧成深色只会对不上。",
+                    skin,
+                ),
+            ])
+            .spacing(12.0)
+            .width(Length::Fill)
+            .into(),
+            skin,
+            [14.0, 18.0],
+        )],
+        custom_bar(format!("样式：{}", custom.explorer_label()), skin),
+    )
+}
+
+/// 自定义工具：按 Shortcuts.ini 的十个分组。
+fn custom_tools<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let mut rows: Vec<Element<'a, App>> = Vec::new();
+
+    for (index, group) in TOOL_GROUPS.iter().enumerate() {
+        let on = custom.tools.get(index).copied().unwrap_or(false);
+        rows.push(widgets::form_row(custom_row(
+            Glyph::Folder,
+            format!("{} · {} 项", group.name, group.count),
+            format!("Shortcuts.ini 的 [{}] 段", group.source),
+            widgets::switch(on, skin, App::CustomTool(index)),
+            skin,
+        )));
+    }
+
+    shell(
+        custom_header(CustomView::Tools, skin),
+        vec![
+            widgets::card(
+                Column::with_children(vec![
+                    widgets::section("快捷方式分组", skin),
+                    widgets::form_card(rows, skin),
+                ])
+                .spacing(12.0)
+                .width(Length::Fill)
+                .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+            widgets::card(
+                widgets::hint(
+                    "路径在制作时逐个核对：源文件不在的那一条不建快捷方式，也不会在核心里留一个点不开的图标。",
+                    skin,
+                ),
+                skin,
+                [14.0, 18.0],
+            ),
+        ],
+        custom_bar(
+            format!(
+                "{}/{} 组 · 共 {TOOL_TOTAL} 项",
+                custom.tool_count(),
+                TOOL_GROUPS.len()
+            ),
+            skin,
+        ),
+    )
+}
+
+/// 启动配置：五处开关与启动文字。
+fn custom_boot<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let rows = widgets::form_card(
+        vec![
+            widgets::form_row(custom_row(
+                Glyph::Clock,
+                "F7 理顺盘符",
+                "After.ini · 开机把盘符按物理顺序排一遍",
+                widgets::switch(
+                    custom.boot.fix_letters,
+                    skin,
+                    App::CustomBoot(BootField::FixLetters),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "Alt+D 打开硬件信息",
+                "After.ini · 热键",
+                widgets::switch(
+                    custom.boot.hotkey_hardware,
+                    skin,
+                    App::CustomBoot(BootField::Hotkey),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Panel,
+                "固定到开始菜单",
+                "PinTo.ini · 资源管理器、截图、分区工具等五项",
+                widgets::switch(
+                    custom.boot.pin_tools,
+                    skin,
+                    App::CustomBoot(BootField::Pin),
+                ),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Bolt,
+                "开机拉起服务",
+                "Tasks\\System.ini · SERV 列表",
+                widgets::switch(custom.boot.tasks, skin, App::CustomBoot(BootField::Tasks)),
+                skin,
+            )),
+            widgets::form_row(custom_row(
+                Glyph::Doc,
+                "启动文字",
+                format!(
+                    "BootText.ini · {}pt {} {} · x={} y={}",
+                    custom.boot_text.size,
+                    custom.boot_text.font,
+                    custom.boot_text.color,
+                    custom.boot_text.x,
+                    custom.boot_text.y
+                ),
+                widgets::switch(custom.boot.boot_text, skin, App::CustomBoot(BootField::Text)),
+                skin,
+            )),
+        ],
+        skin,
+    );
+
+    shell(
+        custom_header(CustomView::Boot, skin),
+        vec![widgets::card(
+            Column::with_children(vec![
+                widgets::section("启动配置", skin),
+                rows,
+                widgets::hint(
+                    "六个 ini 都在覆盖层的 Setup 下；这里改的是它们的内容，不是换文件。",
+                    skin,
+                ),
+            ])
+            .spacing(12.0)
+            .width(Length::Fill)
+            .into(),
+            skin,
+            [14.0, 18.0],
+        )],
+        custom_bar("改动写回内核，重启即生效".to_string(), skin),
+    )
+}
+
+/// 注册表：五个文件，各自挑一个 hive。
+fn custom_registry<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let mut rows: Vec<Element<'a, App>> = Vec::new();
+
+    for (index, slot) in custom.registry.iter().enumerate() {
+        let note = match slot.hive {
+            Hive::Skip => "这次不导入".to_string(),
+            hive => format!("→ HKLM\\{}", hive.mount_point().unwrap_or_default()),
+        };
+        rows.push(widgets::form_row(custom_row(
+            Glyph::Doc,
+            slot.file.clone(),
+            note,
+            widgets::segmented(&Hive::ALL, slot.hive, skin, move |hive| {
+                App::CustomHive(index, hive)
+            }),
+            skin,
+        )));
+    }
+
+    let mapping = widgets::form_card(
+        vec![
+            custom_note("HKLM\\SOFTWARE", "HKLM\\Tmp_SOFTWARE", skin),
+            custom_note("HKU\\.DEFAULT", "HKU\\Tmp_DEFAULT", skin),
+            custom_note("HKLM\\SYSTEM", "HKLM\\Tmp_SYSTEM", skin),
+        ],
+        skin,
+    );
+
+    shell(
+        custom_header(CustomView::Registry, skin),
+        vec![
+            widgets::card(
+                Column::with_children(vec![
+                    widgets::section("要导入的文件", skin),
+                    widgets::form_card(rows, skin),
+                ])
+                .spacing(12.0)
+                .width(Length::Fill)
+                .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+            widgets::card(
+                Column::with_children(vec![
+                    widgets::section("导入前自动换前缀", skin),
+                    mapping,
+                    widgets::hint(
+                        "源文件一个字节不动：导入那一刻才把键名换成 Tmp_，灌完卸载临时 hive。",
+                        skin,
+                    ),
+                ])
+                .spacing(12.0)
+                .width(Length::Fill)
+                .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+        ],
+        custom_bar(
+            format!(
+                "{} 个待导入",
+                custom
+                    .registry
+                    .iter()
+                    .filter(|slot| slot.hive != Hive::Skip)
+                    .count()
+            ),
+            skin,
+        ),
+    )
+}
+
+/// 一行「源 → 目标」的说明。
+fn custom_note<'a>(from: &str, to: &str, skin: Skin) -> Element<'a, App> {
+    widgets::form_row(
+        row![
+            widgets::code_pill(from.to_string(), false, skin),
+            text("→").size(13).font(skin.ui_font()).color(skin.t50()),
+            widgets::code_pill(to.to_string(), false, skin),
+        ]
+        .spacing(10.0)
+        .align_y(Alignment::Center)
+        .into(),
+    )
+}
+
+/// 驱动：外置包与内建驱动。
+fn custom_drivers<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
+    let mut packs: Vec<Element<'a, App>> = Vec::new();
+
+    for (index, (file, mib)) in DRIVER_PACKS.iter().enumerate() {
+        let on = custom.drivers.get(index).copied().unwrap_or(false);
+        packs.push(widgets::form_row(custom_row(
+            Glyph::Drive,
+            *file,
+            format!("解到临时目录再逐个 Add-Driver · {mib} MB"),
+            widgets::switch(on, skin, App::CustomDriver(index)),
+            skin,
+        )));
+    }
+
+    let mut builtin: Vec<Element<'a, App>> = Vec::new();
+    for (class, vendor, inf, essential) in BUILTIN_DRIVERS {
+        builtin.push(
+            row![
+                text(class)
+                    .size(12)
+                    .font(skin.ui_font())
+                    .color(skin.t60())
+                    .width(Length::Fixed(126.0)),
+                text(vendor)
+                    .size(12)
+                    .font(skin.ui_font())
+                    .color(skin.t90())
+                    .width(Length::Fill),
+                text(inf).size(12).font(skin.mono_font()).color(skin.t50()),
+                widgets::chip(
+                    if essential { "必需" } else { "可删" },
+                    if essential {
+                        style::Chip::Ready
+                    } else {
+                        style::Chip::Accent
+                    },
+                    skin,
+                ),
+            ]
+            .spacing(10.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+
+    shell(
+        custom_header(CustomView::Drivers, skin),
+        vec![
+            widgets::card(
+                Column::with_children(vec![
+                    widgets::section("外置驱动包", skin),
+                    widgets::form_card(packs, skin),
+                ])
+                .spacing(12.0)
+                .width(Length::Fill)
+                .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+            widgets::card(
+                Column::with_children(vec![
+                    widgets::section("内核里已有", skin),
+                    Column::with_children(builtin)
+                        .spacing(8.0)
+                        .width(Length::Fill)
+                        .into(),
+                ])
+                .spacing(12.0)
+                .width(Length::Fill)
+                .into(),
+                skin,
+                [14.0, 18.0],
+            ),
+        ],
+        custom_bar(
+            format!(
+                "{} 个包会被解开并集成",
+                custom.drivers.iter().filter(|on| **on).count()
+            ),
+            skin,
+        ),
+    )
+}
+
+/// One switch row on the front page: tile, two lines, the switch.
 fn custom_switch_row<'a>(
     glyph: Glyph,
-    title: &str,
-    detail: &str,
+    title: impl Into<String>,
+    detail: impl Into<String>,
     on: bool,
-    index: u8,
+    which: CustomSwitch,
     skin: Skin,
 ) -> Element<'a, App> {
     let body = Column::with_children(vec![
-        text(title.to_owned())
+        text(title.into())
             .size(14)
             .font(skin.ui_font())
             .color(skin.t90())
             .into(),
-        text(detail.to_owned())
+        text(detail.into())
             .size(12)
             .font(skin.ui_font())
             .color(skin.t50())
@@ -365,7 +1063,7 @@ fn custom_switch_row<'a>(
     Row::with_children(vec![
         widgets::row_tile(glyph, skin),
         body.into(),
-        widgets::switch(on, skin, App::CustomToggle(index)),
+        widgets::switch(on, skin, App::CustomToggle(which)),
     ])
     .spacing(12.0)
     .align_y(Alignment::Center)
@@ -377,11 +1075,27 @@ fn custom_switch_row<'a>(
 fn custom_cell<'a>(
     glyph: Glyph,
     title: &str,
-    detail: &str,
-    what: &'static str,
+    detail: impl Into<String>,
+    view: CustomView,
     skin: Skin,
 ) -> Element<'a, App> {
-    widgets::quick_card(glyph, title, detail, skin, Some(App::CustomOpen(what)))
+    widgets::quick_card(glyph, title, detail, skin, Some(App::CustomGo(view)))
+}
+
+/// 内核那一行里写的名字。
+const KERNEL_TITLE: &str = "Windows 11 PE 网络版";
+
+/// 内核的体积，只在第一次问的时候读一次盘。
+///
+/// 页面每一帧都会重画，而镜像在一次会话里不会变；`OnceLock` 让这一行不必
+/// 每秒几十次去问文件系统同一个问题。
+fn kernel_size() -> &'static str {
+    static SIZE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    SIZE.get_or_init(|| match std::fs::metadata(panda_core::paths::boot_wim()) {
+        Ok(meta) => format!("{} MB", meta.len() / (1024 * 1024)),
+        Err(_) => "还没有内核".to_string(),
+    })
 }
 
 // --- home -------------------------------------------------------------------
@@ -407,26 +1121,24 @@ fn home<'a>(session: &'a Session, skin: Skin) -> Element<'a, App> {
     items.push(current_device(session, skin));
     items.push(quick_start(skin));
 
-    // The way into 自定义. It is a card rather than a rail row because the
-    // folded rail is already full — see `App::OpenCustom`.
-    items.push(widgets::card(
-        widgets::list_row(
-            Glyph::Palette,
-            "自定义 PE",
-            "开始菜单 · 工具 · 驱动 · 注册表 · 启动配置",
-            vec![widgets::action_inline(
-                "打开",
-                Some(Glyph::Forward),
-                Kind::Plain,
-                Length::Shrink,
-                skin,
-                Some(App::OpenCustom(true)),
-            )],
+    // The way into 自定义. A list row in its own right rather than a row
+    // inside a card: the card's 16px radius and the row's 16px radius stacked
+    // left a seam of bare page showing at every corner, and the two never
+    // agreed on where the edge was.
+    items.push(widgets::list_row(
+        Glyph::Palette,
+        "自定义 PE",
+        "开始菜单 · 工具 · 驱动 · 注册表 · 启动配置",
+        vec![widgets::action_inline(
+            "打开",
+            Some(Glyph::Forward),
+            Kind::Plain,
+            Length::Shrink,
             skin,
-            Some(App::OpenCustom(true)),
-        ),
+            Some(App::CustomGo(CustomView::Home)),
+        )],
         skin,
-        [2.0, 2.0],
+        Some(App::CustomGo(CustomView::Home)),
     ));
 
     if let Some(recent) = recent(session, skin) {
@@ -3008,6 +3720,7 @@ fn confirm_glyph(job: JobKind) -> (Glyph, bool) {
         JobKind::Simulate => (Glyph::Play, false),
         JobKind::LocalInstall => (Glyph::Power, false),
         JobKind::LocalReboot => (Glyph::Retry, false),
+        JobKind::Customize => (Glyph::Palette, false),
     }
 }
 
@@ -3024,6 +3737,7 @@ fn job_glyph(job: JobKind) -> Glyph {
         JobKind::LocalUpgrade => Glyph::ArrowUp,
         JobKind::LocalReboot => Glyph::Retry,
         JobKind::Simulate => Glyph::Play,
+        JobKind::Customize => Glyph::Palette,
     }
 }
 
