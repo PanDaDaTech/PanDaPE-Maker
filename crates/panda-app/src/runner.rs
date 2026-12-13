@@ -13,9 +13,9 @@ use iced::Task;
 
 use panda_core::custom::{self, Custom, Write};
 use panda_core::device::DriveInfo;
+use panda_core::kernel;
 use panda_core::job::{self, Inputs};
 use panda_core::model::JobKind;
-use panda_core::paths;
 use panda_core::session::Message;
 use panda_core::settings::{AppState, Preferences};
 
@@ -31,6 +31,8 @@ const QUEUE: usize = 64;
 enum Work {
     Job(job::Request),
     Custom(Box<Write>, Box<Custom>),
+    /// 下载内核：一个地址，一个落点。
+    Fetch(String, std::path::PathBuf),
 }
 
 /// Runs `kind` on a worker thread and reports it as a stream of session
@@ -51,8 +53,24 @@ pub fn run(
 
         // Planning is a pure function and fails fast, so an unplugged drive or a
         // missing payload is reported before a single byte is written.
-        let work = if kind == JobKind::Customize {
-            let write = Write::bundled(paths::boot_wim());
+        let work = if kind == JobKind::FetchKernel {
+            match kernel::blocker() {
+                Some(failure) => {
+                    let _ = output
+                        .send(Message::Failed {
+                            code: failure.code(),
+                            win32: failure.context.win32,
+                        })
+                        .await;
+                    return;
+                }
+                None => Work::Fetch(
+                    kernel::source().unwrap_or_default(),
+                    kernel::target(),
+                ),
+            }
+        } else if kind == JobKind::Customize {
+            let write = Write::bundled(kernel::write_path());
             match custom::blocker(&write) {
                 Some(failure) => {
                     let _ = output
@@ -102,6 +120,7 @@ pub fn run(
                 match &work {
                     Work::Job(request) => job::execute(request, &mut report),
                     Work::Custom(write, custom) => custom::write(write, custom, &mut report),
+                    Work::Fetch(url, target) => kernel::fetch(url, target, &mut report),
                 }
             };
 

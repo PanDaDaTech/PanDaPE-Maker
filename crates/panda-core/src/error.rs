@@ -464,6 +464,34 @@ pub const CATALOGUE: &[ErrorDef] = &[
         ],
     },
     ErrorDef {
+        code: "PD-6007",
+        title: "找不到 aria2c",
+        stage: Stage::Preflight,
+        why: &[
+            "Bin\\tools 里没有 aria2c.exe",
+            "PATH 上也没有 aria2c",
+        ],
+        fix: &[
+            "把 aria2c.exe 放进 Bin\\tools",
+            "或者把 aria2 解压目录加进 PATH",
+        ],
+    },
+    ErrorDef {
+        code: "PD-6008",
+        title: "内核下载失败",
+        stage: Stage::External,
+        why: &[
+            "下载地址没有配置，或者填的不是 http(s) 地址",
+            "网络不通，或服务器拒绝连接",
+            "服务器返回的不是镜像（比如一个错误页）",
+        ],
+        fix: &[
+            "把一行 https:// 地址写进 data\\online\\kernel.txt",
+            "换一个网络环境后重试，aria2c 会接着上次的位置继续",
+            "确认地址指向的是 boot.wim 本体",
+        ],
+    },
+    ErrorDef {
         code: "PD-6006",
         title: "内核改动提交失败",
         stage: Stage::Cleanup,
@@ -505,7 +533,7 @@ mod tests {
     fn catalogue_has_the_documented_codes() {
         // 15 for the four original blocks, plus the six 自定义 raises when an
         // image cannot be mounted, filled or committed.
-        assert_eq!(CATALOGUE.len(), 21, "the design documents exactly 21 codes");
+        assert_eq!(CATALOGUE.len(), 23, "the design documents exactly 23 codes");
     }
 
     #[test]

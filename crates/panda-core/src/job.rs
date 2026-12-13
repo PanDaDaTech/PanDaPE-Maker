@@ -1550,6 +1550,13 @@ pub fn build(kind: JobKind, inputs: &Inputs<'_>) -> Result<Request, Failure> {
             "写入内核由自定义页直接发起，不经过制作表单",
         )),
 
+        // A download is one command against a URL; there is no device and no
+        // form to read, so the front end hands it straight to `kernel::fetch`.
+        JobKind::FetchKernel => Err(failure(
+            "PD-6008",
+            "下载内核由自定义页直接发起，不经过制作表单",
+        )),
+
         JobKind::BuildIso => {
             let output = preferences.iso_output.trim();
             if output.is_empty() {

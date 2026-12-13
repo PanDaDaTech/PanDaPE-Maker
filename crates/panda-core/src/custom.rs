@@ -856,8 +856,14 @@ mod tests {
     use super::*;
 
     fn fixture() -> (Write, Custom) {
-        let root = std::env::temp_dir().join("pandape-custom-plan");
-        let _ = fs::remove_dir_all(&root);
+        // 每个测试一个目录：并行测试共用一个名字时，fixture 开头的清理会把
+        // 别人刚写好的注册表删掉，失败看起来像是计划排错了。
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "pandape-custom-plan-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let _ = fs::create_dir_all(&root);
         let wim = root.join("boot.wim");
         let _ = fs::write(&wim, b"wim");

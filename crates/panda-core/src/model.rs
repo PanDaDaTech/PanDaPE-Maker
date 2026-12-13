@@ -419,6 +419,11 @@ pub enum JobKind {
     LocalReboot,
     /// Boot the prepared drive in QEMU.
     Simulate,
+    /// Fetch a kernel image from the configured address.
+    ///
+    /// 自定义 cannot start without one, so the page offers to fetch it rather
+    /// than sending the user off to find a WIM by hand.
+    FetchKernel,
     /// Write the 自定义 choices into an existing `boot.wim`.
     ///
     /// Unlike every other kind this one does not touch a drive: it mounts the
@@ -443,6 +448,7 @@ impl JobKind {
             JobKind::LocalReboot => "重启进入 PE",
             JobKind::Simulate => "模拟启动",
             JobKind::Customize => "写入内核",
+            JobKind::FetchKernel => "下载内核",
         }
     }
 
@@ -461,6 +467,7 @@ impl JobKind {
             JobKind::LocalReboot => "正在安排下次启动",
             JobKind::Simulate => "正在启动模拟器",
             JobKind::Customize => "正在写入内核",
+            JobKind::FetchKernel => "正在下载内核",
         }
     }
 
@@ -469,6 +476,7 @@ impl JobKind {
         match self {
             JobKind::BuildIso => "生成失败",
             JobKind::Customize => "写入失败",
+            JobKind::FetchKernel => "下载失败",
             _ => "制作失败",
         }
     }
@@ -476,7 +484,10 @@ impl JobKind {
     /// Whether the confirmation dialog counts down before the primary button
     /// unlocks. The two Ventoy dialogs deliberately do not.
     pub fn uses_countdown(self) -> bool {
-        !matches!(self, JobKind::VentoyUpdate | JobKind::Customize)
+        !matches!(
+            self,
+            JobKind::VentoyUpdate | JobKind::Customize | JobKind::FetchKernel
+        )
     }
 
     /// Whether the action rewrites user data and therefore needs the red button.

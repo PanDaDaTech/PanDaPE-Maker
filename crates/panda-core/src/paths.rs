@@ -246,6 +246,15 @@ pub fn boot_wim() -> PathBuf {
     boot_bcd_dir().join("boot.wim")
 }
 
+/// `data\wim\boot.wim` — the kernel the user fetched for 自定义.
+///
+/// It sits in the writable data folder rather than in `Bin`, because `Bin` is
+/// what the installer lays down and a download must not be able to overwrite
+/// (or be mistaken for) a file that shipped with the program.
+pub fn downloaded_kernel() -> PathBuf {
+    store_dir().join("wim").join("boot.wim")
+}
+
 /// `Bin\boot\BOOT\boot.sdi` — the ramdisk descriptor that pairs with the image.
 pub fn boot_sdi() -> PathBuf {
     boot_bcd_dir().join("boot.sdi")

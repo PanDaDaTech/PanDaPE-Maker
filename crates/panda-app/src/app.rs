@@ -19,7 +19,10 @@ use iced::{
 use panda_core::brand;
 use panda_core::chrome;
 use panda_core::custom;
-use panda_core::model::{NoticeTimeout, Section, SettingsGroup, ThemeMode, ToastKind};
+use panda_core::kernel;
+use panda_core::model::{
+    JobKind, NoticeTimeout, Section, SettingsGroup, ThemeMode, ToastKind,
+};
 use panda_core::motion::{self, box_fill, box_rise, head_box, rail_width};
 use panda_core::os;
 use panda_core::paths;
@@ -739,6 +742,12 @@ pub struct Boot {
     /// rule is the one that decides the keyboard at boot.
     /// Which page of 自定义 is on screen, if any.
     custom: pages::CustomView,
+    /// Whether the window has already offered to fetch a missing kernel.
+    ///
+    /// Asked once per run: the offer opens a dialog, and reopening it every
+    /// time the user walks back into 自定义 would be nagging rather than
+    /// helping.
+    kernel_asked: bool,
 }
 
 /// The window this screen can hold: the design size on a desktop, the screen
@@ -878,6 +887,7 @@ impl Boot {
                 // empty string and not a seeded number.
                 typed: String::new(),
                 custom: pages::CustomView::Closed,
+                kernel_asked: false,
             },
             window::get_oldest().map(App::Window),
         )
@@ -1335,6 +1345,19 @@ impl Boot {
         match message {
             App::CustomGo(view) => {
                 self.custom = view;
+
+                // 自定义 cannot do anything without a kernel, so the first time
+                // the page is opened without one the window asks instead of
+                // waiting to be asked. `Begin` is what puts the dialog up — see
+                // `Session::kernel_confirm`.
+                if view != pages::CustomView::Closed
+                    && !self.kernel_asked
+                    && kernel::probe().is_none()
+                {
+                    self.kernel_asked = true;
+                    return Task::done(App::Session(Core::Begin(JobKind::FetchKernel)));
+                }
+
                 Task::none()
             }
 
@@ -1439,9 +1462,9 @@ impl Boot {
             }
 
             App::CustomSave => {
-                if let Some(reason) = custom::blocker(&custom::Write::bundled(
-                    panda_core::paths::boot_wim(),
-                )) {
+                if let Some(reason) =
+                    custom::blocker(&custom::Write::bundled(panda_core::kernel::write_path()))
+                {
                     self.toast(reason.def.title.to_string(), true);
                     Task::none()
                 } else {

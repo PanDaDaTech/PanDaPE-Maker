@@ -59,6 +59,7 @@ pub fn default_error_code(job: JobKind) -> &'static str {
         JobKind::VentoyUpdate => "PD-1007",
         JobKind::Restore => "PD-4001",
         JobKind::Customize => "PD-6006",
+        JobKind::FetchKernel => "PD-6008",
         JobKind::BuildIso => "PD-3001",
         JobKind::LocalInstall
         | JobKind::LocalUninstall
@@ -873,7 +874,27 @@ impl Session {
             // image can be downloaded again. The arm exists because the match
             // has to be total.
             JobKind::Customize => Ok(Dialog::Confirm(self.confirm_for(job))),
+            JobKind::FetchKernel => self.kernel_confirm(),
         }
+    }
+
+    /// 下载内核的确认框，或者为什么现在还不能下。
+    ///
+    /// The two reasons are both things the page cannot fix on its own — no
+    /// aria2c, no address — so they open as a notice instead of a button that
+    /// would fail the moment it was pressed.
+    fn kernel_confirm(&self) -> Result<Dialog, Notice> {
+        if let Some(failure) = crate::kernel::blocker() {
+            return Err(Notice {
+                title: "还不能下载内核".to_string(),
+                message: failure
+                    .context
+                    .detail
+                    .unwrap_or_else(|| "暂时无法下载内核".to_string()),
+                is_warning: true,
+            });
+        }
+        Ok(Dialog::Confirm(self.confirm_for(JobKind::FetchKernel)))
     }
 
     /// The generic confirmation: title and description come from the job, and
@@ -973,6 +994,15 @@ impl Session {
                 None,
             ),
             JobKind::Simulate => (String::new(), None, None, None),
+            JobKind::FetchKernel => (
+                format!(
+                    "将从在线地址下载内核镜像，存到 {}。\n下载完成后就可以继续自定义。",
+                    crate::kernel::target().display()
+                ),
+                crate::kernel::source(),
+                None,
+                None,
+            ),
             JobKind::Customize => (
                 "将把自定义页上的选择写入内核镜像，\n原有的镜像会在提交后替换掉。".to_string(),
                 Some(crate::paths::boot_wim().display().to_string()),

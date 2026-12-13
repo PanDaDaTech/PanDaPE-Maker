@@ -50,6 +50,7 @@ pub mod signature;
 
 pub mod custom;
 pub mod iso;
+pub mod kernel;
 pub mod job;
 pub mod local;
 pub mod partition;

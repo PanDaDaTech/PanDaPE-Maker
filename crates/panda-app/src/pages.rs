@@ -270,7 +270,7 @@ fn custom_view<'a>(view: CustomView, custom: &'a Custom, skin: Skin) -> Element<
 }
 
 /// 子页的页头：主页的返回键关掉整页，其余回主页。
-fn custom_header(view: CustomView, skin: Skin) -> Element<'static, App> {
+fn custom_header<'a>(view: CustomView, skin: Skin) -> Element<'a, App> {
     let back = if view == CustomView::Home {
         App::CustomGo(CustomView::Closed)
     } else {
@@ -354,14 +354,7 @@ fn custom_row<'a>(
 
 /// 主页：内核、开始菜单入口、系统功能、六个去处。
 fn custom_home<'a>(custom: &'a Custom, skin: Skin) -> Element<'a, App> {
-    let kernel = widgets::list_row(
-        Glyph::Drive,
-        "Data\\wim\\boot.wim",
-        format!("{} · {}", KERNEL_TITLE, kernel_size()),
-        vec![widgets::chip("已就位", style::Chip::Ready, skin)],
-        skin,
-        None,
-    );
+    let kernel = kernel_row(skin);
 
     let start_menu = widgets::list_row(
         Glyph::Panel,
@@ -1085,17 +1078,44 @@ fn custom_cell<'a>(
 /// 内核那一行里写的名字。
 const KERNEL_TITLE: &str = "Windows 11 PE 网络版";
 
-/// 内核的体积，只在第一次问的时候读一次盘。
+/// 内核那一行：就位了说多大，没有就说没有，并给一个下载的按钮。
 ///
-/// 页面每一帧都会重画，而镜像在一次会话里不会变；`OnceLock` 让这一行不必
-/// 每秒几十次去问文件系统同一个问题。
-fn kernel_size() -> &'static str {
-    static SIZE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// 读盘只读一次：镜像在一次会话里不会变，而这一行每帧都要重画。
+fn kernel_row<'a>(skin: Skin) -> Element<'a, App> {
+    static STATE: std::sync::OnceLock<Option<(String, u64)>> = std::sync::OnceLock::new();
 
-    SIZE.get_or_init(|| match std::fs::metadata(panda_core::paths::boot_wim()) {
-        Ok(meta) => format!("{} MB", meta.len() / (1024 * 1024)),
-        Err(_) => "还没有内核".to_string(),
-    })
+    let found = STATE.get_or_init(|| {
+        panda_core::kernel::probe().map(|kernel| (kernel.path.display().to_string(), kernel.mib()))
+    });
+
+    match found {
+        Some((_, mib)) => widgets::list_row(
+            Glyph::Drive,
+            "Data\\wim\\boot.wim",
+            format!("{KERNEL_TITLE} · {mib} MB"),
+            vec![widgets::chip("已就位", style::Chip::Ready, skin)],
+            skin,
+            None,
+        ),
+        None => widgets::list_row(
+            Glyph::Drive,
+            "Data\\wim\\boot.wim",
+            format!("{KERNEL_TITLE} · 还没有内核"),
+            vec![
+                widgets::chip("未就位", style::Chip::Caution, skin),
+                widgets::action_inline(
+                    "在线获取",
+                    Some(Glyph::Export),
+                    Kind::Primary,
+                    Length::Shrink,
+                    skin,
+                    Some(msg(Core::Begin(JobKind::FetchKernel))),
+                ),
+            ],
+            skin,
+            None,
+        ),
+    }
 }
 
 // --- home -------------------------------------------------------------------
@@ -3721,6 +3741,7 @@ fn confirm_glyph(job: JobKind) -> (Glyph, bool) {
         JobKind::LocalInstall => (Glyph::Power, false),
         JobKind::LocalReboot => (Glyph::Retry, false),
         JobKind::Customize => (Glyph::Palette, false),
+        JobKind::FetchKernel => (Glyph::Export, false),
     }
 }
 
@@ -3738,6 +3759,7 @@ fn job_glyph(job: JobKind) -> Glyph {
         JobKind::LocalReboot => Glyph::Retry,
         JobKind::Simulate => Glyph::Play,
         JobKind::Customize => Glyph::Palette,
+        JobKind::FetchKernel => Glyph::Export,
     }
 }
 
