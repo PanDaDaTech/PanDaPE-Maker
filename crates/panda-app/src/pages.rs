@@ -4,7 +4,9 @@
 //! completion copy are all defined next to the logic that produces them, so the
 //! interface never keeps a second copy of the wording.
 
-use iced::widget::{button, container, row, scrollable, slider, text, text_input, Column, Space};
+use iced::widget::{
+    button, container, row, scrollable, slider, text, text_input, Column, Row, Space,
+};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use panda_core::brand;
@@ -84,9 +86,10 @@ pub fn workspace<'a>(
     about_tab: AboutTab,
     back: Option<App>,
     typing: Option<Typing<'a>>,
+    custom: [bool; 6],
 ) -> Element<'a, App> {
     match &session.screen {
-        Screen::Idle => page(session, skin, settings, about_tab, back, typing),
+        Screen::Idle => page(session, skin, settings, about_tab, back, typing, custom),
         Screen::Running(state) => running(state, skin),
         Screen::Done(state) => done(state, skin),
         Screen::Failed(state) => failed(state, skin),
@@ -100,9 +103,11 @@ fn page<'a>(
     about_tab: AboutTab,
     back: Option<App>,
     typing: Option<Typing<'a>>,
+    custom: [bool; 6],
 ) -> Element<'a, App> {
     match session.section {
         Section::Home => home(session, skin),
+        Section::Custom => custom_page(custom, skin),
         Section::Usb => usb(session, skin, back),
         Section::Iso => iso(session, skin, back),
         Section::Local => local(session, skin, back),
@@ -142,6 +147,232 @@ fn blocks_column<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
         .spacing(12.0)
         .width(Length::Fill)
         .into()
+}
+
+// --- custom -----------------------------------------------------------------
+
+/// The 自定义 page: what the kernel is turned into before it is written.
+///
+/// One card for the image being edited, one row into the start-menu editor,
+/// one card of switches, then the six places that open a page of their own.
+/// The switches are held by the window rather than the session — nothing on
+/// this page has been written to an image yet — so flipping one is a view
+/// change and nothing else.
+fn custom_page<'a>(custom: [bool; 6], skin: Skin) -> Element<'a, App> {
+    let header = widgets::page_header(
+        Glyph::Palette,
+        "自定义",
+        Some("写入之前，先改好 PE 里的样子"),
+        None,
+        skin,
+    );
+
+    let kernel = widgets::card(
+        widgets::list_row(
+            Glyph::Drive,
+            "Data\\wim\\boot.wim",
+            "Windows 11 PE 网络版 · 976 MB · 内核日期 2025-10-12",
+            vec![
+                widgets::chip("已就位", style::Chip::Ready, skin),
+                widgets::action_inline("更换", None, Kind::Regular, Length::Shrink, skin, None),
+                widgets::action_inline(
+                    "在线获取",
+                    Some(Glyph::External),
+                    Kind::Primary,
+                    Length::Shrink,
+                    skin,
+                    None,
+                ),
+            ],
+            skin,
+            None,
+        ),
+        skin,
+        [2.0, 2.0],
+    );
+
+    let start_menu = widgets::card(
+        widgets::list_row(
+            Glyph::Panel,
+            "开始菜单设置",
+            "开始菜单 · 任务栏 · 资源管理器 · 颜色与菜单项",
+            vec![widgets::action_inline(
+                "打开",
+                Some(Glyph::Forward),
+                Kind::Plain,
+                Length::Shrink,
+                skin,
+                Some(App::CustomOpen("开始菜单设置")),
+            )],
+            skin,
+            Some(App::CustomOpen("开始菜单设置")),
+        ),
+        skin,
+        [2.0, 2.0],
+    );
+
+    let feature_rows = Column::with_children(vec![
+        Row::with_children(vec![
+            custom_switch_row(
+                Glyph::Bolt,
+                "PowerShell 7",
+                "绿色版 · 6 项文件关联已处理",
+                custom[0],
+                0,
+                skin,
+            ),
+            custom_switch_row(
+                Glyph::Doc,
+                "HRime 输入法",
+                "混输方案 · PE 里直接打中文",
+                custom[1],
+                1,
+                skin,
+            ),
+        ])
+        .spacing(18.0)
+        .width(Length::Fill)
+        .into(),
+        Row::with_children(vec![
+            custom_switch_row(
+                Glyph::Trash,
+                "显示回收站",
+                "PE 桌面上的系统图标只剩它一个",
+                custom[2],
+                2,
+                skin,
+            ),
+            custom_switch_row(
+                Glyph::Panel,
+                "硬件信息",
+                "HSpec 面板 · 桌面右下角常驻",
+                custom[3],
+                3,
+                skin,
+            ),
+        ])
+        .spacing(18.0)
+        .width(Length::Fill)
+        .into(),
+    ])
+    .spacing(10.0)
+    .width(Length::Fill);
+
+    let features = widgets::card(
+        Column::with_children(vec![
+            widgets::section("系统功能", skin),
+            feature_rows.into(),
+        ])
+        .spacing(12.0)
+        .width(Length::Fill)
+        .into(),
+        skin,
+        [14.0, 18.0],
+    );
+
+    let grid = Column::with_children(vec![
+        Row::with_children(vec![
+            custom_cell(Glyph::Folder, "自定义工具", "62 项 · 缺文件的自动隐藏", "自定义工具", skin),
+            custom_cell(Glyph::Clock, "启动配置", "6 个 ini · 热键与固定项", "启动配置", skin),
+            custom_cell(Glyph::FolderUp, "外部配置", "3 个 · 含在线配置", "外部配置", skin),
+        ])
+        .spacing(10.0)
+        .width(Length::Fill)
+        .into(),
+        Row::with_children(vec![
+            custom_cell(Glyph::Doc, "注册表", "5 个 .reg · 离线导入", "注册表", skin),
+            custom_cell(Glyph::Drive, "驱动", "2 个包 · 268 MB", "驱动", skin),
+            custom_cell(Glyph::Palette, "主题与颜色", "深浅 · 色相旋钮", "主题与颜色", skin),
+        ])
+        .spacing(10.0)
+        .width(Length::Fill)
+        .into(),
+    ])
+    .spacing(10.0)
+    .width(Length::Fill);
+
+    let bar = container(
+        Row::with_children(vec![
+            text("改动保存在本机，写入 U 盘时生效")
+                .size(12)
+                .font(skin.ui_font())
+                .color(skin.t60())
+                .into(),
+            Space::new(Length::Fill, 0.0).into(),
+            widgets::action(
+                "还原默认",
+                None,
+                Kind::Plain,
+                Length::Fixed(120.0),
+                skin,
+                Some(App::CustomReset),
+            ),
+            widgets::action(
+                "保存到内核",
+                Some(Glyph::Check),
+                Kind::Primary,
+                Length::Fixed(150.0),
+                skin,
+                Some(App::CustomSave),
+            ),
+        ])
+        .spacing(10.0)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([10.0, 12.0]))
+    .style(style::actbar(skin));
+
+    shell(
+        header,
+        vec![kernel, start_menu, features, grid.into()],
+        bar.into(),
+    )
+}
+
+/// One switch row on the 自定义 page: tile, two lines, the switch.
+fn custom_switch_row<'a>(
+    glyph: Glyph,
+    title: &str,
+    detail: &str,
+    on: bool,
+    index: u8,
+    skin: Skin,
+) -> Element<'a, App> {
+    let body = Column::with_children(vec![
+        text(title.to_owned())
+            .size(14)
+            .font(skin.ui_font())
+            .color(skin.t90())
+            .into(),
+        text(detail.to_owned())
+            .size(12)
+            .font(skin.ui_font())
+            .color(skin.t50())
+            .into(),
+    ])
+    .spacing(2.0)
+    .width(Length::Fill);
+
+    Row::with_children(vec![
+        widgets::row_tile(glyph, skin),
+        body.into(),
+        widgets::switch(on, skin, App::CustomToggle(index)),
+    ])
+    .spacing(12.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// One of the six cards at the foot of 自定义.
+fn custom_cell<'a>(
+    glyph: Glyph,
+    title: &str,
+    detail: &str,
+    what: &'static str,
+    skin: Skin,
+) -> Element<'a, App> {
+    widgets::quick_card(glyph, title, detail, skin, Some(App::CustomOpen(what)))
 }
 
 // --- home -------------------------------------------------------------------

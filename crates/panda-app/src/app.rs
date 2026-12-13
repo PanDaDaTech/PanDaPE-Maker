@@ -124,6 +124,26 @@ pub enum App {
     /// closes. The alternative — treating "no number" as zero — would turn a
     /// stray keystroke into the smallest EFI partition the product will build.
     CommitNumber,
+    /// One of the switches on the 自定义 page was flipped.
+    ///
+    /// It carries the row rather than the new value, because the value is what
+    /// the switch is *for* — a message that says "make this true" when the row
+    /// is already true is a message that can disagree with itself. What the row
+    /// means to the kernel is decided later, when the image is written.
+    CustomToggle(u8),
+    /// 「保存到内核」 on the 自定义 page.
+    ///
+    /// Not wired to the writer yet: the page is being built, and a button that
+    /// silently did nothing would be worse than one that says so.
+    CustomSave,
+    /// 「还原默认」 on the 自定义 page.
+    CustomReset,
+    /// A row on the 自定义 page that opens a page of its own.
+    ///
+    /// The name travels rather than a section, because those six pages are not
+    /// navigation targets yet — they hang off 自定义 the way the settings tabs
+    /// hang off 设置, and none of them is reachable from the rail.
+    CustomOpen(&'static str),
 }
 
 /// What the content area is showing.
@@ -688,6 +708,15 @@ pub struct Boot {
     /// be re-seeded from the preference on every keystroke — which is exactly
     /// what the field is *not* showing.
     typed: String,
+    /// Which of the 自定义 switches are on, in the order the page draws them.
+    ///
+    /// A view of the page rather than a fact about the product — nothing here
+    /// has been written to an image yet — so it lives beside `settings_group`
+    /// instead of in the session. The defaults are the ones the PE ships with:
+    /// the command line, the screen keyboard, the recycle bin and the hardware
+    /// panel are on, the input method is on, and the "only on touch devices"
+    /// rule is the one that decides the keyboard at boot.
+    custom: [bool; 6],
 }
 
 /// The window this screen can hold: the design size on a desktop, the screen
@@ -825,6 +854,7 @@ impl Boot {
                 // A read-out is never open on the first frame, so this is the
                 // empty string and not a seeded number.
                 typed: String::new(),
+                custom: [true, true, true, true, true, true],
             },
             window::get_oldest().map(App::Window),
         )
@@ -1279,6 +1309,29 @@ impl Boot {
 
     fn dispatch(&mut self, message: App) -> Task<App> {
         match message {
+            App::CustomToggle(index) => {
+                if let Some(flag) = self.custom.get_mut(index as usize) {
+                    *flag = !*flag;
+                }
+                Task::none()
+            }
+
+            App::CustomSave => {
+                self.toast("还没接上写入器：这一步要等 boot.wim 挂载那头做好", false);
+                Task::none()
+            }
+
+            App::CustomReset => {
+                self.custom = [true, true, true, true, true, true];
+                self.toast("已还原：只有出厂的那几项是开的", false);
+                Task::none()
+            }
+
+            App::CustomOpen(what) => {
+                self.toast(format!("{what} 的子页还没接上"), false);
+                Task::none()
+            }
+
             App::Window(id) => {
                 self.id = id;
                 self.settle_chrome();
@@ -1834,6 +1887,7 @@ impl Boot {
                 self.about_tab,
                 None,
                 typing,
+                self.custom,
             ))
             .padding(Padding {
                     top: 0.0,
@@ -1856,7 +1910,8 @@ impl Boot {
                 self.settings_group,
                 self.about_tab,
                 back,
-                typing
+                typing,
+                self.custom
             )
         ]
         .spacing(metrics::BODY_GAP)
@@ -2691,6 +2746,7 @@ fn island_pill<'a>(
 pub fn glyph_for(section: Section) -> Glyph {
     match section {
         Section::Home => Glyph::Home,
+        Section::Custom => Glyph::Palette,
         Section::Usb => Glyph::Usb,
         Section::Iso => Glyph::Disc,
         Section::Local => Glyph::Drive,

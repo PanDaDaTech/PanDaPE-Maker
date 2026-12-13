@@ -496,6 +496,7 @@ pub const MAKING_NOTE: &str = "请勿拔出设备，也不要关闭程序";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Home,
+    Custom,
     Usb,
     Iso,
     Local,
@@ -505,8 +506,9 @@ pub enum Section {
 
 impl Section {
     /// Production group, shown above the pinned group.
-    pub const PRODUCTION: [Section; 4] = [
+    pub const PRODUCTION: [Section; 5] = [
         Section::Home,
+        Section::Custom,
         Section::Usb,
         Section::Iso,
         Section::Local,
@@ -524,6 +526,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Home => "主页",
+            Section::Custom => "自定义",
             Section::Usb => "U 盘制作",
             Section::Iso => "ISO 制作",
             Section::Local => "本地模式",
@@ -540,6 +543,7 @@ impl Section {
     pub fn subtitle(self) -> &'static str {
         match self {
             Section::Home => "",
+            Section::Custom => "写入之前，先改好 PE 里的样子",
             Section::Usb => "选择目标设备与制作参数即可",
             Section::Iso => "不写物理设备，直接生成可引导 ISO",
             Section::Local => "把 PE 装到本机硬盘，走系统引导方式，不涉及 EFI 证书",
