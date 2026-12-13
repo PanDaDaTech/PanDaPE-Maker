@@ -15,6 +15,7 @@
 # test run on a machine with no MSVC linker; it hard-codes this machine's
 # toolchain path, so it is a working aid rather than part of the project.
 /_*.ps1
+/_*.py
 /_*.txt
 
 # IDE / editor state
