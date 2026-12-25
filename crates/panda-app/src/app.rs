@@ -18,7 +18,7 @@ use panda_core::model::{
     JobKind, Section, SettingsGroup, ThemeMode, ToastKind,
 };
 use panda_core::process;
-use panda_core::session::{Dialog, Message as Core, Session, ToastAction};
+use panda_core::session::{Dialog, Message as Core, Session};
 use panda_core::{os, paths, qemu};
 
 use crate::dialog as native_dialog;
@@ -51,7 +51,6 @@ pub enum AboutTab {
 #[derive(Debug, Clone)]
 pub enum CustomEdit {
     Ps,
-    Hrime,
     Recycle,
     Hardware,
     Keyboard,
@@ -91,7 +90,6 @@ pub enum Action {
     BrowseIso,
     FoldedNotice,
     OpenUpdate,
-    ToastAction(ToastAction),
 }
 
 const DIALOG_KEY: &str = "panda-session-dialog";
@@ -469,9 +467,6 @@ impl PandaApp {
                     }
                 }
             }
-            Action::ToastAction(toast_action) => {
-                self.dispatch_core(toast_action.message(), waker);
-            }
         }
     }
 
@@ -485,13 +480,6 @@ impl PandaApp {
         let c = &mut self.session.custom;
         match edit {
             CustomEdit::Ps => c.ps = !c.ps,
-            CustomEdit::Hrime => {
-                c.scheme = if c.scheme == Scheme::Off {
-                    Scheme::Mixed
-                } else {
-                    Scheme::Off
-                };
-            }
             CustomEdit::Recycle => c.recycle = !c.recycle,
             CustomEdit::Hardware => c.hardware = !c.hardware,
             CustomEdit::Keyboard => c.keyboard = !c.keyboard,

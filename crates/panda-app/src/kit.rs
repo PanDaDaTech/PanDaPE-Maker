@@ -29,11 +29,6 @@ pub fn icon(ui: &mut Ui<'_>, glyph: Glyph, size: f32, color: Color) {
     ui.icon(glyph.icon()).size(size).text_color(color);
 }
 
-pub fn dot(ui: &mut Ui<'_>, color: Color, diameter: f32) {
-    ui.container(cpui::Style::row().size(diameter, diameter).rounded(diameter / 2.0).bg(color))
-        .children(|_| {});
-}
-
 /// Card surface: pure card background, rounded, no border, no heavy shadow.
 pub fn card<'u, 'a>(ui: &'u mut Ui<'a>, skin: Skin) -> Container<'u, 'a> {
     ui.column()

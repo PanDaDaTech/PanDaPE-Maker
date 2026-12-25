@@ -1332,7 +1332,17 @@ fn custom_home(ui: &mut Ui<'_>, c: &custom::Custom, skin: Skin, out: &mut Vec<Ac
 
     kit::rows_card(ui, skin).children(|ui| {
         kit::toggle_row(ui, None, "PowerShell 7", "绿色版 · 文件关联一起写进内核", c.ps, skin, out, |_| Action::Custom(CustomEdit::Ps));
-        kit::toggle_row(ui, None, "HRime 输入法", &format!("{} · PE 里直接打中文", c.scheme.label()), c.scheme != Scheme::Off, skin, out, |_| Action::Custom(CustomEdit::Hrime));
+        kit::setting_row(ui, None, "HRime 输入法", &format!("当前：{} · 选“不启用”则不装输入法", c.scheme.label()), skin, |ui| {
+            let mut scheme = c.scheme;
+            let changed = ui.segmented(&mut scheme).children(|g| {
+                for (label, value) in Scheme::ALL {
+                    g.item(value, label);
+                }
+            });
+            if changed {
+                out.push(Action::Custom(CustomEdit::Scheme(scheme)));
+            }
+        });
         kit::toggle_row(ui, None, "显示回收站", "PE 桌面上的系统图标只剩它一个", c.recycle, skin, out, |_| Action::Custom(CustomEdit::Recycle));
         kit::toggle_row(ui, None, "硬件信息", "HSpec 面板 · 桌面右下角常驻", c.hardware, skin, out, |_| Action::Custom(CustomEdit::Hardware));
         kit::toggle_row(ui, None, "屏幕键盘", "只在触屏设备上加载 · 无触控不进自启", c.keyboard, skin, out, |_| Action::Custom(CustomEdit::Keyboard));
@@ -1359,6 +1369,13 @@ fn custom_home(ui: &mut Ui<'_>, c: &custom::Custom, skin: Skin, out: &mut Vec<Ac
         if kit::tile(ui, Glyph::Palette, "开始菜单", &format!("{} · 色相 {:.0}°", c.shade_label(), c.hue), skin, |_| {}) {
             out.push(Action::CustomView(CustomView::Menu));
         }
+    });
+    ui.row().w_fill().gap(GAP_SECTION).items_stretch().children(|ui| {
+        if kit::tile(ui, Glyph::Drive, "内置驱动", &format!("2 个驱动包 · {} 项内置 INF", BUILTIN_DRIVERS.len()), skin, |_| {}) {
+            out.push(Action::CustomView(CustomView::Drivers));
+        }
+        ui.spacer();
+        ui.spacer();
     });
 }
 
