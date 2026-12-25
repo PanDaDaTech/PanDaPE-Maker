@@ -35,7 +35,7 @@ pub fn dot(ui: &mut Ui<'_>, color: Color, diameter: f32) {
 }
 
 /// Card surface: pure card background, rounded, no border, no heavy shadow.
-pub fn card<'a>(ui: &mut Ui<'a>, skin: Skin) -> Container<'_, 'a> {
+pub fn card<'u, 'a>(ui: &'u mut Ui<'a>, skin: Skin) -> Container<'u, 'a> {
     ui.column()
         .w_fill()
         .p(PAD_OUTER)
@@ -45,7 +45,7 @@ pub fn card<'a>(ui: &mut Ui<'a>, skin: Skin) -> Container<'_, 'a> {
 }
 
 /// Card intended for a stack of setting rows (`GAP_ROW` between rows).
-pub fn rows_card<'a>(ui: &mut Ui<'a>, skin: Skin) -> Container<'_, 'a> {
+pub fn rows_card<'u, 'a>(ui: &'u mut Ui<'a>, skin: Skin) -> Container<'u, 'a> {
     ui.column()
         .w_fill()
         .p(PAD_OUTER)

@@ -218,7 +218,7 @@ fn action_btn(
     label: &str,
     glyph: Glyph,
     primary: bool,
-    width: f32,
+    width: impl Into<cpui::Sizing>,
     msg: Core,
     out: &mut Vec<Action>,
 ) {
@@ -230,7 +230,7 @@ fn action_btn_if(
     label: &str,
     glyph: Glyph,
     primary: bool,
-    width: f32,
+    width: impl Into<cpui::Sizing>,
     msg: Core,
     enabled: bool,
     out: &mut Vec<Action>,
