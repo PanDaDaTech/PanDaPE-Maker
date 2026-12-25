@@ -5,15 +5,15 @@ name: build
 #   crates/panda-core  the whole engine — devices, partitioning, imaging,
 #                      Ventoy, ISO building, local mode. Zero third-party
 #                      dependencies, so it compiles and tests anywhere.
-#   crates/panda-app   the iced interface. Software rendering only, which is
-#                      what keeps a Windows 7 build possible.
+#   crates/panda-app   the CPUI interface. Software rendering through softbuffer
+#                      plus YY-Thunks is what keeps Windows 7 SP1 possible.
 #
 # The release archive is attached to the run so a build can be handed to
 # someone without a toolchain.
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, cpui]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -52,7 +52,7 @@ jobs:
       # is exactly when the next run needs it; `save-if` restores everywhere but
       # saves only from the trunk, so a pull request cannot overwrite the cache
       # main relies on. `cache-all-crates` because this job also lints the
-      # interface, and iced is most of what it would otherwise download.
+      # interface, and the UI crates are most of what it downloads.
       - uses: Swatinem/rust-cache@v2
         with:
           key: core
@@ -71,8 +71,8 @@ jobs:
         run: cargo clippy -p panda-core --all-targets
 
       # The interface is linted here, and only here. `cargo clippy` is a type
-      # check with lints on top: it needs iced compiled to metadata, which in
-      # `check` mode is ~45s, while the app job needs iced compiled for real.
+      # check with lints on top: it needs CPUI compiled to metadata in `check`
+      # mode, while the app job needs it compiled for real.
       # Doing both in that job meant paying for the tree three times — check,
       # debug test, release build. This job has the spare minutes: it is 25s
       # against the app job's five minutes, so the lint moved to the shorter one
@@ -85,6 +85,8 @@ jobs:
   app:
     name: app — build windows x64
     runs-on: windows-latest
+    env:
+      YY_THUNKS_OBJ: ${{ github.workspace }}/yy-thunks/objs/x64/YY_Thunks_for_Win7.obj
     # Deliberately not `needs: core`. The two jobs share nothing but the
     # checkout — the core job lints the interface for itself — and waiting for
     # it spent 99s per run on the clock without saving a single compile. The
@@ -98,7 +100,7 @@ jobs:
         with:
           toolchain: 1.99.1
 
-      # Same split as the core job's cache, plus `cache-all-crates`: iced and
+      # Same split as the core job's cache, plus `cache-all-crates`: CPUI and
       # its tree are most of what a cold run downloads, and keeping the whole
       # registry means a dependency bump re-downloads nothing.
       - uses: Swatinem/rust-cache@v2
@@ -117,7 +119,7 @@ jobs:
       - name: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
 
-      # `--release` on purpose. A debug test build compiles the same iced tree a
+      # `--release` on purpose. A debug test build compiles the same UI dependency tree a
       # second time, into a second profile, and that was 103s spent on artefacts
       # the build never reused. Release is the profile the binary is built in,
       # so the dependencies compiled here are the ones `cargo build` asks for
@@ -134,15 +136,60 @@ jobs:
         env:
           SCCACHE_GHA_ENABLED: "true"
           RUSTC_WRAPPER: sccache
+          PANDA_SKIP_WIN7_LINK: "1"
         run: cargo test --release -p panda-app
 
       # Release profile comes from the workspace manifest: thin LTO, one codegen
       # unit, symbols stripped, panic = abort. That is what ships.
+      # YY-Thunks' Win7 shim object is linked by `crates/panda-app/build.rs`
+      # through `YY_THUNKS_OBJ` (Obj mode for MSVC `link.exe`, not LLD).
+      - name: Fetch YY-Thunks objects
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:GITHUB_WORKSPACE "yy-thunks"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = Join-Path $dir "YY-Thunks-Objs.zip"
+          $url = "https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.2.3/YY-Thunks-Objs.zip"
+          & curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "downloading YY-Thunks-Objs.zip failed with exit $LASTEXITCODE" }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          if (-not (Test-Path $env:YY_THUNKS_OBJ)) {
+            throw "YY-Thunks archive did not produce $env:YY_THUNKS_OBJ"
+          }
+
       - name: Build
         env:
           SCCACHE_GHA_ENABLED: "true"
           RUSTC_WRAPPER: sccache
         run: cargo build --release -p panda-app
+
+      - name: Check PE Windows 7 header
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "target/release/PanDaPE-Maker.exe"
+          $b = [System.IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($b, 0x3C)
+          $opt = $pe + 24
+          # Stamp OS version 6.1 and Subsystem version 6.1 into the optional
+          # header (same four UInt16 fields as `editbin /SUBSYSTEM:WINDOWS,6.01`).
+          # YY-Thunks' shims supply the Win10-only API entries at run time.
+          [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 40)
+          [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 42)
+          [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 48)
+          [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 50)
+          [System.IO.File]::WriteAllBytes($exe, $b)
+
+          $b = [System.IO.File]::ReadAllBytes($exe)
+          $osMajor = [BitConverter]::ToUInt16($b, $opt + 40)
+          $osMinor = [BitConverter]::ToUInt16($b, $opt + 42)
+          $subMajor = [BitConverter]::ToUInt16($b, $opt + 48)
+          $subMinor = [BitConverter]::ToUInt16($b, $opt + 50)
+          $subsys = [BitConverter]::ToUInt16($b, $opt + 68)
+          Write-Host "OS version: $osMajor.$osMinor, Subsystem version: $subMajor.$subMinor, Subsystem: $subsys"
+          if ($osMajor -ne 6 -or $osMinor -ne 1 -or $subMajor -ne 6 -or $subMinor -ne 1 -or $subsys -ne 2) {
+            throw "expected OS 6.1, SubsystemVersion 6.1, GUI subsystem (2)"
+          }
 
       # The icon is painted by `crates/panda-app/build.rs` and compiled in with
       # `rc.exe`, which comes from the Windows SDK rather than from Rust. A

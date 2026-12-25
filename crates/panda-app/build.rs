@@ -90,6 +90,18 @@ fn main() {
         println!("cargo:rerun-if-changed={tracked}");
     }
 
+    // Unit-test binaries keep the console subsystem and skip YY-Thunks: a
+    // Windows GUI-subsystem test executable would detach from the console and
+    // hide the test harness's output.
+    if env::var_os("PANDA_SKIP_WIN7_LINK").is_none() {
+        // Only YY-Thunks' obj is passed as a link arg. `/SUBSYSTEM:WINDOWS` is
+        // left to rustc's `windows_subsystem` attribute alone so link.exe gets
+        // a single `/SUBSYSTEM` flag (and test binaries keep the console
+        // subsystem). CI stamps the 6.1 version fields post-link, equivalent
+        // to `editbin /SUBSYSTEM:WINDOWS,6.01`.
+        link_win7_thunks();
+    }
+
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo always sets OUT_DIR"));
     let icon = out.join(ICON_NAME);
 
@@ -154,6 +166,31 @@ fn main() {
             String::from_utf8_lossy(&output.stderr).trim()
         ),
         Err(error) => println!("cargo:warning={} could not be run: {error}", rc.display()),
+    }
+}
+
+/// Links YY-Thunks' Win7 shim object when `YY_THUNKS_OBJ` points at one.
+///
+/// Windows 7 SP1 support comes from `Chuyu-Team/YY-Thunks`, not from downgrading
+/// the Rust toolchain or the Tier 3 win7 target: the program is compiled by
+/// stable Rust for ordinary `x86_64-pc-windows-msvc` and the shim object is
+/// handed straight to MSVC `link.exe`. (LLD-Link would reject the obj's weak
+/// externals; this crate targets MSVC `link.exe`.) Unset means a normal local
+/// build without Windows 7 shims — CI sets the variable before building.
+fn link_win7_thunks() {
+    println!("cargo:rerun-if-env-changed=YY_THUNKS_OBJ");
+    println!("cargo:rerun-if-env-changed=PANDA_SKIP_WIN7_LINK");
+    let Some(obj) = env::var_os("YY_THUNKS_OBJ").map(PathBuf::from) else {
+        return;
+    };
+    if obj.is_file() {
+        println!("cargo:rustc-link-arg={}", obj.display());
+        println!("cargo:rerun-if-changed={}", obj.display());
+    } else {
+        panic!(
+            "YY_THUNKS_OBJ points at {}, which does not exist",
+            obj.display()
+        );
     }
 }
 

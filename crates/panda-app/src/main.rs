@@ -1,22 +1,23 @@
-//! PanDa PE — the desktop entry point.
+//! PanDa PE — the desktop entry point (Rust + CPUI).
 //!
-//! Windows 7 SP1 is the floor. Anything older never reaches iced: the gate
-//! runs first, tells the user in a native message box, and sends them to the
-//! web site for the supported-system matrix. Doing this *before* the renderer
-//! starts matters, because the failure on XP would otherwise be a crash inside
-//! a window nobody can read.
+//! Windows 7 SP1 is the floor. Anything older is told in a native message box
+//! before the window is created; Windows 7 compatibility itself comes from
+//! YY-Thunks linked in `build.rs`, not from a downgraded Rust toolchain.
+
+// Keeps rustc's WinMain entry-point wrapper; `/SUBSYSTEM:WINDOWS` comes solely
+// from this attribute (build.rs only supplies YY-Thunks' obj). The 6.1 version
+// stamp is written into the PE optional header right after linking, the same
+// bytes `editbin /SUBSYSTEM:WINDOWS,6.01` writes.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod dialog;
 mod icons;
+mod kit;
 mod notice;
-mod pages;
-mod runner;
-mod style;
 mod theme;
-mod widgets;
+mod views;
 
 use panda_core::brand;
 use panda_core::os;
