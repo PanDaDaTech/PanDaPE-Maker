@@ -1,6 +1,6 @@
 [package]
 name = "panda-app"
-description = "PanDa PE desktop interface (iced, software renderer only)"
+description = "PanDa PE desktop interface (CPUI, software renderer)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,41 +15,14 @@ path = "src/main.rs"
 [dependencies]
 panda-core = { path = "../panda-core" }
 
+# CPUI renders on the CPU through softbuffer (GDI BitBlt on Windows), which keeps
+# the binary free of d3d12 / DXGI flip-model requirements so it can run on
+# Windows 7 SP1 together with YY-Thunks (linked in `build.rs`). Default features
+# are off: none of the extra image decoders or i18n machinery is needed by the UI.
+cpui = { version = "0.4.3", default-features = false }
+
 # The build script paints the executable's icon with the same code the engine
 # uses for the `Autorun.ico` it puts on a prepared drive, which is why it needs
 # the engine rather than a copy of the geometry. See `build.rs`.
 [build-dependencies]
 panda-core = { path = "../panda-core" }
-
-# `default-features = false` is essential, not a size optimisation.
-#
-# iced's default feature set includes `wgpu`, and `wgpu-hal` statically imports
-# `d3d12.dll`. On Windows 7 that dynamic library does not exist, so the process
-# fails **at load time** — before any of our code runs, and therefore before any
-# runtime fallback could help. Keeping only `tiny-skia` gives the pure-CPU
-# renderer, which pairs with iced's `softbuffer` window backend and works on a
-# machine with no usable GPU at all.
-#
-# `svg` carries the icon system: every glyph is an SVG document built at paint
-# time, which is what lets it follow the accent hue while still being the same
-# artwork the design was reviewed as. Under `tiny-skia` the rasteriser is
-# `resvg`, which draws the real colours — unlike the `Color` filter on the
-# widget, which flattens a whole image to one tone.
-#
-# `canvas` is deliberately absent. It was the earlier home of the icon system,
-# and under the software renderer it did not draw reliably.
-[dependencies.iced]
-version = "0.13"
-default-features = false
-features = ["tiny-skia", "svg"]
-
-# iced does not re-export its executor features, and its own defaults stop at
-# `wgpu`/`tiny-skia`/`fira-sans`/`auto-detect-theme`. With none of
-# `tokio`/`async-std`/`smol`/`thread-pool` enabled, `iced_futures` falls back to
-# `backend::null`, whose `spawn` drops the future on the floor: tasks never run
-# and the job runner would hang forever with an empty progress bar. Enabling
-# exactly `thread-pool` here is what selects `backend::native::thread_pool`, and
-# it does so without pulling a whole async runtime into the build.
-[dependencies.iced_futures]
-version = "0.13"
-features = ["thread-pool"]

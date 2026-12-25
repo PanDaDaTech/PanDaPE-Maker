@@ -3,14 +3,18 @@
 PanDa PE 启动盘制作工具 —— 把 U 盘或一张 ISO 变成可以引导的 WinPE 维护盘。
 
 项目已从 C++/Win32 迁移到 **Rust**：引擎（`panda-core`）与界面（`panda-app`）分离，界面用
-**iced** 的软件渲染后端绘制，因此同一个可执行文件不依赖显卡驱动、也不需要 D3D 运行时。
+**CPUI** 的软件渲染后端（softbuffer，Windows 上走 GDI BitBlt）绘制，因此同一个可执行文件
+不依赖显卡驱动、也不需要 D3D 运行时。
 
 ## 系统范围
 
 | 构建 | 目标三元组 | 最低系统 |
 |---|---|---|
-| 默认（CI 产出） | `x86_64-pc-windows-msvc` | Windows 10 |
-| Windows 7 SP1 | `x86_64-win7-windows-msvc`（Tier 3，实验性） | Windows 7 SP1 |
+| 默认 / Windows 7 SP1（同一产物） | `x86_64-pc-windows-msvc` + YY-Thunks | Windows 7 SP1 |
+
+Windows 7 SP1 兼容来自 YY-Thunks（`build.rs` 通过 `YY_THUNKS_OBJ` 把 `YY_Thunks_for_Win7.obj`
+交给 MSVC `link.exe` 链接，并附加 `/SUBSYSTEM:WINDOWS,6.01` 写入子系统版本 6.1），**不使用**
+nightly 编译器、`x86_64-win7-windows-msvc` Tier 3 目标或 `-Z build-std`。
 
 Windows XP **不受支持**：程序启动时即检测系统版本，弹出「PanDa PE 制作工具不支持 XP 系统」，
 点击「确定」后打开官网，不会进入主界面。判定逻辑在 `panda-core::os`，由
@@ -21,7 +25,7 @@ Windows XP **不受支持**：程序启动时即检测系统版本，弹出「Pa
 ```text
 crates/
 ├── panda-core/   引擎：零第三方依赖
-└── panda-app/    iced 界面：只依赖 iced 与本机引擎
+└── panda-app/    CPUI 界面：只依赖 cpui 与本机引擎
 ```
 
 `panda-core` **没有任何第三方依赖**，这不是洁癖而是工程约束：
@@ -37,20 +41,19 @@ crates/
 
 ### 为什么界面用软件渲染
 
-`panda-app` 只打开 iced 的 `tiny-skia` 后端，**刻意关掉默认的 `wgpu`**：
+`panda-app` 使用 CPUI 自带的 CPU 软件渲染（`softbuffer`），不引入 `wgpu`：
 
 `wgpu-hal` 会静态导入 `d3d12.dll`，而 Windows 7 上不存在这个动态库，进程会在**加载期**直接
 失败 —— 这发生在任何运行时代码之前，所以「先试 GPU、失败再回退」这种策略根本来不及生效。
-只留纯 CPU 光栅化，配合 `softbuffer` 窗口后端，在没有可用 GPU 的机器上也能跑起来。
+纯 CPU 光栅化配合 GDI 呈现，在没有可用 GPU 或显卡驱动的机器上也能跑起来。
 
-图标同样受这条约束影响：界面里所有图形都是 `canvas::Program` 在运行时画出来的矢量路径，
-而不是内联 SVG —— 软件后端只会把整张图压成一个颜色，`iced_widget::Svg` 并没有暴露这个参数，
-所以图标无法跟随主题色，只能自己画。
+界面图标使用 CPUI 内置矢量图标集；品牌图标由 `panda_core::icon::ico` 提取 128×128 帧转为 RGBA
+位图，保证任务栏与窗口标题栏一致。
 
 ### 主题
 
 界面不硬编码任何一个十六进制色值。`panda-core::tokens` 把设计基线（Ethereal 风格）换算成
-一组令牌，`panda-app::theme::Skin` 再桥接到 iced 的 `Color`。改一个色相值，整窗重绘。
+一组令牌，`panda-app::theme::Skin` 再桥接到 CPUI 的 `Color` 与 `Theme`。改一个色相值，整窗重绘。
 
 ## 功能
 
@@ -91,14 +94,11 @@ PanDaPE-Maker/
 │   └── panda-app/
 │       └── src/
 │           ├── main.rs           # 入口与 XP 拦截
-│           ├── app.rs            # iced 程序、窗口、侧栏
-│           ├── pages.rs          # 六个页面与弹窗
-│           ├── widgets.rs        # 共享版式
-│           ├── icons.rs          # 矢量图标
-│           ├── style.rs          # 控件样式
-│           ├── theme.rs          # 令牌 → iced 颜色
-│           ├── runner.rs         # 作业线程
-│           └── dialog.rs         # 原生 Win32 对话框
+│           ├── app.rs            # CPUI 程序、状态桥接、后台作业线程与侧栏
+│           ├── views.rs          # 各页面、进度/完成/失败页与弹窗正文
+│           ├── kit.rs            # 间距常量与共享卡片/设置行组件
+│           ├── icons.rs          # 图标映射与品牌位图
+│           └── theme.rs          # 令牌 → CPUI 颜色、主题与字体
 ├── bin/                          # 随程序分发的资源（见下）
 └── rust-toolchain.toml
 ```
@@ -111,7 +111,9 @@ exe 同级目录下按名字查找（`panda-core::paths`）。缺了它们，制
 
 ## 构建
 
-需要 Rust 1.90（`rust-toolchain.toml` 已锁定）。
+需要 Rust 1.99.1（`rust-toolchain.toml` 已锁定，最低 `rust-version` 1.89）。本地直接构建不带
+YY-Thunks；设置环境变量 `YY_THUNKS_OBJ` 指向 `YY_Thunks_for_Win7.obj` 后会链接 Win7 垫片并把
+子系统版本设为 6.01。
 
 ```powershell
 # 引擎测试（无需任何系统组件）
@@ -128,13 +130,14 @@ cargo build --release -p panda-app
 
 `build.yml` 在每次 push、PR 与手工触发时运行：
 
-1. `cargo test -p panda-core --all-targets`
-2. `cargo clippy`（引擎与界面）
-3. `cargo build --release -p panda-app`
-4. 校验 exe 已生成，连同 `bin/` 打包为 `PanDaPE-Maker-windows-x64.zip` 上传
+1. `cargo test -p panda-core --all-targets` 与 `cargo clippy`（引擎与界面）
+2. `cargo test --release -p panda-app`（跳过 YY-Thunks 链接以保留控制台测试输出）
+3. 下载 YY-Thunks v1.2.3 的 `YY-Thunks-Objs.zip`，用 `YY_THUNKS_OBJ` 执行 `cargo build --release -p panda-app`
+4. 校验 PE 可选头为 Windows 7（OS / SubsystemVersion 均为 6.1，GUI 子系统），并校验 exe 图标像素
+5. 连同 `bin/`（含外部 `PanDaPE` 资源包）打包上传 artifact
 
-`win7-poc.yml` 是独立的手工工作流：用 nightly 加 Tier 3 目标与 `-Z build-std` 构建
-Windows 7 版本。它是可行性验证，允许失败，不参与默认流水线。
+`win7-poc.yml` 在 `cpui` 分支推送或手工触发时独立构建同一套「稳定版 Rust + YY-Thunks」可执行文件，
+校验 PE 头后打包上传，作为单独的 Windows 7 验证产物。
 
 ## License
 

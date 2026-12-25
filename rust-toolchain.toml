@@ -1,11 +1,10 @@
 # PanDa PE is built with a pinned stable toolchain so that a green build on a
 # developer machine always matches a green build in CI.
 #
-# The Windows 7 compatibility build is a separate, manually triggered workflow
-# (`.github/workflows/win7-poc.yml`) because it needs a nightly compiler plus
-# the Tier 3 `x86_64-win7-windows-msvc` target and `-Z build-std`. That target
-# has no pre-built standard library, so stable can never produce a Win7 binary
-# and the two lines stay on two different compilers by construction.
+# Windows 7 SP1 compatibility comes from YY-Thunks (linked into the executable
+# by `crates/panda-app/build.rs` plus `/SUBSYSTEM:WINDOWS,6.01`) on the ordinary
+# `x86_64-pc-windows-msvc` target — deliberately NOT from the nightly Tier 3
+# `x86_64-win7-windows-msvc` target or `-Z build-std`.
 #
 # NOTE: this file is only honoured by rustup. A standalone toolchain (no
 # `rustup` on PATH) ignores it entirely, so a local build may use a newer
