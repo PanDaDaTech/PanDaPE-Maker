@@ -94,19 +94,12 @@ fn main() {
     // Windows GUI-subsystem test executable would detach from the console and
     // hide the test harness's output.
     if env::var_os("PANDA_SKIP_WIN7_LINK").is_none() {
+        // Only YY-Thunks' obj is passed as a link arg. `/SUBSYSTEM:WINDOWS` is
+        // left to rustc's `windows_subsystem` attribute alone so link.exe gets
+        // a single `/SUBSYSTEM` flag (and test binaries keep the console
+        // subsystem). CI stamps the 6.1 version fields post-link, equivalent
+        // to `editbin /SUBSYSTEM:WINDOWS,6.01`.
         link_win7_thunks();
-
-        // `/SUBSYSTEM:WINDOWS,6.01` marks the executable as GUI for Windows 7
-        // (6.1). `main.rs` deliberately omits `#![windows_subsystem]`, which
-        // would emit a second plain `/SUBSYSTEM:WINDOWS` (6.0 on modern SDKs)
-        // and leave the winner up to argument order. CI reads the optional
-        // header back to verify it.
-        if target_is_msvc() {
-            println!("cargo:rustc-link-arg=/SUBSYSTEM:WINDOWS,6.01");
-        }
-    } else if target_is_msvc() {
-        // Unit-test binaries keep the console subsystem so test output shows.
-        println!("cargo:rustc-link-arg=/SUBSYSTEM:CONSOLE");
     }
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo always sets OUT_DIR"));
@@ -184,11 +177,6 @@ fn main() {
 /// handed straight to MSVC `link.exe`. (LLD-Link would reject the obj's weak
 /// externals; this crate targets MSVC `link.exe`.) Unset means a normal local
 /// build without Windows 7 shims — CI sets the variable before building.
-fn target_is_msvc() -> bool {
-    env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
-        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-}
-
 fn link_win7_thunks() {
     println!("cargo:rerun-if-env-changed=YY_THUNKS_OBJ");
     println!("cargo:rerun-if-env-changed=PANDA_SKIP_WIN7_LINK");

@@ -4,9 +4,12 @@
 //! before the window is created; Windows 7 compatibility itself comes from
 //! YY-Thunks linked in `build.rs`, not from a downgraded Rust toolchain.
 
-// Subsystem is set once by `build.rs` via `/SUBSYSTEM:WINDOWS,6.01` (or
-// `/SUBSYSTEM:CONSOLE` for unit tests) so link.exe never sees two conflicting
-// `/SUBSYSTEM` flags.
+// Keeps rustc's WinMain entry-point wrapper; `/SUBSYSTEM:WINDOWS` comes solely
+// from this attribute (build.rs only supplies YY-Thunks' obj). The 6.1 version
+// stamp is written into the PE optional header right after linking, the same
+// bytes `editbin /SUBSYSTEM:WINDOWS,6.01` writes.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod dialog;

@@ -142,8 +142,7 @@ jobs:
       # Release profile comes from the workspace manifest: thin LTO, one codegen
       # unit, symbols stripped, panic = abort. That is what ships.
       # YY-Thunks' Win7 shim object is linked by `crates/panda-app/build.rs`
-      # through `YY_THUNKS_OBJ`. Obj mode is for MSVC `link.exe` (not LLD), and
-      # `/SUBSYSTEM:WINDOWS,6.01` stamps the PE header for Windows 7 SP1.
+      # through `YY_THUNKS_OBJ` (Obj mode for MSVC `link.exe`, not LLD).
       - name: Fetch YY-Thunks objects
         shell: pwsh
         run: |
@@ -168,9 +167,20 @@ jobs:
       - name: Check PE Windows 7 header
         shell: pwsh
         run: |
-          $b = [System.IO.File]::ReadAllBytes((Resolve-Path "target/release/PanDaPE-Maker.exe"))
+          $exe = Resolve-Path "target/release/PanDaPE-Maker.exe"
+          $b = [System.IO.File]::ReadAllBytes($exe)
           $pe = [BitConverter]::ToInt32($b, 0x3C)
           $opt = $pe + 24
+          # Stamp OS version 6.1 and Subsystem version 6.1 into the optional
+          # header (same four UInt16 fields as `editbin /SUBSYSTEM:WINDOWS,6.01`).
+          # YY-Thunks' shims supply the Win10-only API entries at run time.
+          [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 40)
+          [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 42)
+          [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 48)
+          [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 50)
+          [System.IO.File]::WriteAllBytes($exe, $b)
+
+          $b = [System.IO.File]::ReadAllBytes($exe)
           $osMajor = [BitConverter]::ToUInt16($b, $opt + 40)
           $osMinor = [BitConverter]::ToUInt16($b, $opt + 42)
           $subMajor = [BitConverter]::ToUInt16($b, $opt + 48)

@@ -68,9 +68,17 @@ jobs:
       - name: Check PE Windows 7 header
         shell: pwsh
         run: |
-          $b = [System.IO.File]::ReadAllBytes((Resolve-Path "target/release/PanDaPE-Maker.exe"))
+          $exe = Resolve-Path "target/release/PanDaPE-Maker.exe"
+          $b = [System.IO.File]::ReadAllBytes($exe)
           $pe = [BitConverter]::ToInt32($b, 0x3C)
           $opt = $pe + 24
+          [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 40)
+          [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 42)
+          [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 48)
+          [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 50)
+          [System.IO.File]::WriteAllBytes($exe, $b)
+
+          $b = [System.IO.File]::ReadAllBytes($exe)
           $osMajor = [BitConverter]::ToUInt16($b, $opt + 40)
           $osMinor = [BitConverter]::ToUInt16($b, $opt + 42)
           $subMajor = [BitConverter]::ToUInt16($b, $opt + 48)

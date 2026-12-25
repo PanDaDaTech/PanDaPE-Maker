@@ -13,8 +13,8 @@ PanDa PE 启动盘制作工具 —— 把 U 盘或一张 ISO 变成可以引导�
 | 默认 / Windows 7 SP1（同一产物） | `x86_64-pc-windows-msvc` + YY-Thunks | Windows 7 SP1 |
 
 Windows 7 SP1 兼容来自 YY-Thunks（`build.rs` 通过 `YY_THUNKS_OBJ` 把 `YY_Thunks_for_Win7.obj`
-交给 MSVC `link.exe` 链接，并附加 `/SUBSYSTEM:WINDOWS,6.01` 写入子系统版本 6.1），**不使用**
-nightly 编译器、`x86_64-win7-windows-msvc` Tier 3 目标或 `-Z build-std`。
+交给 MSVC `link.exe` 链接，CI 在链接后写入子系统版本 6.1，等价于 `editbin /SUBSYSTEM:WINDOWS,6.01`），
+**不使用** nightly 编译器、`x86_64-win7-windows-msvc` Tier 3 目标或 `-Z build-std`。
 
 Windows XP **不受支持**：程序启动时即检测系统版本，弹出「PanDa PE 制作工具不支持 XP 系统」，
 点击「确定」后打开官网，不会进入主界面。判定逻辑在 `panda-core::os`，由
@@ -112,8 +112,8 @@ exe 同级目录下按名字查找（`panda-core::paths`）。缺了它们，制
 ## 构建
 
 需要 Rust 1.99.1（`rust-toolchain.toml` 已锁定，最低 `rust-version` 1.89）。本地直接构建不带
-YY-Thunks；设置环境变量 `YY_THUNKS_OBJ` 指向 `YY_Thunks_for_Win7.obj` 后会链接 Win7 垫片并把
-子系统版本设为 6.01。
+YY-Thunks；设置环境变量 `YY_THUNKS_OBJ` 指向 `YY_Thunks_for_Win7.obj` 后会链接 Win7 垫片，
+再执行 `editbin /SUBSYSTEM:WINDOWS,6.01 target\release\PanDaPE-Maker.exe` 即与 CI 一致。
 
 ```powershell
 # 引擎测试（无需任何系统组件）
