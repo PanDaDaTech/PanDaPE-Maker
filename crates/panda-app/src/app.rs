@@ -646,11 +646,9 @@ pub struct Boot {
     /// How much of the dialog layer is visible, in flight. `1.0` when settled,
     /// and whenever no dialog is up.
     ///
-    /// The mock-up brings a `.dialog` in with `animation:pop .2s` — a fade from
-    /// nothing at 97% scale. iced has no transform to scale a subtree with, so
-    /// this is the fade on its own, carried by the same blend the page fade
-    /// uses: the panel's colours come out of `Skin::faded`, the scrim and the
-    /// shadow are scaled by the same amount.
+    /// Drives the scrim alpha and border emphasis only; dialog contents are
+    /// painted from the steady palette from frame one so text and icon caches
+    /// stay warm.
     dialog_fade: Ease,
     /// Whether a dialog was up on the previous message, so one being raised can
     /// be noticed.
@@ -748,6 +746,10 @@ pub struct Boot {
     /// time the user walks back into 自定义 would be nagging rather than
     /// helping.
     kernel_asked: bool,
+    /// Set when the next view change already opens a modal dialog over the
+    /// new page, so the page itself snaps in instead of crossfading underneath
+    /// the arriving dialog's scrim.
+    skip_page_fade_once: bool,
 }
 
 /// The window this screen can hold: the design size on a desktop, the screen
@@ -888,6 +890,7 @@ impl Boot {
                 typed: String::new(),
                 custom: pages::CustomView::Closed,
                 kernel_asked: false,
+                skip_page_fade_once: false,
             },
             window::get_oldest().map(App::Window),
         )
@@ -1223,7 +1226,14 @@ impl Boot {
         let view = self.view_key();
         if view != self.view {
             self.view = view;
-            self.fade.restart();
+            if self.skip_page_fade_once || self.session.dialog.is_some() {
+                // A dialog is (or is about to be) on top of this page: leave
+                // the page settled so only the scrim animates.
+                self.fade.current = self.fade.target;
+            } else {
+                self.fade.restart();
+            }
+            self.skip_page_fade_once = false;
 
             // A page or tab change ends any half-typed number, and it is checked
             // here for the same reason the fade is: the row the field belonged
@@ -1251,6 +1261,9 @@ impl Boot {
 
             if dialog_open {
                 self.dialog_fade.restart();
+                // Never run a full-page colour fade underneath the dialog's
+                // scrim fade: the scrim covers the whole window anyway.
+                self.fade.current = self.fade.target;
             } else {
                 self.dialog_fade.current = self.dialog_fade.target;
             }
@@ -1355,6 +1368,7 @@ impl Boot {
                     && kernel::probe().is_none()
                 {
                     self.kernel_asked = true;
+                    self.skip_page_fade_once = true;
                     return Task::done(App::Session(Core::Begin(JobKind::FetchKernel)));
                 }
 
@@ -2602,16 +2616,17 @@ impl Boot {
     // --- the dialog layer ---------------------------------------------------
 
     fn overlay(&self, skin: Skin) -> Element<'_, App> {
-        // The entrance, in flight. `1.0` whenever nothing is arriving, which is
-        // every frame but the two hundred milliseconds after a dialog is raised.
+        // Only the scrim fades. Passing `skin.faded(amount)` into `pages::dialog`
+        // changed every text, icon and button colour on every frame of the
+        // entrance, forcing the whole dialog subtree to re-layout and repaint
+        // alongside the underlying page's own fade.
         let amount = self.dialog_fade.current;
-        let arriving = skin.faded(amount);
 
-        let panel = pages::dialog(self.session.dialog.as_ref(), arriving);
+        let panel = pages::dialog(self.session.dialog.as_ref(), skin);
 
         let shell = container(panel)
             .width(Length::Fixed(metrics::DIALOG_WIDTH))
-            .style(style::dialog_arriving(arriving, amount));
+            .style(style::dialog_arriving(skin, amount));
 
         container(shell)
             .width(Length::Fill)
@@ -3002,6 +3017,28 @@ mod tests {
                 "`{name}` did not move on a tick: {before} -> {after}"
             );
         }
+    }
+
+    #[test]
+    fn a_dialog_never_runs_alongside_a_page_colour_fade() {
+        let (mut boot, _) = Boot::start();
+        boot.session.prefs.animate = true;
+        boot.session.dialog = None;
+        boot.dialog_open = false;
+        boot.fade.restart();
+
+        // Raising a dialog mid page-fade snaps the page settled.
+        let _ = boot.update(App::Session(Core::Begin(JobKind::LocalInstall)));
+        assert!(boot.session.dialog.is_some());
+        assert_eq!(boot.fade.current, boot.fade.target);
+
+        // Navigating to another page while the dialog is still up also leaves
+        // the page settled rather than restarting its fade behind the scrim.
+        boot.fade.restart();
+        boot.skip_page_fade_once = true;
+        let _ = boot.update(App::Session(Core::Navigate(Section::Iso)));
+        assert_eq!(boot.fade.current, boot.fade.target);
+        assert!(!boot.skip_page_fade_once);
     }
 
     // The head box's geometry is asserted in `panda_core::motion`, which the

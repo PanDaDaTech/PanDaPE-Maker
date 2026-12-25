@@ -218,15 +218,22 @@ pub fn uefi_boot_manager(ca_2023: bool) -> PathBuf {
     efi_boot_dir().join(if ca_2023 { "2023.efi" } else { "2011.efi" })
 }
 
-/// `Bin\加载外置设置.wcs` — dropped on the data partition so a prepared drive
-/// can pick up external configuration without being remade.
-pub fn external_config_file() -> PathBuf {
-    bin_dir().join("加载外置设置.wcs")
+/// `Bin\data\PanDaPE` — the external configuration and tool bundle directory
+/// (`PanDaPE.ini`, `Drivers`, `ExtTools`, `HotPEModule`).
+pub fn external_config_dir() -> PathBuf {
+    payload_dir().join("PanDaPE")
 }
 
-/// `Bin\local\FENPE` — the NT5 boot loader used by local mode on XP.
+/// `Bin\data\PanDaPE\PanDaPE.ini` — the entry point of the external bundle,
+/// and the file "自定义外部配置" reveals on disk.
+pub fn external_config_file() -> PathBuf {
+    external_config_dir().join("PanDaPE.ini")
+}
+
+/// `Bin\local\PanDaPE` — the GRUB4DOS boot image (the PanDaPE build that
+/// replaces the old `FENPE` loader).
 pub fn local_nt5_loader() -> PathBuf {
-    local_payload_dir().join("FENPE")
+    local_payload_dir().join("PanDaPE")
 }
 
 /// `Bin\boot\BOOT` — the directory that becomes `\BOOT` on a prepared volume,
@@ -413,8 +420,9 @@ mod tests {
         // The bundled partitioner and the ISO reader that feeds it.
         assert!(diskoa_executable().ends_with(r"Bin\tools\diskoa.exe"));
         assert!(cdoa_executable().ends_with(r"Bin\tools\cdoa.exe"));
-        assert!(external_config_file().ends_with(r"Bin\加载外置设置.wcs"));
-        assert!(local_nt5_loader().ends_with(r"Bin\local\FENPE"));
+        assert!(external_config_dir().ends_with(r"Bin\data\PanDaPE"));
+        assert!(external_config_file().ends_with(r"Bin\data\PanDaPE\PanDaPE.ini"));
+        assert!(local_nt5_loader().ends_with(r"Bin\local\PanDaPE"));
     }
 
     #[test]

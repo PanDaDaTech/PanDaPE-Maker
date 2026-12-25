@@ -199,7 +199,7 @@ pub struct Upgrade {
     /// beside itself, so it has to be aimed at the first volume again.
     pub boot_plan: BootPlan,
     pub data_root: PathBuf,
-    /// Also drop a fresh `加载外置设置.wcs` on the data volume.
+    /// Also drop a fresh `PanDaPE` external bundle on the data volume.
     pub refresh_external_config: bool,
     /// The tools an upgrade needs. Only the shared plan uses them, for the
     /// store rewrite above.
@@ -496,6 +496,21 @@ fn plan_create(create: &Create) -> Result<Vec<Action>, Failure> {
 
     actions.extend(efi_actions(layout, &create.data_root, &create.tools));
 
+    // Hide the EFI volumes only once their files and (for a shared kernel) the
+    // store retarget are on disk: a hidden MBR partition is not mounted, and
+    // hiding it before the copies leaves the payload nowhere to land.
+    if layout.mode.has_efi_volume() {
+        actions.extend(
+            partition::hide_efi_steps(
+                layout.disk_index,
+                layout.efi_volume_count(),
+                &create.tools,
+            )
+            .into_iter()
+            .map(Action::Run),
+        );
+    }
+
     Ok(actions)
 }
 
@@ -647,15 +662,22 @@ fn plan_upgrade(upgrade: &Upgrade) -> Result<Vec<Action>, Failure> {
                 &upgrade.tools,
             ));
         }
+
+        // Files and retargets are done; only now hide the volumes.
+        if let Some(disk) = upgrade.disk_index {
+            actions.extend(
+                partition::hide_efi_steps(disk, labels.len(), &upgrade.tools)
+                    .into_iter()
+                    .map(Action::Run),
+            );
+        }
     }
 
     if upgrade.refresh_external_config {
-        actions.push(Action::Replace {
+        actions.push(Action::Copy {
             caption: "更新外部配置",
-            source: paths::external_config_file(),
+            entries: payload::external_entries(),
             volume: Volume::Root(upgrade.data_root.clone()),
-            relative: PathBuf::from("加载外置设置.wcs"),
-            optional: true,
         });
     }
 
@@ -1811,26 +1833,38 @@ mod tests {
         let request = create_request(PartitionMode::Double);
         let actions = plan(&request).unwrap();
 
-        // Every `diskpart`/BOOTICE step comes first; the payload follows, and
-        // the boot manager goes on the EFI volume rather than the data volume.
+        // Layout and boot-code commands come first, then the payload copies,
+        // and EFI hiding runs only after the last copy has landed.
         assert_eq!(actions[0].stage(), Stage::Partition);
-        let last_run = actions
+        let first_copy = actions
             .iter()
-            .rposition(|action| matches!(action, Action::Run(_)))
-            .expect("the layout is described by commands");
-        for action in &actions[..=last_run] {
-            assert!(matches!(action, Action::Run(_)), "commands come first");
-        }
-        // Everything that puts a file on a volume comes after the commands, and
-        // the icon is written once the payload is in place so it replaces
-        // whatever an earlier run left behind.
-        assert!(
-            actions[last_run + 1..].iter().all(|action| matches!(
+            .position(|action| matches!(action, Action::Copy { .. }))
+            .expect("a fresh layout copies files");
+        let last_copy = actions
+            .iter()
+            .rposition(|action| matches!(
                 action,
                 Action::Copy { .. } | Action::Autorun { .. }
+            ))
+            .expect("a fresh layout writes payload files");
+
+        for action in &actions[..first_copy] {
+            assert!(matches!(action, Action::Run(_)), "commands come first");
+        }
+        assert!(
+            actions[first_copy..=last_copy].iter().all(|action| matches!(
+                action,
+                Action::Copy { .. } | Action::Autorun { .. } | Action::RetargetStore(_)
             )),
             "got {:?}",
-            captions(&actions[last_run + 1..])
+            captions(&actions[first_copy..=last_copy])
+        );
+        assert!(
+            actions[last_copy + 1..]
+                .iter()
+                .all(|action| matches!(action, Action::Run(_))),
+            "only finishing commands (hiding EFI) follow the copies: {:?}",
+            captions(&actions[last_copy + 1..])
         );
 
         let volumes: Vec<&Volume> = actions
@@ -1844,8 +1878,8 @@ mod tests {
             volumes,
             vec![
                 &Volume::Root(PathBuf::from(r"E:\")),
-                // The EFI volume is reached by its place on the disk: it is
-                // hidden by the time the copy runs, so it has no drive letter.
+                // The EFI volume is reached by its place on the disk (with
+                // its label as fallback); it is hidden after this copy.
                 &Volume::Partition {
                     disk: 3,
                     index: 1,
@@ -2000,9 +2034,26 @@ mod tests {
         assert_eq!(image, &payload::image_path());
         assert_eq!(store_path, &payload::store_path());
 
-        // And it runs last, because it rewrites what the second copy put down.
-        assert!(matches!(actions.last(), Some(Action::RetargetStore(_))));
-        assert_eq!(actions.last().unwrap().stage(), Stage::WriteBoot);
+        // It runs after the copies that put the stores down, and before the
+        // EFI volumes are hidden at the end of the job.
+        let retarget_pos = actions
+            .iter()
+            .position(|action| matches!(action, Action::RetargetStore(_)))
+            .unwrap();
+        let last_copy = actions
+            .iter()
+            .rposition(|action| matches!(action, Action::Copy { .. }))
+            .unwrap();
+        let first_hide = actions
+            .iter()
+            .position(|action| action.caption() == "隐藏 EFI 分区")
+            .expect("a double layout hides its EFI volume");
+        assert!(last_copy < retarget_pos && retarget_pos < first_hide);
+        assert_eq!(actions[retarget_pos].stage(), Stage::WriteBoot);
+        assert!(matches!(
+            actions.last(),
+            Some(Action::Run(step)) if step.label == "移除 EFI 分区盘符"
+        ));
     }
 
     #[test]
@@ -2305,8 +2356,15 @@ mod tests {
         // volume, so the data copy is the whole of what it has.
         assert_eq!(single.len(), 1);
         // A partitioned one also has EFI volumes to refresh — one per chain,
-        // reached by position because a finished drive hides them.
-        assert_eq!(hidden.len(), 2);
+        // reached by position because a finished drive hides them after the
+        // copies (the trailing `Run` steps do that hiding).
+        assert_eq!(
+            hidden
+                .iter()
+                .filter(|action| matches!(action, Action::Copy { .. }))
+                .count(),
+            2
+        );
         assert_eq!(
             copy_volumes(&hidden),
             vec![
@@ -2324,6 +2382,85 @@ mod tests {
             assert!(stages(actions)
                 .iter()
                 .all(|stage| *stage != Stage::Partition));
+        }
+    }
+
+    #[test]
+    fn the_dual_boot_plan_orders_chains_copies_and_hiding() {
+        for (boot_plan, second_gets_kernel) in [
+            (BootPlan::Independent, true),
+            (BootPlan::Shared, false),
+        ] {
+            let layout = LayoutRequest::new(
+                3,
+                PartitionMode::Double,
+                FsType::ExFat,
+                "PanDaPE-USB",
+            )
+            .with_disk_size(32 * 1024)
+            .with_engine(crate::model::Engine::Diskoa)
+            .with_certs(CertPlan::MultiCert)
+            .with_boot_plan(boot_plan);
+            let actions = plan(&create_with(layout)).unwrap();
+
+            // `clean` is immediately followed by MBR initialisation so a
+            // previously-GPT stick cannot keep a GPT header.
+            match &actions[1] {
+                Action::Run(step) => assert_eq!(
+                    step.command
+                        .arguments
+                        .iter()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>(),
+                    vec!["create".to_string(), "3".to_string(), "mbr".to_string()]
+                ),
+                other => panic!("expected create mbr command, got {other:?}"),
+            }
+
+            // 2011 chain first, 2023 second, in slots 2 and 3 behind data.
+            assert_eq!(
+                copy_volumes(&actions),
+                vec![
+                    Volume::Root(PathBuf::from(r"E:\")),
+                    Volume::Partition {
+                        disk: 3,
+                        index: 1,
+                        label: "EFI2011",
+                    },
+                    Volume::Partition {
+                        disk: 3,
+                        index: 2,
+                        label: "EFI2023",
+                    },
+                ]
+            );
+            assert!(copies_any(
+                entries_captioned(&actions, "写入 EFI 引导文件（2011）"),
+                "boot.wim"
+            ));
+            assert_eq!(
+                copies_any(
+                    entries_captioned(&actions, "写入 EFI 引导文件（2023）"),
+                    "boot.wim"
+                ),
+                second_gets_kernel
+            );
+
+            // Hiding runs strictly after every copy, icon and store retarget.
+            let last_write = actions
+                .iter()
+                .rposition(|action| matches!(
+                    action,
+                    Action::Copy { .. }
+                        | Action::Autorun { .. }
+                        | Action::RetargetStore(_)
+                ))
+                .unwrap();
+            let first_hide = actions
+                .iter()
+                .position(|action| action.caption() == "隐藏 EFI 分区")
+                .unwrap();
+            assert!(last_write < first_hide);
         }
     }
 
@@ -2408,13 +2545,14 @@ mod tests {
         let optional: Vec<bool> = upgrade
             .iter()
             .filter_map(|action| match action {
-                Action::Replace { optional, .. } => Some(*optional),
+                Action::Copy { caption, entries, .. } if *caption == "更新外部配置" => {
+                    Some(entries.iter().all(|entry| !entry.required))
+                }
                 _ => None,
             })
             .collect();
-        // The external configuration is the only action left whose source may
-        // be absent. The boot tree is copied whole and always has to be there,
-        // which is why it no longer appears here as a `Replace` at all.
+        // The external `PanDaPE` bundle is the only thing an upgrade may skip
+        // when it is absent; the boot tree is always required.
         assert_eq!(optional, vec![true]);
     }
 

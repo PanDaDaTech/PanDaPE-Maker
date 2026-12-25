@@ -15,8 +15,9 @@
 //!   CSS cascade: `currentColor` and `var(--token)` mean nothing to it, which is
 //!   why every colour is baked in as a literal here.
 //!
-//!   The rasteriser caches by handle content hash, so generating the string
-//!   again on the next frame is free — identical bytes hit the same cache entry.
+//!   `svg::Handle` values are also cached per `(glyph, size, ink, hole)` in a
+//!   thread-local map, so steady frames reuse the handle without rebuilding or
+//!   re-hashing the SVG markup, and the rasteriser's content-hash cache hits.
 //!
 //! * **Alignment.** All glyphs share one 24-unit grid, so a 15px icon next to a
 //!   15px icon always has the same optical weight and the same stroke width —
@@ -27,12 +28,42 @@
 
 use iced::widget::{container, svg};
 use iced::{Color, Element, Length};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+type HandleKey = (Glyph, u32, [u32; 4], [u32; 4]);
+
+thread_local! {
+    static HANDLES: RefCell<HashMap<HandleKey, svg::Handle>> =
+        RefCell::new(HashMap::new());
+}
+
+fn rgba_bits(color: Color) -> [u32; 4] {
+    [color.r.to_bits(), color.g.to_bits(), color.b.to_bits(), color.a.to_bits()]
+}
+
+fn handle_for(glyph: Glyph, size: f32, ink: Color, hole: Color) -> svg::Handle {
+    let key = (glyph, size.to_bits(), rgba_bits(ink), rgba_bits(hole));
+    HANDLES.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(handle) = map.get(&key) {
+            return handle.clone();
+        }
+        let document = render(glyph.art(), size, ink, hole);
+        if map.len() >= 1024 {
+            map.clear();
+        }
+        let handle = svg::Handle::from_memory(document.into_bytes());
+        map.insert(key, handle.clone());
+        handle
+    })
+}
 
 /// What an icon stands for.
 ///
 /// The set is drawn as a vocabulary, so a few entries — `Search`, `Clock`,
 /// `ChevronDown` and `Doc` — are ready before the screens that will use them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum Glyph {
     /// The brand mark. Two-tone: this is the only glyph that uses `{HOLE}`.
@@ -169,11 +200,8 @@ fn build<'a, Message: 'a>(
     ink: Color,
     hole: Color,
 ) -> Element<'a, Message> {
-    let art = glyph.art();
-    let document = render(art, size, ink, hole);
-
     let mark: Element<'a, Message> =
-        svg::Svg::new(svg::Handle::from_memory(document.into_bytes()))
+        svg::Svg::new(handle_for(glyph, size, ink, hole))
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .into();

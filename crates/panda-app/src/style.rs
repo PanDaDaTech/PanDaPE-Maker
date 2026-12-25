@@ -314,8 +314,11 @@ pub fn dialog(skin: Skin) -> impl Fn(&Theme) -> container::Style {
 /// skin owns — left alone it lands at full strength a fifth of a second before
 /// the panel it belongs to, which reads as a smudge on the page rather than as
 /// a card above it.
-pub fn dialog_arriving(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container::Style {
-    let shadow = if skin.is_dark() { 0.5 } else { 0.16 } * amount.clamp(0.0, 1.0);
+pub fn dialog_arriving(skin: Skin, _amount: f32) -> impl Fn(&Theme) -> container::Style {
+    // Static shadow colour and blur: the renderer caches the shadow bitmap by
+    // geometry and colour, so an alpha that changes every frame would defeat
+    // the cache. The entrance fades the scrim instead.
+    let shadow = if skin.is_dark() { 0.28 } else { 0.10 };
 
     move |_theme| container::Style {
         background: Some(Background::Color(skin.card())),
@@ -331,8 +334,8 @@ pub fn dialog_arriving(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container:
                 b: 0.0,
                 a: shadow,
             },
-            offset: iced::Vector::new(0.0, 8.0),
-            blur_radius: 28.0,
+            offset: iced::Vector::new(0.0, 6.0),
+            blur_radius: 16.0,
         },
         ..container::Style::default()
     }
@@ -346,8 +349,10 @@ pub fn dialog_arriving(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container:
 /// pill it belongs to. The pill is the only surface in the interface that moves
 /// while it is on screen, so it is also the only one where a shadow left behind
 /// is unmistakable.
-pub fn island(skin: Skin, amount: f32) -> impl Fn(&Theme) -> container::Style {
-    let shadow = if skin.is_dark() { 0.45 } else { 0.14 } * amount.clamp(0.0, 1.0);
+pub fn island(skin: Skin, _amount: f32) -> impl Fn(&Theme) -> container::Style {
+    // Kept constant for the same reason as `dialog_arriving`: constant shadow
+    // parameters hit the renderer's shadow cache on every animation frame.
+    let shadow = if skin.is_dark() { 0.32 } else { 0.10 };
 
     move |_theme| container::Style {
         background: Some(Background::Color(skin.card())),

@@ -908,8 +908,8 @@ impl Session {
                     self.target_text(),
                     match self.prefs.partition_mode {
                         PartitionMode::Single => "整盘一个分区",
-                        PartitionMode::Double => "分为 UD 与数据区两个分区",
-                        PartitionMode::Triple => "分为 UD、EFI 与数据区三个分区",
+                        PartitionMode::Double => "数据区与每个证书链各一个 EFI 分区",
+                        PartitionMode::Triple => "UD 隐藏区、数据区与每个证书链各一个 EFI 分区",
                         PartitionMode::Ventoy => "写入 Ventoy 并保留数据区",
                     },
                     self.prefs.usb_label,
@@ -1005,7 +1005,7 @@ impl Session {
             ),
             JobKind::Customize => (
                 "将把自定义页上的选择写入内核镜像，\n原有的镜像会在提交后替换掉。".to_string(),
-                Some(crate::paths::boot_wim().display().to_string()),
+                Some(crate::kernel::write_path().display().to_string()),
                 None,
                 None,
             ),
@@ -1525,6 +1525,7 @@ impl Session {
             }
 
             Message::Customize => {
+                self.dialog = None;
                 self.screen = Screen::Running(Running {
                     job: JobKind::Customize,
                     percent: 0.0,
@@ -1532,7 +1533,7 @@ impl Session {
                     params: vec![
                         (
                             "内核".to_string(),
-                            crate::paths::boot_wim().display().to_string(),
+                            crate::kernel::write_path().display().to_string(),
                         ),
                         (
                             "改动".to_string(),

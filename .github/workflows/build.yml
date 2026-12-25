@@ -187,6 +187,28 @@ jobs:
       # What this does *not* do is make the artifact a plain folder: an artifact
       # is a zip on the wire (`gh run download` extracts it, the web UI hands you
       # the zip), and that is GitHub's format rather than ours to change.
+      # The external `PanDaPE` bundle holds a 174 MB driver archive (over
+      # GitHub's 100 MB per-file git limit), so it is not tracked in git. It is
+      # published once as a release asset under the `payload-external` tag and
+      # unpacked into `bin/data/PanDaPE` before packaging.
+      - name: Fetch external PanDaPE bundle
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $tmp = Join-Path $env:RUNNER_TEMP "pandape-external"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zip = Join-Path $tmp "PanDaPE.zip"
+          $url = "https://github.com/PanDaDaTech/PanDaPE-Maker/releases/download/payload-external/PanDaPE.zip"
+          & curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "downloading PanDaPE.zip failed with exit $LASTEXITCODE" }
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $src = Join-Path $tmp "PanDaPE"
+          if (-not (Test-Path (Join-Path $src "PanDaPE.ini"))) {
+            throw "PanDaPE.zip did not unpack to a PanDaPE folder containing PanDaPE.ini"
+          }
+          New-Item -ItemType Directory -Force -Path "bin/data" | Out-Null
+          Copy-Item -Recurse -Force $src "bin/data/PanDaPE"
+
       - name: Package
         shell: pwsh
         run: |
@@ -199,6 +221,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path $payload | Out-Null
           Copy-Item $exe $stage
           Copy-Item -Recurse -Force "bin/*" $payload
+
+          foreach ($required in @(
+            "data\PanDaPE\PanDaPE.ini",
+            "data\启动盘 EFI 签名替换.exe",
+            "local\PanDaPE"
+          )) {
+            if (-not (Test-Path (Join-Path $payload $required))) {
+              throw "package payload is missing Bin\$required"
+            }
+          }
 
           # Asserted here rather than discovered by whoever downloads it: the
           # flat upload is only flat if the staging root is the artifact root.

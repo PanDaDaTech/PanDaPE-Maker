@@ -5,10 +5,40 @@ use crate::core::{
 use crate::graphics::{Image, Text};
 use crate::text;
 use crate::Primitive;
+use std::collections::HashMap;
+
+/// Identifies one exact shadow rendering (all geometry in physical pixels and
+/// the premultiplied base colour), so a repeated shadow is blitted from cache
+/// instead of running `rounded_box_sdf` over a quarter of a million pixels on
+/// every frame of a fade.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ShadowKey {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    origin_x: u32,
+    origin_y: u32,
+    half_width: u32,
+    half_height: u32,
+    offset_x: u32,
+    offset_y: u32,
+    blur: u32,
+    radii: [u32; 4],
+    color: u32,
+}
+
+#[derive(Debug)]
+struct ShadowImage {
+    width: u32,
+    height: u32,
+    pixels: Vec<u32>,
+}
 
 #[derive(Debug)]
 pub struct Engine {
     text_pipeline: text::Pipeline,
+    shadow_cache: HashMap<ShadowKey, ShadowImage>,
 
     #[cfg(feature = "image")]
     pub(crate) raster_pipeline: crate::raster::Pipeline,
@@ -20,6 +50,7 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             text_pipeline: text::Pipeline::new(),
+            shadow_cache: HashMap::new(),
             #[cfg(feature = "image")]
             raster_pipeline: crate::raster::Pipeline::new(),
             #[cfg(feature = "svg")]
@@ -107,61 +138,99 @@ impl Engine {
             );
             let half_width = physical_bounds.width / 2.0;
             let half_height = physical_bounds.height / 2.0;
+            let offset_x = shadow.offset.x * transformation.scale_factor();
+            let offset_y = shadow.offset.y * transformation.scale_factor();
+            let blur = shadow.blur_radius * transformation.scale_factor();
 
-            let colors = (y..y + height)
-                .flat_map(|y| (x..x + width).map(move |x| (x as f32, y as f32)))
-                .filter_map(|(x, y)| {
-                    tiny_skia::Size::from_wh(half_width, half_height).map(
-                        |size| {
-                            let shadow_distance = rounded_box_sdf(
-                                Vector::new(
-                                    x - physical_bounds.position().x
-                                        - (shadow.offset.x
-                                            * transformation.scale_factor())
-                                        - half_width,
-                                    y - physical_bounds.position().y
-                                        - (shadow.offset.y
-                                            * transformation.scale_factor())
-                                        - half_height,
-                                ),
-                                size,
-                                &radii,
-                            )
-                            .max(0.0);
-                            let shadow_alpha = 1.0
-                                - smoothstep(
-                                    -shadow.blur_radius
-                                        * transformation.scale_factor(),
-                                    shadow.blur_radius
-                                        * transformation.scale_factor(),
-                                    shadow_distance,
-                                );
+            let key = ShadowKey {
+                x: shadow_bounds.x.to_bits(),
+                y: shadow_bounds.y.to_bits(),
+                width,
+                height,
+                origin_x: physical_bounds.position().x.to_bits(),
+                origin_y: physical_bounds.position().y.to_bits(),
+                half_width: half_width.to_bits(),
+                half_height: half_height.to_bits(),
+                offset_x: offset_x.to_bits(),
+                offset_y: offset_y.to_bits(),
+                blur: blur.to_bits(),
+                radii: [
+                    radii[0].to_bits(),
+                    radii[1].to_bits(),
+                    radii[2].to_bits(),
+                    radii[3].to_bits(),
+                ],
+                color: bytemuck::cast(
+                    into_color(shadow.color).to_color_u8().premultiply(),
+                ),
+            };
 
-                            let mut color = into_color(shadow.color);
-                            color.apply_opacity(shadow_alpha);
+            // Compute once per distinct shadow geometry and colour, then blit
+            // the cached premultiplied buffer on every following frame.
+            if !self.shadow_cache.contains_key(&key) {
+                if self.shadow_cache.len() >= 64 {
+                    self.shadow_cache.clear();
+                }
 
-                            color.to_color_u8().premultiply()
+                let colors: Vec<u32> = (y..y + height)
+                    .flat_map(|y| {
+                        (x..x + width).map(move |x| (x as f32, y as f32))
+                    })
+                    .filter_map(|(x, y)| {
+                        tiny_skia::Size::from_wh(half_width, half_height).map(
+                            |size| {
+                                let shadow_distance = rounded_box_sdf(
+                                    Vector::new(
+                                        x - physical_bounds.position().x
+                                            - offset_x
+                                            - half_width,
+                                        y - physical_bounds.position().y
+                                            - offset_y
+                                            - half_height,
+                                    ),
+                                    size,
+                                    &radii,
+                                )
+                                .max(0.0);
+                                let shadow_alpha = 1.0
+                                    - smoothstep(-blur, blur, shadow_distance);
+
+                                let mut color = into_color(shadow.color);
+                                color.apply_opacity(shadow_alpha);
+
+                                bytemuck::cast(color.to_color_u8().premultiply())
+                            },
+                        )
+                    })
+                    .collect();
+
+                if colors.len() == (width as usize) * (height as usize) {
+                    let _ = self.shadow_cache.insert(
+                        key.clone(),
+                        ShadowImage {
+                            width,
+                            height,
+                            pixels: colors,
                         },
-                    )
-                })
-                .collect();
+                    );
+                }
+            }
 
-            if let Some(pixmap) = tiny_skia::IntSize::from_wh(width, height)
-                .and_then(|size| {
-                    tiny_skia::Pixmap::from_vec(
-                        bytemuck::cast_vec(colors),
-                        size,
-                    )
-                })
-            {
-                pixels.draw_pixmap(
-                    x as i32,
-                    y as i32,
-                    pixmap.as_ref(),
-                    &tiny_skia::PixmapPaint::default(),
-                    tiny_skia::Transform::default(),
-                    None,
-                );
+            if let Some(image) = self.shadow_cache.get(&key) {
+                if let Some(pixmap) = tiny_skia::PixmapRef::from_bytes(
+                    bytemuck::cast_slice(&image.pixels),
+                    image.width,
+                    image.height,
+                ) {
+                    pixels.draw_pixmap(
+                        x as i32,
+                        y as i32,
+                        pixmap,
+                        &tiny_skia::PixmapPaint::default(),
+                        tiny_skia::Transform::default(),
+                        None,
+                    );
+                }
             }
         }
 

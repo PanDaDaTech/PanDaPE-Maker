@@ -538,6 +538,16 @@ pub fn plan(request: &LayoutRequest, tools: &ToolPaths) -> Result<Vec<Step>, Pla
         return Err(PlanProblem::NoDisk);
     }
     validate_label(&request.data_label)?;
+    // `diskoa` caps exFAT/FAT volume labels at 11 bytes; NTFS allows 32
+    // characters. Refusing an over-long label up front beats failing after
+    // the disk has already been cleaned.
+    if request.effective_fs() != FsType::Ntfs && request.data_label.len() > 11 {
+        return Err(PlanProblem::Label(format!(
+            "卷标 {:?} 有 {} 字节：FAT32 / exFAT 卷标最长 11 个字节（约 5 个汉字），请缩短卷标或改用 NTFS",
+            request.data_label,
+            request.data_label.len()
+        )));
+    }
 
     if request.mode == PartitionMode::Ventoy {
         return Err(PlanProblem::ManagedElsewhere);
@@ -727,12 +737,24 @@ fn diskoa_plan(request: &LayoutRequest, tools: &ToolPaths) -> Vec<Step> {
     let sizes = request.efi_sizes();
     let labels = request.efi_labels();
 
-    let mut steps = vec![diskoa_step(
-        Stage::Partition,
-        "清除原有分区",
-        tools,
-        vec!["clean".to_string(), disk.to_string()],
-    )];
+    let mut steps = vec![
+        diskoa_step(
+            Stage::Partition,
+            "清除原有分区",
+            tools,
+            vec!["clean".to_string(), disk.to_string()],
+        ),
+        // `clean` only clears partition entries; on a drive that used to be
+        // GPT the protective GPT header survives. `diskoa` `create mbr`
+        // initialises an MBR table (it requires an empty table), which
+        // `active`, legacy BIOS hand-over and `swap` all rely on.
+        diskoa_step(
+            Stage::Partition,
+            "初始化 MBR 分区表",
+            tools,
+            vec!["create".to_string(), disk.to_string(), "mbr".to_string()],
+        ),
+    ];
 
     // `end` places each volume at the tail of the free space, so every EFI
     // volume takes exactly the room it needs and the front of the disk keeps
@@ -881,9 +903,9 @@ fn diskpart_script(request: &LayoutRequest) -> (String, PartitionLayout) {
 /// takes both the boot flag and a partition boot record, which is what makes
 /// the volume holding the 2011 chain startable in either firmware mode.
 ///
-/// Every EFI volume is hidden last, and its drive letter taken away straight
-/// after, because a stray letter on one invites the user to delete the boot
-/// files that are the only reason the volume exists.
+/// EFI volumes are deliberately **not** hidden here: their boot files are
+/// copied by `job` after this plan finishes, and a hidden MBR partition is not
+/// mounted by Windows. Hiding runs last via [`hide_efi_steps`].
 fn post_process(request: &LayoutRequest, tools: &ToolPaths, layout: &PartitionLayout) -> Vec<Step> {
     let disk = request.disk_index;
     let mut steps = Vec::new();
@@ -915,31 +937,32 @@ fn post_process(request: &LayoutRequest, tools: &ToolPaths, layout: &PartitionLa
         }
     }
 
-    for partition in &layout.efi {
+    steps
+}
+
+/// The finishing steps that hide each EFI volume and take its drive letter
+/// away, once its files and (for a shared kernel) store retarget are done.
+///
+/// `disk` is the zero-based physical disk. `partition` addresses each EFI
+/// volume the same way `PartitionLayout::efi` and `bootice_activate` do
+/// (`1..=efi_count`), while `diskoa letter` takes the physical number one
+/// higher — the same translation `job::Volume::partition_number` makes.
+pub fn hide_efi_steps(disk: i32, efi_count: usize, tools: &ToolPaths) -> Vec<Step> {
+    let mut steps = Vec::new();
+
+    for index in 0..efi_count {
+        let partition = (index + 1) as i32;
         steps.push(step(
             Stage::WriteBoot,
             "隐藏 EFI 分区",
-            bootice_hide(tools, disk, *partition),
+            bootice_hide(tools, disk, partition),
         ));
         // Hiding changes the partition type; it does not unmount anything, and
-        // a volume Windows has already mounted keeps its letter. So the letter
-        // is taken away here, the way the batch this program replaces does it —
-        // every `PART ... 0x1C` there is followed by a `SHOW -`. `diskoa letter`
-        // does the same thing here. Best effort, because a volume Windows never
-        // mounted has no letter to take and that is not a reason to call a
-        // finished drive broken.
-        //
-        // BOOTICE counts a disk's partitions from zero and `diskoa` counts them
-        // from one, and this list is in BOOTICE's numbering — the same one the
-        // hide step above was just handed. `job::Volume::partition_number` does
-        // the same translation for the layer above.
-        //
-        // `hide` changes the partition type; it does not unmount anything, and
         // a volume Windows has already mounted keeps its letter. `letter` with
         // no drive named takes it away again. Best effort, because a volume
         // Windows never mounted has no letter to take and that is not a reason
-        // to call a finished drive broken.
-        let number = partition + 1;
+        // to call a finished drive broken. `diskoa letter` names physical
+        // numbers, which sit one above the BOOTICE slot (`partition + 1`).
         steps.push(
             diskoa_step(
                 Stage::WriteBoot,
@@ -948,7 +971,7 @@ fn post_process(request: &LayoutRequest, tools: &ToolPaths, layout: &PartitionLa
                 vec![
                     "letter".to_string(),
                     disk.to_string(),
-                    number.to_string(),
+                    (partition + 1).to_string(),
                 ],
             )
             .best_effort(),
@@ -1183,8 +1206,8 @@ mod tests {
             .expect("the EFI volume is activated");
         assert_eq!(args_of(&activation.command)[0], "/DEVICE=1:1");
 
-        let hidden = steps
-            .iter()
+        let hidden = hide_efi_steps(1, 1, &tools())
+            .into_iter()
             .find(|step| step.label == "隐藏 EFI 分区")
             .expect("the EFI volume is hidden");
         assert_eq!(args_of(&hidden.command)[0], "/DEVICE=1:1");
@@ -1216,9 +1239,11 @@ mod tests {
             "{script}"
         );
 
-        // Each chain's volume is hidden, and the 2011 one also carries the
-        // boot flag and the boot record the firmware reads first.
-        let hidden: Vec<_> = steps
+        // Hiding is left for `hide_efi_steps` so the files are copied first;
+        // the 2011 volume also carries the boot flag and boot record here.
+        assert!(!steps.iter().any(|step| step.label == "隐藏 EFI 分区"));
+        let hiding = hide_efi_steps(1, 2, &tools());
+        let hidden: Vec<_> = hiding
             .iter()
             .filter(|step| step.label == "隐藏 EFI 分区")
             .map(|step| args_of(&step.command)[0].clone())
@@ -1240,54 +1265,44 @@ mod tests {
         // volume exists, so the letter goes too — the same pairing the batch
         // this program replaces writes, where every `PART ... 0x1C` is followed
         // by a `SHOW -`.
-        for engine in [Engine::Diskoa, Engine::Diskpart] {
-            let steps = plan(
-                &request(PartitionMode::Double, FsType::Ntfs)
-                    .with_certs(CertPlan::MultiCert)
-                    .with_engine(engine),
-                &tools(),
-            )
-            .unwrap();
+        let steps = hide_efi_steps(1, 2, &tools());
 
-            let cleaning: Vec<&str> = labels(&steps)
-                .into_iter()
-                .filter(|label| label.starts_with("隐藏") || label.starts_with("移除"))
-                .collect();
-            assert_eq!(
-                cleaning,
-                vec![
-                    "隐藏 EFI 分区",
-                    "移除 EFI 分区盘符",
-                    "隐藏 EFI 分区",
-                    "移除 EFI 分区盘符",
-                ],
-                "{engine:?}"
-            );
+        let cleaning: Vec<&str> = labels(&steps)
+            .into_iter()
+            .filter(|label| label.starts_with("隐藏") || label.starts_with("移除"))
+            .collect();
+        assert_eq!(
+            cleaning,
+            vec![
+                "隐藏 EFI 分区",
+                "移除 EFI 分区盘符",
+                "隐藏 EFI 分区",
+                "移除 EFI 分区盘符",
+            ]
+        );
 
-            let unmounting: Vec<&Step> = steps
-                .iter()
-                .filter(|step| step.label == "移除 EFI 分区盘符")
-                .collect();
-            // Named the way `diskoa` names a partition — disk first, then the
-            // 「物理号」 `list part` prints, both counted from one — with no
-            // drive letter after them, which is what takes the letter away.
-            let named: Vec<Vec<String>> = unmounting
-                .iter()
-                .map(|step| args_of(&step.command))
-                .collect();
-            assert_eq!(
-                named,
-                vec![vec!["letter", "1", "2"], vec!["letter", "1", "3"]],
-                "{engine:?}"
-            );
+        let unmounting: Vec<&Step> = steps
+            .iter()
+            .filter(|step| step.label == "移除 EFI 分区盘符")
+            .collect();
+        // Named the way `diskoa` names a partition — disk first, then the
+        // 「物理号」 `list part` prints, both counted from one — with no
+        // drive letter after them, which is what takes the letter away.
+        let named: Vec<Vec<String>> = unmounting
+            .iter()
+            .map(|step| args_of(&step.command))
+            .collect();
+        assert_eq!(
+            named,
+            vec![vec!["letter", "1", "2"], vec!["letter", "1", "3"]]
+        );
 
-            // A volume Windows never mounted has no letter to take, and that is
-            // not a reason to call a drive that is otherwise finished broken —
-            // so these steps, and only these, may fail without failing the job.
-            for step in &steps {
-                let unmounts = step.label == "移除 EFI 分区盘符";
-                assert_eq!(step.best_effort, unmounts, "{engine:?}: {}", step.label);
-            }
+        // A volume Windows never mounted has no letter to take, and that is
+        // not a reason to call a drive that is otherwise finished broken —
+        // so these steps, and only these, may fail without failing the job.
+        for step in &steps {
+            let unmounts = step.label == "移除 EFI 分区盘符";
+            assert_eq!(step.best_effort, unmounts, "{}", step.label);
         }
     }
 
@@ -1396,9 +1411,10 @@ mod tests {
         let steps = plan(&asked, &tools()).unwrap();
 
         assert_eq!(
-            labels(&steps)[..6],
+            labels(&steps)[..7],
             [
                 "清除原有分区",
+                "初始化 MBR 分区表",
                 "创建 EFI 分区",
                 "创建 EFI 分区",
                 "创建数据分区",
@@ -1407,13 +1423,14 @@ mod tests {
             ]
         );
 
-        // 清除是老式的 `clean <disk>`，磁盘号与程序内部用的一致（都从零数）。
+        // 清除分区后显式初始化 MBR 分区表；磁盘号与程序内部用的一致（都从零数）。
         assert_eq!(args_of(&steps[0].command), vec!["clean", "1"]);
+        assert_eq!(args_of(&steps[1].command), vec!["create", "1", "mbr"]);
 
         // 每个 EFI 卷都建在空闲空间的尾部：`end` 让它自己找位置，所以前面的
         // 空间一点没被占掉，数据区才有地方。
         assert_eq!(
-            args_of(&steps[1].command),
+            args_of(&steps[2].command),
             vec![
                 "create",
                 "1",
@@ -1423,11 +1440,11 @@ mod tests {
                 "EFI2011",
             ]
         );
-        assert_eq!(args_of(&steps[2].command)[5], "EFI2023");
+        assert_eq!(args_of(&steps[3].command)[5], "EFI2023");
 
         // 数据区带显式体积：EFI 卷、UD 区与余量之外剩下的都给它。
         assert_eq!(
-            args_of(&steps[3].command),
+            args_of(&steps[4].command),
             vec![
                 "create",
                 "1",
@@ -1438,8 +1455,8 @@ mod tests {
         );
 
         // 它建得最晚、编号最靠后，所以要一路往前换；一次换一格，链的顺序不会乱。
-        assert_eq!(args_of(&steps[4].command), vec!["swap", "1", "3", "2"]);
-        assert_eq!(args_of(&steps[5].command), vec!["swap", "1", "2", "1"]);
+        assert_eq!(args_of(&steps[5].command), vec!["swap", "1", "3", "2"]);
+        assert_eq!(args_of(&steps[6].command), vec!["swap", "1", "2", "1"]);
     }
 
     #[test]
@@ -1588,6 +1605,20 @@ mod tests {
             );
             assert_eq!(problem.failure().code(), "PD-1005");
         }
+
+        // Eleven ASCII bytes is the exact FAT limit: `PanDaPE-USB` fits on
+        // FAT32, a twelfth byte does not, and NTFS takes the longer name.
+        for bad in ["123456789012", "五个汉字刚好十"] {
+            let mut req = request(PartitionMode::Double, FsType::Fat32);
+            req.data_label = bad.to_string();
+            assert!(matches!(
+                plan(&req, &tools()),
+                Err(PlanProblem::Label(_))
+            ));
+        }
+        let mut ntfs = request(PartitionMode::Double, FsType::Ntfs);
+        ntfs.data_label = "123456789012".to_string();
+        assert!(plan(&ntfs, &tools()).is_ok());
     }
 
     #[test]

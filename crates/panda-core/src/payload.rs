@@ -23,7 +23,7 @@ pub struct Entry {
     pub destination: PathBuf,
     /// Whether a missing source is an error.
     ///
-    /// The external configuration file is optional — a build without it is
+    /// The external `PanDaPE` bundle is optional — a build without it is
     /// perfectly usable — while the boot files never are.
     pub required: bool,
 }
@@ -57,6 +57,23 @@ pub fn boot_entries() -> Vec<Entry> {
     vec![Entry::required(crate::paths::boot_dir(), PathBuf::new())]
 }
 
+/// The external `PanDaPE` bundle and the chain-switching tool, as they sit in
+/// the sample's `Bin\data` directory.
+///
+/// The `PanDaPE` directory is copied **whole and unchanged** to `\PanDaPE` on
+/// the data volume — its own `PanDaPE.ini` expects `%CurDir%\Drivers`,
+/// `ExtTools` and `HotPEModule` beside it. Both members are optional so a
+/// source checkout without the heavy driver bundle still builds and tests.
+pub fn external_entries() -> Vec<Entry> {
+    vec![
+        Entry::optional(crate::paths::external_config_dir(), "PanDaPE"),
+        Entry::optional(
+            crate::paths::payload_dir().join("启动盘 EFI 签名替换.exe"),
+            "启动盘 EFI 签名替换.exe",
+        ),
+    ]
+}
+
 /// Everything the data partition carries.
 ///
 /// `Bin\boot` already has the shape the volume wants — `BOOTMGR`, the `BOOT`
@@ -64,17 +81,12 @@ pub fn boot_entries() -> Vec<Entry> {
 /// loaders — so it is copied as a whole instead of file by file. It is shipped
 /// that way for exactly this reason.
 ///
-/// This is [`boot_entries`] plus the external configuration file, which only a
-/// fresh layout and a repair drop without asking. An upgrade keeps it separate
-/// because rewriting it discards whatever the user put there.
+/// This is [`boot_entries`] plus [`external_entries`], which only a fresh
+/// layout and a repair drop without asking. An upgrade keeps them separate
+/// because rewriting `PanDaPE` discards whatever the user put inside it.
 pub fn data_entries() -> Vec<Entry> {
     let mut entries = boot_entries();
-    // Dropped at the root so a prepared drive can pick up external
-    // configuration without being remade.
-    entries.push(Entry::optional(
-        crate::paths::external_config_file(),
-        "加载外置设置.wcs",
-    ));
+    entries.extend(external_entries());
     entries
 }
 
@@ -476,17 +488,20 @@ mod tests {
     #[test]
     fn the_payload_describes_where_each_part_lands() {
         let entries = data_entries();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         // The boot tree goes to the root of the volume, untouched…
         assert!(entries[0].source.ends_with("boot"));
         assert!(entries[0].destination.as_os_str().is_empty());
         assert!(entries[0].required);
-        // …and the external configuration is the only optional member, so a
-        // build without it still produces a working drive.
+        // …and the external PanDaPE folder plus chain-switching tool are
+        // optional, so a checkout without them still produces a working drive.
         assert!(!entries[1].required);
+        assert_eq!(entries[1].destination, PathBuf::from("PanDaPE"));
+        assert!(entries[1].source.ends_with(r"data\PanDaPE"));
+        assert!(!entries[2].required);
         assert_eq!(
-            entries[1].destination,
-            PathBuf::from("加载外置设置.wcs")
+            entries[2].destination,
+            PathBuf::from("启动盘 EFI 签名替换.exe")
         );
     }
 
@@ -501,12 +516,13 @@ mod tests {
         assert!(entries[0].destination.as_os_str().is_empty());
         assert!(entries[0].required);
 
-        // `data_entries` is this plus the external configuration, and nothing
+        // `data_entries` is this plus the external PanDaPE bundle, and nothing
         // else — the two must not drift apart.
+        let external = external_entries();
         let data = data_entries();
-        assert_eq!(data.len(), entries.len() + 1);
+        assert_eq!(data.len(), entries.len() + external.len());
         assert_eq!(data[0], entries[0]);
-        assert!(!data[1].required);
+        assert!(data[1..].iter().all(|entry| !entry.required));
     }
 
     #[test]
