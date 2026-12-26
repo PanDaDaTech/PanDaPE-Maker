@@ -2,25 +2,19 @@ name: build
 
 # PanDa PE is a Rust workspace:
 #
-#   crates/panda-core  the whole engine — devices, partitioning, imaging,
+#   crates/pandape-maker-core  the whole engine — devices, partitioning, imaging,
 #                      Ventoy, ISO building, local mode. Zero third-party
 #                      dependencies, so it compiles and tests anywhere.
-#   crates/panda-app   the CPUI interface. Software rendering through softbuffer
+#   crates/pandape-maker-gui   the CPUI interface. Software rendering through softbuffer
 #                      plus YY-Thunks is what keeps Windows 7 SP1 possible.
-#
-# The release archive is attached to the run so a build can be handed to
-# someone without a toolchain.
 
 on:
   push:
-    branches: [main, master, cpui]
+    branches: [main, master]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
-# A push that supersedes another cancels the older run. Without this, a few
-# commits in a row queue a few builds and the last one finishes last — the queue
-# is the slowest part of the pipeline, not the compiler.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -45,105 +39,84 @@ jobs:
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
+          targets: i686-pc-windows-msvc
 
-      # `key` separates the two jobs' caches: they build different profiles in
-      # different target directories and would evict each other otherwise.
-      # `cache-on-failure` saves what did compile even when a test fails, which
-      # is exactly when the next run needs it; `save-if` restores everywhere but
-      # saves only from the trunk, so a pull request cannot overwrite the cache
-      # main relies on. `cache-all-crates` because this job also lints the
-      # interface, and the UI crates are most of what it downloads.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: core
+          key: core-v2
           cache-all-crates: true
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # panda-core has no dependencies, so this is a plain `cargo test` with no
-      # system prerequisites at all.
       - name: Test
-        run: cargo test -p panda-core --all-targets
+        run: cargo test -p pandape-maker-core --all-targets --locked
 
-      # Warnings are collected, not rejected, while the port settles. Once the
-      # baseline is clean this becomes `-- -D warnings`.
-      - name: Lint
-        run: cargo clippy -p panda-core --all-targets
+      # pandape-maker-core has no Windows-only dependencies beyond kernel32 FFI; type
+      # check it on the 32-bit target too so pointer-width mistakes surface.
+      - name: Check engine on x86 target
+        run: cargo check -p pandape-maker-core --target i686-pc-windows-msvc --locked
 
-      # The interface is linted here, and only here. `cargo clippy` is a type
-      # check with lints on top: it needs CPUI compiled to metadata in `check`
-      # mode, while the app job needs it compiled for real.
-      # Doing both in that job meant paying for the tree three times — check,
-      # debug test, release build. This job has the spare minutes: it is 25s
-      # against the app job's five minutes, so the lint moved to the shorter one
-      # and the two jobs now run in parallel.
-      #
-      # `--all-targets` so the test modules are type checked too.
-      - name: Lint the interface
-        run: cargo clippy -p panda-app --all-targets
+      # GUI unit tests run once here in the fast dev profile instead of compiling
+      # a full LTO test binary twice (x64 + x86) in the release matrix.
+      - name: Test GUI logic (dev profile)
+        env:
+          PANDA_SKIP_WIN7_LINK: "1"
+        run: cargo test -p pandape-maker-gui --locked
+
+      # YY_THUNKS_OBJ is unset in this job, so `build.rs` leaves link flags alone.
+      - name: Lint workspace
+        run: cargo clippy --workspace --all-targets --locked
+
 
   app:
-    name: app — build windows x64
+    name: app — build windows ${{ matrix.name }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            target: x86_64-pc-windows-msvc
+            machine: 0x8664
+            thunks_obj: yy-thunks/objs/x64/YY_Thunks_for_Win7.obj
+            tools_arch: x64
+            other_tools_arch: x86
+            artifact: PanDaPE-Maker-windows-x64
+          - name: x86
+            target: i686-pc-windows-msvc
+            machine: 0x14c
+            thunks_obj: yy-thunks/objs/x86/YY_Thunks_for_Win7.obj
+            tools_arch: x86
+            other_tools_arch: x64
+            artifact: PanDaPE-Maker-windows-x86
+
     env:
-      YY_THUNKS_OBJ: ${{ github.workspace }}/yy-thunks/objs/x64/YY_Thunks_for_Win7.obj
-    # Deliberately not `needs: core`. The two jobs share nothing but the
-    # checkout — the core job lints the interface for itself — and waiting for
-    # it spent 99s per run on the clock without saving a single compile. The
-    # workflow still goes red if either half fails.
+      YY_THUNKS_OBJ: ${{ github.workspace }}/${{ matrix.thunks_obj }}
+
     steps:
       - uses: actions/checkout@v4
 
-      # No `clippy` component: the linting happens in the core job, so this one
-      # only needs a compiler and cargo.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+          targets: ${{ matrix.target }}
 
-      # Same split as the core job's cache, plus `cache-all-crates`: CPUI and
-      # its tree are most of what a cold run downloads, and keeping the whole
-      # registry means a dependency bump re-downloads nothing.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: app
+          key: app-${{ matrix.target }}-v2
           cache-all-crates: true
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # `target/` is already cached above, which is what makes a warm run fast.
-      # sccache covers the other case: when the rust-cache key changes — a
-      # dependency bump, a toolchain move, an eviction — the target directory is
-      # empty again, and object files from the previous build are still usable.
-      # It wraps the release builds below (test and binary), never the lints,
-      # which live in the other job; artifacts stay in the Actions cache.
-      - name: sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Cache YY-Thunks objects
+        uses: actions/cache@v4
+        id: yy-thunks-cache
+        with:
+          path: yy-thunks
+          key: yy-thunks-v1.2.3-${{ runner.os }}
 
-      # `--release` on purpose. A debug test build compiles the same UI dependency tree a
-      # second time, into a second profile, and that was 103s spent on artefacts
-      # the build never reused. Release is the profile the binary is built in,
-      # so the dependencies compiled here are the ones `cargo build` asks for
-      # next: the test pays for the tree once and the build only adds the
-      # crate's own object files.
-      #
-      # This crate's tests used to never run anywhere: `panda-core` is what
-      # `cargo test` was pointed at, so a `#[test]` here only compiled if
-      # somebody remembered to ask for `--all-targets`, and it ran if somebody
-      # remembered to run it by hand. Both of the bugs that prompted this were
-      # of exactly that kind — an animation whose amount no clock ever advanced,
-      # and a colour token that dropped its alpha.
-      - name: Test
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-          RUSTC_WRAPPER: sccache
-          PANDA_SKIP_WIN7_LINK: "1"
-        run: cargo test --release -p panda-app
-
-      # Release profile comes from the workspace manifest: thin LTO, one codegen
-      # unit, symbols stripped, panic = abort. That is what ships.
-      # YY-Thunks' Win7 shim object is linked by `crates/panda-app/build.rs`
-      # through `YY_THUNKS_OBJ` (Obj mode for MSVC `link.exe`, not LLD).
       - name: Fetch YY-Thunks objects
+        if: steps.yy-thunks-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
@@ -154,53 +127,75 @@ jobs:
           & curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
           if ($LASTEXITCODE -ne 0) { throw "downloading YY-Thunks-Objs.zip failed with exit $LASTEXITCODE" }
           Expand-Archive -Path $zip -DestinationPath $dir -Force
-          if (-not (Test-Path $env:YY_THUNKS_OBJ)) {
-            throw "YY-Thunks archive did not produce $env:YY_THUNKS_OBJ"
+          $expected = Join-Path $env:GITHUB_WORKSPACE "${{ matrix.thunks_obj }}"
+          if (-not (Test-Path $expected)) {
+            throw "YY-Thunks archive did not produce $expected"
           }
 
-      - name: Build
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-          RUSTC_WRAPPER: sccache
-        run: cargo build --release -p panda-app
-
-      - name: Check PE Windows 7 header
+      # Wrap link.exe so YY_Thunks_for_Win7.obj is passed first on the command
+      # line, ahead of user32.lib / API-set / bcrypt import libraries.
+      - name: Prepare YY-Thunks linker wrapper
         shell: pwsh
         run: |
-          $exe = Resolve-Path "target/release/PanDaPE-Maker.exe"
-          $b = [System.IO.File]::ReadAllBytes($exe)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio installation with VC++ tools not found via vswhere" }
+          $msvcRoot = Join-Path $vsPath "VC\Tools\MSVC"
+          $msvcVer = Get-ChildItem $msvcRoot | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty Name
+          $targetArch = if ("${{ matrix.target }}" -eq "i686-pc-windows-msvc") { "x86" } else { "x64" }
+          $linkExe = Join-Path $msvcRoot "$msvcVer\bin\Hostx64\$targetArch\link.exe"
+          if (-not (Test-Path $linkExe)) { throw "link.exe not found at $linkExe" }
+          $py = Join-Path $env:GITHUB_WORKSPACE ".github\scripts\link_wrapper.py"
+          $cmdDir = Join-Path $env:GITHUB_WORKSPACE "thunks-linker"
+          New-Item -ItemType Directory -Force -Path $cmdDir | Out-Null
+          $cmdFile = Join-Path $cmdDir "link.cmd"
+          $lines = @('@echo off', ('python "{0}" "{1}" %*' -f $py, $linkExe))
+          Set-Content -Path $cmdFile -Value $lines -Encoding ascii
+          Write-Host "linker wrapper ready: $linkExe -> $cmdFile"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          # Only override the target's linker, never the host build-script linker.
+          $linkerVar = if ("${{ matrix.target }}" -eq "i686-pc-windows-msvc") { "CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER" } else { "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER" }
+          Set-Item -Path ("Env:\" + $linkerVar) -Value (Join-Path $env:GITHUB_WORKSPACE "thunks-linker\link.cmd")
+          $env:PANDA_LINK_ARGV_LOG = Join-Path $env:GITHUB_WORKSPACE "link-args-last.txt"
+          # Force relinking this crate so cached artifacts never skip the wrapper.
+          cargo clean -p pandape-maker-gui --release --target ${{ matrix.target }}
+          cargo build --release -p pandape-maker-gui --target ${{ matrix.target }} --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit $LASTEXITCODE" }
+
+      # Stamps OS version 6.1 and Subsystem version 6.1 into the optional
+      # header (same four UInt16 fields as `editbin /SUBSYSTEM:WINDOWS,6.01`),
+      # then audits the static imports so a Win8+ entry point can never slip
+      # past YY-Thunks unnoticed again.
+      - name: Stamp and audit Windows 7 PE headers
+        shell: pwsh
+        run: |
+          if (Test-Path "link-args-last.txt") {
+            Write-Host "=== link.exe argv (first 8 arguments) ==="
+            Get-Content "link-args-last.txt" | Select-Object -First 8
+          } else {
+            throw "link-args-last.txt missing: linker wrapper did not run"
+          }
+          $exe = "target/${{ matrix.target }}/release/PanDaPE-Maker.exe"
+          if (-not (Test-Path $exe)) { throw "$exe was not produced" }
+          $b = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
           $pe = [BitConverter]::ToInt32($b, 0x3C)
           $opt = $pe + 24
-          # Stamp OS version 6.1 and Subsystem version 6.1 into the optional
-          # header (same four UInt16 fields as `editbin /SUBSYSTEM:WINDOWS,6.01`).
-          # YY-Thunks' shims supply the Win10-only API entries at run time.
           [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 40)
           [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 42)
           [BitConverter]::GetBytes([UInt16]6).CopyTo($b, $opt + 48)
           [BitConverter]::GetBytes([UInt16]1).CopyTo($b, $opt + 50)
-          [System.IO.File]::WriteAllBytes($exe, $b)
+          [System.IO.File]::WriteAllBytes((Resolve-Path $exe), $b)
+          python .github/scripts/check_win7_imports.py $exe --expect-machine ${{ matrix.machine }}
+          if ($LASTEXITCODE -ne 0) { throw "Windows 7 PE / import audit failed" }
 
-          $b = [System.IO.File]::ReadAllBytes($exe)
-          $osMajor = [BitConverter]::ToUInt16($b, $opt + 40)
-          $osMinor = [BitConverter]::ToUInt16($b, $opt + 42)
-          $subMajor = [BitConverter]::ToUInt16($b, $opt + 48)
-          $subMinor = [BitConverter]::ToUInt16($b, $opt + 50)
-          $subsys = [BitConverter]::ToUInt16($b, $opt + 68)
-          Write-Host "OS version: $osMajor.$osMinor, Subsystem version: $subMajor.$subMinor, Subsystem: $subsys"
-          if ($osMajor -ne 6 -or $osMinor -ne 1 -or $subMajor -ne 6 -or $subMinor -ne 1 -or $subsys -ne 2) {
-            throw "expected OS 6.1, SubsystemVersion 6.1, GUI subsystem (2)"
-          }
-
-      # The icon is painted by `crates/panda-app/build.rs` and compiled in with
-      # `rc.exe`, which comes from the Windows SDK rather than from Rust. A
-      # missing `rc.exe` is only a warning there — the program still builds — so
-      # this reads the accent colour back out of the finished executable instead
-      # of trusting the log. A build without the icon has no purple in it at all.
       - name: Check the icon
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Drawing
-          $exe = Resolve-Path "target/release/PanDaPE-Maker.exe"
+          $exe = Resolve-Path "target/${{ matrix.target }}/release/PanDaPE-Maker.exe"
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
           $bitmap = $icon.ToBitmap()
           $accent = 0
@@ -216,71 +211,66 @@ jobs:
             throw "the executable carries the default icon: $accent accent pixels in $($bitmap.Width)×$($bitmap.Height)"
           }
 
-      # A bare .exe is not runnable: the program is a portable layout and
-      # resolves Bin\boot, Bin\tools, Bin\local and Bin\pack next to itself at
-      # run time. The artifact therefore ships both — as *files*, laid out the
-      # way the program expects them to be found.
-      #
-      # This step used to `Compress-Archive` the staging directory and upload
-      # that zip. It worked, and it cost everyone who took the artifact an extra
-      # unwrap: an artifact is already a zip in transport, so the download
-      # arrived as `PanDaPE-Maker-windows-x64.zip` *inside*
-      # `PanDaPE-Maker-windows-x64`, and every consumer — `gh run download`, the
-      # unpack script, a person opening the folder — had to know to go one level
-      # further before the .exe appeared. Uploading the directory instead leaves
-      # the packaging to the one layer that has to do it anyway, which is also
-      # one fewer full compression pass over 30 MB.
-      #
-      # What this does *not* do is make the artifact a plain folder: an artifact
-      # is a zip on the wire (`gh run download` extracts it, the web UI hands you
-      # the zip), and that is GitHub's format rather than ours to change.
-      # The external `PanDaPE` bundle holds a 174 MB driver archive (over
-      # GitHub's 100 MB per-file git limit), so it is not tracked in git. It is
-      # published once as a release asset under the `payload-external` tag and
-      # unpacked into `bin/data/PanDaPE` before packaging.
-      - name: Fetch external PanDaPE bundle
-        shell: pwsh
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $tmp = Join-Path $env:RUNNER_TEMP "pandape-external"
-          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-          $zip = Join-Path $tmp "PanDaPE.zip"
-          $url = "https://github.com/PanDaDaTech/PanDaPE-Maker/releases/download/payload-external/PanDaPE.zip"
-          & curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
-          if ($LASTEXITCODE -ne 0) { throw "downloading PanDaPE.zip failed with exit $LASTEXITCODE" }
-          Expand-Archive -Path $zip -DestinationPath $tmp -Force
-          $src = Join-Path $tmp "PanDaPE"
-          if (-not (Test-Path (Join-Path $src "PanDaPE.ini"))) {
-            throw "PanDaPE.zip did not unpack to a PanDaPE folder containing PanDaPE.ini"
-          }
-          New-Item -ItemType Directory -Force -Path "bin/data" | Out-Null
-          Copy-Item -Recurse -Force $src "bin/data/PanDaPE"
-
+      # Portable layout next to the executable. Single-architecture packages
+      # flatten the arch tools straight into Bin\Tools (no x64/x86 subfolder);
+      # the runtime also prefers Tools\<arch> when those subfolders exist, so a
+      # future merged x64+x86 package works without a code change. External
+      # tools live in Bin\data\PanDaPE locally and are never bundled by CI.
       - name: Package
         shell: pwsh
         run: |
-          $exe = "target/release/PanDaPE-Maker.exe"
-          if (-not (Test-Path $exe)) { throw "$exe was not produced" }
-          Write-Host ("{0} — {1:N1} MB" -f $exe, ((Get-Item $exe).Length / 1MB))
-
+          if (Test-Path "link-args-last.txt") {
+            Write-Host "=== link.exe argv (first 3 arguments) ==="
+            Get-Content "link-args-last.txt" | Select-Object -First 3
+          } else {
+            throw "link-args-last.txt missing: linker wrapper did not run"
+          }
+          $exe = "target/${{ matrix.target }}/release/PanDaPE-Maker.exe"
           $stage = "out/package"
           $payload = Join-Path $stage "Bin"
           New-Item -ItemType Directory -Force -Path $payload | Out-Null
           Copy-Item $exe $stage
           Copy-Item -Recurse -Force "bin/*" $payload
 
+          # Flatten Tools\<arch> into Tools and drop both arch subfolders.
+          $archSrc = Join-Path $payload "Tools\${{ matrix.tools_arch }}"
+          Get-ChildItem $archSrc -File | ForEach-Object { Move-Item -Force $_.FullName (Join-Path $payload "Tools") }
+          Remove-Item -Recurse -Force (Join-Path $payload "Tools\${{ matrix.tools_arch }}")
+          $other = Join-Path $payload "Tools\${{ matrix.other_tools_arch }}"
+          if (Test-Path $other) { Remove-Item -Recurse -Force $other }
+
           foreach ($required in @(
-            "data\PanDaPE\PanDaPE.ini",
             "data\启动盘 EFI 签名替换.exe",
-            "local\PanDaPE"
+            "local\PanDaPE",
+            "Tools\diskoa.exe",
+            "Tools\fbinst.exe",
+            "Tools\oscdimg.exe",
+            "Tools\qemu.exe",
+            "Pack\bootmgfw.efi",
+            "Pack\bootmgfw.efi.mui",
+            "Pack\bootmgfw_EX.efi",
+            "Pack\bootmgfw_EX.efi.mui"
           )) {
             if (-not (Test-Path (Join-Path $payload $required))) {
               throw "package payload is missing Bin\$required"
             }
           }
-
-          # Asserted here rather than discovered by whoever downloads it: the
-          # flat upload is only flat if the staging root is the artifact root.
+          foreach ($forbidden in @(
+            "Tools\PanDaPE",
+            "Pack\Store",
+            "boot\EFI",
+            "Tools\BOOTICE.exe",
+            "Tools\fatio.exe",
+            "Tools\bios.bin"
+          )) {
+            if (Test-Path (Join-Path $payload $forbidden)) {
+              throw "forbidden payload item still present: Bin\$forbidden"
+            }
+          }
+          $packFiles = @(Get-ChildItem (Join-Path $payload "Pack") -File)
+          if ($packFiles.Count -ne 4) { throw "Bin\Pack should contain exactly the 4 bootmgfw files, got $($packFiles.Count)" }
+          $grub = Get-ChildItem $payload -Recurse -File | Where-Object { $_.Name -like "*grub*" -or $_.Name -like "*bootice*" -or $_.Name -like "*fatio*" }
+          if ($grub) { throw "unexpected legacy tool/menu files in package: $($grub.FullName -join ', ')" }
           if (-not (Test-Path (Join-Path $stage "PanDaPE-Maker.exe"))) {
             throw "the staging root has no PanDaPE-Maker.exe, so the artifact would not be flat"
           }
@@ -290,11 +280,7 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: PanDaPE-Maker-windows-x64
-          # The directory, not a zip: `upload-artifact` roots the artifact at the
-          # least common ancestor of what it is given, which for a single
-          # directory is that directory — so the .exe lands at the top level
-          # instead of one archive down.
+          name: ${{ matrix.artifact }}
           path: out/package/
           if-no-files-found: error
           retention-days: 30
