@@ -1,0 +1,21 @@
+[package]
+name = "pandape-maker-core"
+description = "Device, partitioning, imaging and boot logic for PanDa PE (no UI dependencies)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# pandape-maker-core deliberately has ZERO third-party dependencies.
+#
+# Rationale: Win7 compatibility comes from the stable MSVC toolchain plus
+# YY-Thunks at link time, and zero third-party crates keeps this engine free of
+# unvetted Win8+ API imports. The whole crate is verifiable with a plain
+# `cargo test -p pandape-maker-core` on any machine (no C toolchain needed).
+[dependencies]
+
+[lib]
+name = "pandape_maker_core"
+path = "src/lib.rs"

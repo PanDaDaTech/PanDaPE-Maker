@@ -18,9 +18,8 @@
 /_*.py
 /_*.txt
 
-# PanDaPE external bundle (Drivers\Network\Network.7z alone is ~174 MB, over
-# GitHub's 100 MB blob limit). It is unpacked into Bin\data\PanDaPE by CI from
-# the `payload-external` release asset, and lives here in a local checkout.
+# PanDaPE external tools bundle, supplied locally by the user in Bin\data\PanDaPE
+# (over GitHub's 100 MB blob limit when packed); never committed to the repo.
 /bin/data/PanDaPE/
 
 # Workspace agent memory, kept local rather than shipped in the repo

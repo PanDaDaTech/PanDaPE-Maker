@@ -1,143 +1,66 @@
 # PanDa PE
 
-PanDa PE 启动盘制作工具 —— 把 U 盘或一张 ISO 变成可以引导的 WinPE 维护盘。
-
-项目已从 C++/Win32 迁移到 **Rust**：引擎（`panda-core`）与界面（`panda-app`）分离，界面用
-**CPUI** 的软件渲染后端（softbuffer，Windows 上走 GDI BitBlt）绘制，因此同一个可执行文件
-不依赖显卡驱动、也不需要 D3D 运行时。
-
-## 系统范围
-
-| 构建 | 目标三元组 | 最低系统 |
-|---|---|---|
-| 默认 / Windows 7 SP1（同一产物） | `x86_64-pc-windows-msvc` + YY-Thunks | Windows 7 SP1 |
-
-Windows 7 SP1 兼容来自 YY-Thunks（`build.rs` 通过 `YY_THUNKS_OBJ` 把 `YY_Thunks_for_Win7.obj`
-交给 MSVC `link.exe` 链接，CI 在链接后写入子系统版本 6.1，等价于 `editbin /SUBSYSTEM:WINDOWS,6.01`），
-**不使用** nightly 编译器、`x86_64-win7-windows-msvc` Tier 3 目标或 `-Z build-std`。
-
-Windows XP **不受支持**：程序启动时即检测系统版本，弹出「PanDa PE 制作工具不支持 XP 系统」，
-点击「确定」后打开官网，不会进入主界面。判定逻辑在 `panda-core::os`，由
-`os::tests::xp_and_vista_are_rejected` 与 `os::tests::the_xp_message_matches_the_approved_wording` 守住。
-
-## 架构
-
-```text
-crates/
-├── panda-core/   引擎：零第三方依赖
-└── panda-app/    CPUI 界面：只依赖 cpui 与本机引擎
-```
-
-`panda-core` **没有任何第三方依赖**，这不是洁癖而是工程约束：
-
-* 所有 Win32 入口（`user32`、`kernel32`、`setupapi`、`comdlg32` …）都在 `cfg(windows)` 模块里
-  手工声明，不引入 bindings crate；
-* 结果是整个引擎可以用一条 `cargo test -p panda-core` 在任何机器上验证，不需要 C 工具链、
-  不需要链接器，也不挑目标平台；
-* 它同时是 Windows 7 构建的可行性基础：目标平台越弱，依赖越少越好。
-
-纯逻辑部分（分区规划、命令行拼装、输出解析、色彩计算、配置读写）与平台无关，随处在任意
-宿主上编译与单测；只有真正调用 Windows API 的模块被 `cfg(windows)` 收口。
-
-### 为什么界面用软件渲染
-
-`panda-app` 使用 CPUI 自带的 CPU 软件渲染（`softbuffer`），不引入 `wgpu`：
-
-`wgpu-hal` 会静态导入 `d3d12.dll`，而 Windows 7 上不存在这个动态库，进程会在**加载期**直接
-失败 —— 这发生在任何运行时代码之前，所以「先试 GPU、失败再回退」这种策略根本来不及生效。
-纯 CPU 光栅化配合 GDI 呈现，在没有可用 GPU 或显卡驱动的机器上也能跑起来。
-
-界面图标使用 CPUI 内置矢量图标集；品牌图标由 `panda_core::icon::ico` 提取 128×128 帧转为 RGBA
-位图，保证任务栏与窗口标题栏一致。
-
-### 主题
-
-界面不硬编码任何一个十六进制色值。`panda-core::tokens` 把设计基线（Ethereal 风格）换算成
-一组令牌，`panda-app::theme::Skin` 再桥接到 CPUI 的 `Color` 与 `Theme`。改一个色相值，整窗重绘。
+PanDa PE 启动盘制作工具 —— 用 Rust + CPUI 编写的 WinPE U 盘 / ISO 制作工具，最低支持 Windows 7 SP1。
 
 ## 功能
 
-- **U 盘制作** —— 单分区 / 双分区 / 三分区 / Ventoy；引导方式（USB-HDD、ZIP、CHS、ZIP-CHS，
-  仅三分区）；文件系统随布局收敛（单分区固定 FAT32、Ventoy 固定 exFAT）
-- **EFI 证书方案** —— 默认 PCA 2011 / 仅 CA 2023 / 多证书（2011 + 2023 双启动）
-- **免格升级** —— 只替换 PE 内核，保留数据区内容；可选同时刷新外部配置
-- **还原磁盘** —— 把制作过的 U 盘恢复成单个普通卷
-- **ISO 制作** —— `oscdimg` 打包，可选 2023 证书与校验文件（SHA256 / SHA1 / MD5）
-- **本地模式** —— 给当前系统添加启动项，安装到 `%SystemDrive%\PanDaTech\PE`
-- **模拟启动** —— QEMU 验证 BIOS / UEFI (x64)
-- **Ventoy 组件更新** —— 独立的更新通道，不与普通免格升级共用流程
-- **失败诊断** —— 15 条错误码（`PD-xxxx`），每条带原因、处理建议与 Windows 错误码，可一键复制或导出日志
+- **U 盘制作**：单分区 / 双分区 / 三分区 / Ventoy，免格升级、还原磁盘；EFI 证书支持 2011、2023 或双证书；分区引擎可选自动 / `diskoa` / `diskpart`（后处理统一走 `diskoa` 与 `fbinst`，不依赖 BOOTICE / fatio）。
+- **ISO 制作**：`oscdimg` 打包，可选 2023 证书与 SHA256 / SHA1 / MD5 校验文件。
+- **本地模式**：写入系统启动项（`%SystemDrive%\PanDaTech\PE`）；证书状态由 Win32 API 内嵌读取固件 `db`/`dbx` 实现（无需 `efi_status.exe`，仅在 UEFI 且开启安全启动时显示）。
+- **模拟启动**：调用样本 QEMU-PE-Boot（`ram=<MiB> boot=bios|efi32|efi64 accel=tcg disk=<盘号>`，固件自动释放，物理盘快照保护）。
+- **自定义 PE 内核**：自定义页配置组件与菜单并写回内核；内核与 Ventoy 组件支持在线更新；失败诊断带 `PD-xxxx` 错误码。
+
+## 运行要求与 Win7 兼容
+
+- 最低 **Windows 7 SP1**，不支持 XP / Vista（启动时拦截并打开官网）；需管理员权限运行。
+- 提供 `x64`（`x86_64-pc-windows-msvc`）与 `x86`（`i686-pc-windows-msvc`）独立安装包。
+- Win7 兼容定案：**稳定版 Rust + 普通 MSVC target + YY-Thunks**（禁 nightly / `*-win7-*` 目标 / `-Z build-std`）；`YY_THUNKS_OBJ` 指向对应架构 `YY_Thunks_for_Win7.obj`。
+- 界面使用 CPUI 软件渲染（`softbuffer` + GDI BitBlt），不引入 `wgpu` / D3D12，Win7 无显卡驱动也能跑。
 
 ## 目录结构
 
 ```text
-PanDaPE-Maker/
-├── .github/workflows/
-│   ├── build.yml                 # 测试、lint、构建并打包
-│   └── win7-poc.yml              # 手工触发的 Windows 7 兼容性验证
-├── crates/
-│   ├── panda-core/
-│   │   └── src/
-│   │       ├── model.rs          # 领域枚举：布局、文件系统、证书、作业、分区
-│   │       ├── session.rs        # 界面状态机与消息
-│   │       ├── job.rs            # 作业规划与执行
-│   │       ├── partition.rs      # 分区方案（diskpart / BOOTICE / fbinst）
-│   │       ├── payload.rs        # 内置组件拷贝
-│   │       ├── ventoy.rs         # Ventoy 组件安装与升级
-│   │       ├── iso.rs            # oscdimg 打包与校验
-│   │       ├── local.rs          # 本地模式启动项注册
-│   │       ├── device.rs         # 可移动磁盘枚举
-│   │       ├── qemu.rs           # 模拟启动参数
-│   │       ├── error.rs          # 错误码目录
-│   │       ├── tokens.rs         # 设计令牌
-│   │       └── paths.rs          # Bin\ 资源定位
-│   └── panda-app/
-│       └── src/
-│           ├── main.rs           # 入口与 XP 拦截
-│           ├── app.rs            # CPUI 程序、状态桥接、后台作业线程与侧栏
-│           ├── views.rs          # 各页面、进度/完成/失败页与弹窗正文
-│           ├── kit.rs            # 间距常量与共享卡片/设置行组件
-│           ├── icons.rs          # 图标映射与品牌位图
-│           └── theme.rs          # 令牌 → CPUI 颜色、主题与字体
-├── bin/                          # 随程序分发的资源（见下）
-└── rust-toolchain.toml
+crates/
+├── pandape-maker-core/    # 引擎、分区规划、状态机、配置与固件查询（零第三方依赖）
+└── pandape-maker-gui/     # CPUI 界面（app / views / kit / icons / theme / motion）
+scripts/
+└── subset_font.py         # 按源码用到的字符重新生成内嵌字体子集
+bin/                       # 运行时资源源目录（CI 打包进 Bin\）
 ```
 
-### `bin/` 是运行时资源，不是源码
+## Bin 资源（exe 同级 `Bin\`）
 
-程序是可移植布局：`Bin\boot`、`Bin\tools`、`Bin\local`、`Bin\pack` 与外部配置文件都在
-exe 同级目录下按名字查找（`panda-core::paths`）。缺了它们，制作流程会在启动前就被拦下并报
-`PD-3002`，而不是写到一半才失败。
+- `Bin\Tools\`：单架构包内平铺 `diskoa.exe`、`fbinst.exe`、`oscdimg.exe`、`qemu.exe` 4 个工具；查找时优先 `Tools\<arch>` 再回退 `Tools\<文件名>`，兼容未来双架构合并包。
+- `Bin\Pack\`：仅 `bootmgfw.efi`、`.mui` 与 `bootmgfw_EX.efi`、`.mui` 共 4 个文件，不带 `Store` 模板或 Grub。
+- `Bin\boot\`：BIOS 引导文件，按样本原样打包。
+- `Bin\data\PanDaPE\`：外置工具目录（用户自行放入，制作时安装到数据区 `\PanDaPE`；仓库与 CI 包不携带）。
+- 缺少必需文件会在制作开始前以 `PD-3002` 拦截。
 
-## 构建
+## 配置文件 `data\config.json`
 
-需要 Rust 1.99.1（`rust-toolchain.toml` 已锁定，最低 `rust-version` 1.89）。本地直接构建不带
-YY-Thunks；设置环境变量 `YY_THUNKS_OBJ` 指向 `YY_Thunks_for_Win7.obj` 后会链接 Win7 垫片，
-再执行 `editbin /SUBSYSTEM:WINDOWS,6.01 target\release\PanDaPE-Maker.exe` 即与 CI 一致。
+- 位于 `PanDaPE-Maker.exe` 同级 `data\` 下（目录不可写时回退 `%APPDATA%\PanDaPE`）。首次启动自动生成带单行中文 `//` 注释与 UTF-8 BOM 的默认配置，已存在不覆盖。
+- 解析支持 `//` 与块注释、尾随逗号；被另存为 ANSI/GBK 时容错解码不丢配置。
+- 手改 `efiSizeMib`（2048–8192 MB，默认 2048）保存后重启生效；界面修改自动写回并保留注释。窗口为固定尺寸（无 `windowWidth`/`windowHeight`）。
+
+## 构建与 CI
 
 ```powershell
-# 引擎测试（无需任何系统组件）
-cargo test -p panda-core
-
-# 界面
-cargo build --release -p panda-app
-# → target\release\PanDaPE-Maker.exe
+cargo test -p pandape-maker-core
+cargo build --release -p pandape-maker-gui   # -> target\release\PanDaPE-Maker.exe
 ```
 
-发布产物需要带上 `bin/`，即把 `bin` 目录复制成 exe 同级的 `Bin`。
+本地要出 Win7 包：设 `YY_THUNKS_OBJ` 后构建，再执行 `editbin /SUBSYSTEM:WINDOWS,6.01 target\release\PanDaPE-Maker.exe`，并把 `bin/` 复制为 exe 同级 `Bin/`。
 
-## GitHub Actions
+GitHub Actions（`.github/workflows/build.yml`，所有 cargo 命令带 `--locked`）：
 
-`build.yml` 在每次 push、PR 与手工触发时运行：
+01、`core`：core 全目标测试、x86 target check、GUI dev 测试（`PANDAPE_SKIP_WIN7_LINK=1`）及 workspace clippy；
+02、`app`（x64 / x86）：链接 YY-Thunks 构建 release（thin LTO），写入 PE 版本 6.1，跑 `check_win7_imports.py` 审计导入表与 `Machine` 字段；
+03、打包上传 `PanDaPE-Maker-windows-x64` / `PanDaPE-Maker-windows-x86`（扁平 `Tools`、4 文件 `Pack`、无 `Config.ini`）。
 
-1. `cargo test -p panda-core --all-targets` 与 `cargo clippy`（引擎与界面）
-2. `cargo test --release -p panda-app`（跳过 YY-Thunks 链接以保留控制台测试输出）
-3. 下载 YY-Thunks v1.2.3 的 `YY-Thunks-Objs.zip`，用 `YY_THUNKS_OBJ` 执行 `cargo build --release -p panda-app`
-4. 校验 PE 可选头为 Windows 7（OS / SubsystemVersion 均为 6.1，GUI 子系统），并校验 exe 图标像素
-5. 连同 `bin/`（含外部 `PanDaPE` 资源包）打包上传 artifact
+## 维护备忘
 
-`win7-poc.yml` 为手工触发的工作流，独立构建同一套「稳定版 Rust + YY-Thunks」可执行文件（不带 174 MB 外部驱动包），
-校验 PE 头后打包上传，作为单独的 Windows 7 验证产物。
+- **字体补字**：`assets/MiSans-Medium.ttf` 为子集字体；新增界面文案后运行 `python scripts/subset_font.py` 自动补齐新字。
+- **临时调试参数**：`PanDaPE-Maker.exe --custom-preview` 直接进入自定义 UI 并跳过内核下载（不触发 aria2c），待自定义 UI 定稿后移除。
 
 ## License
 

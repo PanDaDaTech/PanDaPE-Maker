@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/panda-core", "crates/panda-app"]
+members = ["crates/pandape-maker-core", "crates/pandape-maker-gui"]
 
 [workspace.package]
 version = "0.3.0"
@@ -14,13 +14,13 @@ description = "PanDa PE boot-media maker for Windows 7 and later"
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 panic = "abort"
 strip = "symbols"
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 
-# Keep one shared target directory so `cargo test -p panda-core` and the UI
+# Keep one shared target directory so `cargo test -p pandape-maker-core` and the UI
 # build do not compile the same dependencies twice.
 [workspace.metadata]
