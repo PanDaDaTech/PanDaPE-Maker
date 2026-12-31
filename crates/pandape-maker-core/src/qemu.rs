@@ -1,21 +1,21 @@
 //! Booting the prepared drive in QEMU so the user can see it work.
 //!
-//! The bundled `Bin\Tools\qemu.exe` is the sample's custom **QEMU-PE-Boot**
-//! launcher rather than a stock `qemu-system-*` binary. Its own built-in help
-//! (`usage: qemu [options]`) accepts `key=value` options only:
+//! The bundled `Bin\Tools\qemu.exe` is liangnijian's **QEMU-PE-Boot** launcher
+//! rather than a stock `qemu-system-*` binary. It accepts `key=value` options
+//! only (`参数:` help):
 //!
 //! ```text
 //!   cpu=N, core=N      virtual CPU / core count (default 1)
 //!   ram=N              memory size in MB       (default 1024)
 //!   boot=bios|efi32|efi64
-//!   accel=tcg|whpx     (default tcg)
-//!   disk=X             physical drive number or an image file
+//!   disk=N             physical drive number (\\.\PhysicalDriveN)
 //!   part=N             partition number inside `disk=`
 //!   iso="path"         boot an ISO instead of a disk
 //! ```
 //!
-//! Passing stock QEMU flags (`-m`, `-hda`, `-bios`, `-vga`, `-L`) to this binary
-//! fails with `unknown option`. Two things make it safe and self-contained:
+//! Unknown keys (including `accel=tcg`) fail with `未知参数：<key>` and exit 1,
+//! and stock flags (`-m`, `-hda`, `-bios`, `-L`) fail as well. Two things make
+//! it safe and self-contained:
 //!
 //! * It opens physical media (`\\.\PhysicalDrive<N>`) with QEMU's
 //!   `snapshot=on,copy-on-read=on` raw overlay, so guest writes never reach
@@ -109,12 +109,11 @@ impl From<SimulationProblem> for Failure {
     }
 }
 
-/// Builds the QEMU-PE invocation (e.g. `qemu.exe ram=1024 boot=efi64 accel=tcg disk=2`).
+/// Builds the QEMU-PE invocation (e.g. `qemu.exe ram=1024 boot=efi64 disk=2`).
 ///
-/// `accel=tcg` is explicit because software emulation works out of the box on
-/// every supported Windows version (including Windows 7) without requiring the
-/// Windows Hypervisor Platform feature. QEMU-PE itself adds the snapshot disk
-/// overlay, `base=localtime` RTC, VGA display and embedded firmware.
+/// Do not pass `accel=` — liangnijian's build rejects unknown keys with exit 1
+/// and already picks the emulator backend itself. QEMU-PE adds the snapshot
+/// disk overlay, VGA display and embedded firmware.
 pub fn command(request: &SimulationRequest, qemu: &Path) -> Result<CommandSpec, SimulationProblem> {
     if request.disk_index < 0 {
         return Err(SimulationProblem::NoDisk);
@@ -129,7 +128,6 @@ pub fn command(request: &SimulationRequest, qemu: &Path) -> Result<CommandSpec, 
     Ok(CommandSpec::new(qemu).args([
         format!("ram={}", request.memory_mib),
         request.mode.option().to_string(),
-        "accel=tcg".to_string(),
         format!("disk={}", request.disk_index),
     ]))
 }
@@ -157,7 +155,7 @@ mod tests {
         let spec = command(&request, &existing_program()).unwrap();
         let args = args_of(&spec);
 
-        assert_eq!(args, ["ram=1024", "boot=bios", "accel=tcg", "disk=1"]);
+        assert_eq!(args, ["ram=1024", "boot=bios", "disk=1"]);
     }
 
     #[test]
@@ -165,7 +163,8 @@ mod tests {
         for (mode, expected) in [(BootMode::Uefi64, "boot=efi64"), (BootMode::Uefi32, "boot=efi32")] {
             let request = SimulationRequest::new(0, mode);
             let args = args_of(&command(&request, &existing_program()).unwrap());
-            assert_eq!(args, ["ram=1024", expected, "accel=tcg", "disk=0"]);
+            assert_eq!(args, ["ram=1024", expected, "disk=0"]);
+            assert!(!args.iter().any(|a| a.starts_with("accel=")));
             assert!(!args.iter().any(|a| a == "-bios" || a == "-hda" || a == "-L"));
         }
     }
@@ -176,7 +175,7 @@ mod tests {
         request.memory_mib = 2048;
         let args = args_of(&command(&request, &existing_program()).unwrap());
         assert_eq!(args[0], "ram=2048");
-        assert_eq!(args[3], "disk=2");
+        assert_eq!(args[2], "disk=2");
     }
 
     #[test]
