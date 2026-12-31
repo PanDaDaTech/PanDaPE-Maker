@@ -246,6 +246,13 @@ jobs:
             "Tools\fbinst.exe",
             "Tools\oscdimg.exe",
             "Tools\qemu.exe",
+            "Tools\wimlib-imagex.exe",
+            "Tools\libwim-15.dll",
+            "Tools\ru.exe",
+            "Tools\DriverIndexer.exe",
+            "Tools\Licenses\wimlib-COPYING.LGPL.txt",
+            "Tools\Licenses\Sysinternals-Eula.txt",
+            "Tools\Licenses\DriverIndexer-GPL-3.0.txt",
             "Pack\bootmgfw.efi",
             "Pack\bootmgfw.efi.mui",
             "Pack\bootmgfw_EX.efi",
@@ -271,6 +278,11 @@ jobs:
           if ($packFiles.Count -ne 4) { throw "Bin\Pack should contain exactly the 4 bootmgfw files, got $($packFiles.Count)" }
           $grub = Get-ChildItem $payload -Recurse -File | Where-Object { $_.Name -like "*grub*" -or $_.Name -like "*bootice*" -or $_.Name -like "*fatio*" }
           if ($grub) { throw "unexpected legacy tool/menu files in package: $($grub.FullName -join ', ')" }
+          # Smoke-test the flattened custom-kernel helpers in place (next to libwim).
+          & (Join-Path $payload "Tools\wimlib-imagex.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "bundled wimlib-imagex failed to run" }
+          & (Join-Path $payload "Tools\DriverIndexer.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "bundled DriverIndexer failed to run" }
           if (-not (Test-Path (Join-Path $stage "PanDaPE-Maker.exe"))) {
             throw "the staging root has no PanDaPE-Maker.exe, so the artifact would not be flat"
           }

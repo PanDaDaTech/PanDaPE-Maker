@@ -882,7 +882,11 @@ pub fn write(write: &Write, custom: &Custom, report: Reporter<'_>) -> Result<Pat
             if path.is_file() {
                 if let Some(ext) = path.extension() {
                     let ext = ext.to_string_lossy().to_ascii_lowercase();
-                    if matches!(ext.as_str(), "log" | "log1" | "log2" | "log3") {
+                    // ru.exe -h leaves .LOG* plus .TM.blf / .regtrans-ms beside the hive.
+                    if matches!(
+                        ext.as_str(),
+                        "log" | "log1" | "log2" | "log3" | "blf" | "regtrans-ms"
+                    ) {
                         let _ = fs::remove_file(&path);
                     }
                 }
