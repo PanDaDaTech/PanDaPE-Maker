@@ -437,6 +437,11 @@ pub fn decode_console(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
+    // Rust helpers (`DriverIndexer`, `wimlib`) emit UTF-8; GBK decoding it as OEM
+    // code page would produce mojibake without failing. Pure ASCII matches both.
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
     decode_with(CP_OEMCP, bytes)
         .or_else(|| decode_with(CP_ACP, bytes))
         .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())

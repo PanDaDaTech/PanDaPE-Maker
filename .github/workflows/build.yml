@@ -252,6 +252,8 @@ jobs:
             "Tools\libwim-15.dll",
             "Tools\ru.exe",
             "Tools\DriverIndexer.exe",
+            "Tools\7za.exe",
+            "Tools\Licenses\7-Zip-License.txt",
             "Components\PowerShell\pwsh.exe",
             "Components\PowerShell\System.Management.Automation.dll",
             "Tools\Licenses\wimlib-COPYING.LGPL.txt",

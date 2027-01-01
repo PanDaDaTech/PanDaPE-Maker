@@ -1673,15 +1673,21 @@ fn custom_registry(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
 }
 
 fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
+    use pandape_maker_core::driver_backup::{group_classes, size_text};
+
     let c = &app.session.custom;
+    let s = &app.session;
     let prefs = &app.session.prefs;
 
     ui.container(Style::row().w_fill().items_center().gap(10)).children(|ui| {
+        if kit::action(ui, "添加驱动包", Some(Glyph::FolderUp), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+            out.push(Action::AddDriverPacks);
+        }
         if kit::action(ui, "内置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::RevealPath(app.session.store.directory().join("drivers").join("builtin")));
+            out.push(Action::RevealPath(s.store.directory().join("drivers").join("builtin")));
         }
         if kit::action(ui, "外置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::RevealPath(app.session.store.directory().join("drivers").join("external")));
+            out.push(Action::RevealPath(s.store.directory().join("drivers").join("external")));
         }
         ui.spacer();
         if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
@@ -1691,10 +1697,10 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
 
     kit::section(ui, "内置驱动包", skin);
     kit::card(ui, skin).children(|ui| {
-        let packs = &app.session.custom_builtin_packs;
+        let packs = &s.custom_builtin_packs;
         if packs.is_empty() {
             ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
-                ui.text("data\\drivers\\builtin 暂无驱动包，放入 .7z 等包后点刷新（用 DriverIndexer 打进内核）")
+                ui.text("data\\drivers\\builtin 暂无驱动包（放入 7z/zip/cab/rar 或含 INF 的文件夹自动识别）")
                     .text_size(12)
                     .text_color(skin.t50())
                     .truncate();
@@ -1705,7 +1711,8 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
                     kit::divider(ui, skin);
                 }
                 let on = !c.disabled_builtin_drivers.contains(&item.name);
-                let desc = format!("{} · DriverIndexer 打进内核", item.size_label());
+                let kind = if item.is_dir { "驱动文件夹" } else { "压缩包" };
+                let desc = format!("{} · {} · 打进内核", item.size_label(), kind);
                 kit::toggle_row(
                     ui,
                     Some(Glyph::Drive),
@@ -1722,7 +1729,7 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
 
     kit::section(ui, "外置驱动包", skin);
     kit::card(ui, skin).children(|ui| {
-        let packs = &app.session.custom_external_packs;
+        let packs = &s.custom_external_packs;
         if packs.is_empty() {
             ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
                 ui.text("data\\drivers\\external 暂无驱动包，制作时原包拷入外置 PanDaPE\\Drivers")
@@ -1736,7 +1743,8 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
                     kit::divider(ui, skin);
                 }
                 let on = !prefs.external_drivers_off.split(';').any(|off| off.trim() == item.name);
-                let desc = format!("{} · 原包拷入外置 Drivers，进 PE 后由驱动工具加载", item.size_label());
+                let kind = if item.is_dir { "驱动文件夹" } else { "压缩包" };
+                let desc = format!("{} · {} · 拷入外置 Drivers", item.size_label(), kind);
                 kit::toggle_row(
                     ui,
                     Some(Glyph::Usb),
@@ -1749,6 +1757,89 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
                 );
             }
         }
+    });
+
+    kit::section(ui, "本机驱动备份", skin);
+    kit::card(ui, skin).children(|ui| {
+        if s.driver_backup_running {
+            ui.container(Style::column().w_fill().gap(10)).children(|ui| {
+                ui.container(Style::row().w_fill().items_center().gap(12)).children(|ui| {
+                    ui.text(s.driver_backup_stage.clone()).text_size(13).text_color(skin.t60()).w_fill().truncate();
+                    ui.text(format!("{}%", (s.driver_backup_percent * 100.0).round() as i32))
+                        .text_size(14)
+                        .text_color(skin.primary());
+                });
+                kit::progress(ui, s.driver_backup_percent, skin);
+            });
+            return;
+        }
+
+        if s.host_drivers_loading {
+            ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
+                ui.text("正在读取本机驱动列表（约 10–15 秒）…").text_size(12).text_color(skin.t50());
+            });
+            return;
+        }
+
+        let groups = group_classes(&s.host_drivers);
+        if groups.is_empty() {
+            let desc = s
+                .host_drivers_error
+                .as_deref()
+                .unwrap_or("列出当前系统驱动供按类别勾选导出（只读，不修改系统）");
+            kit::setting_row(ui, Some(Glyph::Drive), "本机驱动列表", desc, skin, |ui| {
+                if kit::action(ui, "读取驱动列表", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                    out.push(Action::Core(Core::LoadHostDrivers));
+                }
+            });
+            return;
+        }
+
+        kit::toggle_row(
+            ui,
+            Some(Glyph::Drive),
+            "显示内置驱动",
+            "同时列出 Windows 自带驱动并重新读取列表",
+            c.backup_include_system,
+            skin,
+            out,
+            |_| Action::Core(Core::EditCustom(CustomEdit::ToggleBackupIncludeSystem)),
+        );
+        kit::divider(ui, skin);
+
+        let mut selected_groups = 0usize;
+        for (i, g) in groups.iter().enumerate() {
+            let on = !s.backup_unselected_classes.contains(&g.class_name);
+            if on {
+                selected_groups += 1;
+            }
+            if i > 0 {
+                kit::divider(ui, skin);
+            }
+            let desc = format!("{} 个驱动 · {}", g.count, size_text(g.bytes));
+            kit::toggle_row(ui, Some(Glyph::Drive), &g.class_desc, &desc, on, skin, out, move |_| {
+                Action::Core(Core::ToggleDriverBackupClass(g.class_name.clone()))
+            });
+        }
+
+        kit::divider(ui, skin);
+        let all_selected = selected_groups == groups.len();
+        ui.container(Style::row().w_fill().items_center().gap(10)).children(|ui| {
+            ui.text(format!("已选 {selected_groups} / {} 类 · 导出 7z 到内置目录", groups.len()))
+                .text_size(12)
+                .text_color(skin.t60())
+                .w_fill()
+                .truncate();
+            if kit::action(ui, if all_selected { "取消全选" } else { "全选" }, None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::Core(Core::SelectAllDriverClasses(!all_selected)));
+            }
+            if kit::action(ui, "重新读取", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::Core(Core::LoadHostDrivers));
+            }
+            if kit::action(ui, "导出驱动", Some(Glyph::Export), BtnKind::Primary, BtnWidth::Shrink, selected_groups > 0, skin) {
+                out.push(Action::Core(Core::ExportHostDrivers));
+            }
+        });
     });
 }
 

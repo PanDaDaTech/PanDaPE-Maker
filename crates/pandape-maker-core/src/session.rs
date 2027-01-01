@@ -407,6 +407,15 @@ pub enum Message {
     CopyErrorCode,
     RevealSavedLogDir,
 
+    // 本机驱动备份（参考 Dism++ 驱动管理）
+    LoadHostDrivers,
+    HostDriversLoaded(Result<Vec<crate::driver_backup::HostDriver>, String>),
+    ToggleDriverBackupClass(String),
+    SelectAllDriverClasses(bool),
+    ExportHostDrivers,
+    DriverBackupProgress { percent: f32, remaining: String },
+    DriverBackupDone(Result<usize, String>),
+
     DismissToast,
     /// Take up a notice's offer: apply its filter action if it has one, clear
     /// the notice and switch straight to the related Tab (`U 盘制作` for
@@ -446,6 +455,10 @@ pub enum Effect {
     Taskbar(TaskbarState),
     /// Raise a notification outside the window, reporting how a job ended.
     Notify(NativeNotice),
+    /// Background thread: read host driver list (`DriverIndexer list`).
+    LoadHostDrivers { include_system: bool },
+    /// Background thread: export selected classes to `.7z` packs in `dest_dir`.
+    ExportHostDrivers { class_names: Vec<String>, include_system: bool, dest_dir: PathBuf },
     Minimize,
     Close,
 }
@@ -587,6 +600,15 @@ pub struct Session {
     pub builtin_kernel_present: bool,
     /// 最近一次成功保存到 `data\wim` 的自定义内核文件名。
     pub last_custom_saved: Option<String>,
+    /// 本机驱动备份页读取到的驱动列表（默认第三方驱动）。
+    pub host_drivers: Vec<crate::driver_backup::HostDriver>,
+    pub host_drivers_loading: bool,
+    pub host_drivers_error: Option<String>,
+    /// 本机驱动备份中被取消勾选的英文类别名（`class_name`），默认全选。
+    pub backup_unselected_classes: Vec<String>,
+    pub driver_backup_running: bool,
+    pub driver_backup_percent: f32,
+    pub driver_backup_stage: String,
 }
 
 /// A drive as the arrival check remembers it.
@@ -654,6 +676,13 @@ impl Session {
             custom_wims: Vec::new(),
             builtin_kernel_present: true,
             last_custom_saved: None,
+            host_drivers: Vec::new(),
+            host_drivers_loading: false,
+            host_drivers_error: None,
+            backup_unselected_classes: Vec::new(),
+            driver_backup_running: false,
+            driver_backup_percent: 0.0,
+            driver_backup_stage: String::new(),
         };
         session.refresh_custom_snapshot();
         session
@@ -670,6 +699,15 @@ impl Session {
         self.custom_external_packs =
             crate::custom::scan_driver_packs(&dir.join("drivers").join("external"));
         self.custom_wims = list_wims_in(&dir.join("wim"));
+    }
+
+    /// 驱动目录是否有快照外的新增/删除/大小变化（供驱动页 1 秒自动识别）。
+    pub fn custom_driver_dirs_dirty(&self) -> bool {
+        crate::driver_backup::driver_dirs_dirty(
+            self.store.directory(),
+            &self.custom_builtin_packs,
+            &self.custom_external_packs,
+        )
     }
 
     // --- derived view state -------------------------------------------------
@@ -1546,9 +1584,14 @@ impl Session {
                 vec![Effect::Run(JobKind::Customize)]
             }
             Message::EditCustom(edit) => {
+                let reload_drivers = matches!(edit, crate::custom::Edit::ToggleBackupIncludeSystem);
                 self.custom.apply(edit);
                 let _ = self.custom.save(self.store.directory());
-                Vec::new()
+                if reload_drivers {
+                    self.update(Message::LoadHostDrivers)
+                } else {
+                    Vec::new()
+                }
             }
             Message::ResetCustom => {
                 self.custom = crate::custom::Custom::default();
@@ -1640,6 +1683,98 @@ impl Session {
                 let mut effects = self.update(Message::Succeeded);
                 effects.push(Effect::SavePreferences);
                 effects
+            }
+
+            Message::LoadHostDrivers => {
+                if self.host_drivers_loading || self.driver_backup_running {
+                    return Vec::new();
+                }
+                self.host_drivers_loading = true;
+                self.host_drivers_error = None;
+                vec![Effect::LoadHostDrivers { include_system: self.custom.backup_include_system }]
+            }
+            Message::HostDriversLoaded(result) => {
+                self.host_drivers_loading = false;
+                match result {
+                    Ok(list) => {
+                        self.host_drivers_error = None;
+                        self.host_drivers = list;
+                    }
+                    Err(err) => {
+                        self.host_drivers.clear();
+                        self.host_drivers_error = Some(err.clone());
+                        self.raise(ToastKind::General, format!("读取驱动列表失败：{err}"), true, None);
+                    }
+                }
+                Vec::new()
+            }
+            Message::ToggleDriverBackupClass(name) => {
+                if let Some(pos) = self.backup_unselected_classes.iter().position(|c| c == &name) {
+                    self.backup_unselected_classes.remove(pos);
+                } else {
+                    self.backup_unselected_classes.push(name);
+                }
+                Vec::new()
+            }
+            Message::SelectAllDriverClasses(select) => {
+                if select {
+                    self.backup_unselected_classes.clear();
+                } else {
+                    self.backup_unselected_classes =
+                        crate::driver_backup::group_classes(&self.host_drivers)
+                            .into_iter()
+                            .map(|g| g.class_name)
+                            .collect();
+                }
+                Vec::new()
+            }
+            Message::ExportHostDrivers => {
+                if self.driver_backup_running || self.host_drivers_loading {
+                    return Vec::new();
+                }
+                let class_names: Vec<String> = crate::driver_backup::group_classes(&self.host_drivers)
+                    .into_iter()
+                    .filter(|g| !self.backup_unselected_classes.contains(&g.class_name))
+                    .map(|g| g.class_name)
+                    .collect();
+                if class_names.is_empty() {
+                    self.raise(ToastKind::General, "请先勾选要导出的驱动类别".to_string(), true, None);
+                    return Vec::new();
+                }
+                self.driver_backup_running = true;
+                self.driver_backup_percent = 0.02;
+                self.driver_backup_stage = "正在准备导出驱动…".to_string();
+                let dest_dir = self.store.directory().join("drivers").join("builtin");
+                vec![Effect::ExportHostDrivers {
+                    class_names,
+                    include_system: self.custom.backup_include_system,
+                    dest_dir,
+                }]
+            }
+            Message::DriverBackupProgress { percent, remaining } => {
+                self.driver_backup_percent = percent.clamp(0.0, 1.0);
+                self.driver_backup_stage = remaining;
+                vec![Effect::Taskbar(TaskbarState::Running { percent: self.driver_backup_percent })]
+            }
+            Message::DriverBackupDone(result) => {
+                self.driver_backup_running = false;
+                match result {
+                    Ok(count) => {
+                        self.driver_backup_percent = 1.0;
+                        self.driver_backup_stage = "完成".to_string();
+                        self.refresh_custom_snapshot();
+                        self.raise(
+                            ToastKind::General,
+                            format!("已导出 {count} 个 7z 驱动包到内置目录"),
+                            false,
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        self.raise(ToastKind::General, format!("驱动备份失败：{err}"), true, None);
+                    }
+                }
+                vec![Effect::Taskbar(TaskbarState::Clear)]
             }
 
             Message::DismissToast => {

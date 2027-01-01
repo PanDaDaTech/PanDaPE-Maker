@@ -49,6 +49,7 @@ pub mod signature;
 // --- Task builders (pure: they produce plans, they do not execute) ---------
 
 pub mod custom;
+pub mod driver_backup;
 pub mod iso;
 pub mod kernel;
 pub mod job;

@@ -48,6 +48,7 @@ pub enum Action {
     CustomView(CustomView),
     SaveCustomKernel,
     RevealPath(std::path::PathBuf),
+    AddDriverPacks,
     ToggleSettingsAdvanced,
     BrowseIso,
     OpenUpdate,
@@ -449,7 +450,7 @@ impl PanDaPeApp {
     }
 
     fn dispatch_core(&mut self, msg: Core, waker: &Waker) {
-        let is_progress = matches!(msg, Core::Progress { .. });
+        let is_progress = matches!(msg, Core::Progress { .. } | Core::DriverBackupProgress { .. });
         let effects = self.session.update(msg);
         if !is_progress {
             self.session.builtin_kernel_present = paths::boot_wim().is_file();
@@ -496,6 +497,37 @@ impl PanDaPeApp {
                     thread::spawn(move || {
                         let report = pandape_maker_core::signature::run();
                         if tx.send(Core::SignatureReported(Box::new(report))).is_ok() {
+                            waker.wake();
+                        }
+                    });
+                }
+                Effect::LoadHostDrivers { include_system } => {
+                    let tx = self.tx.clone();
+                    let waker = waker.clone();
+                    thread::spawn(move || {
+                        let result = pandape_maker_core::driver_backup::list_system_drivers(include_system);
+                        if tx.send(Core::HostDriversLoaded(result)).is_ok() {
+                            waker.wake();
+                        }
+                    });
+                }
+                Effect::ExportHostDrivers { class_names, include_system, dest_dir } => {
+                    let tx = self.tx.clone();
+                    let waker = waker.clone();
+                    thread::spawn(move || {
+                        let tx_p = tx.clone();
+                        let waker_p = waker.clone();
+                        let mut report = move |p: pandape_maker_core::job::Progress| {
+                            let _ = tx_p.send(Core::DriverBackupProgress { percent: p.percent, remaining: p.caption });
+                            waker_p.wake();
+                        };
+                        let result = pandape_maker_core::driver_backup::export_to_7z(
+                            &class_names,
+                            include_system,
+                            &dest_dir,
+                            &mut report,
+                        );
+                        if tx.send(Core::DriverBackupDone(result)).is_ok() {
                             waker.wake();
                         }
                     });
@@ -677,6 +709,20 @@ impl PanDaPeApp {
                     }
                 }
             }
+            Action::AddDriverPacks => {
+                let picked = native_dialog::open_driver_packs("添加驱动包到内置目录");
+                if !picked.is_empty() {
+                    let dest = self.session.store.directory().join("drivers").join("builtin");
+                    match pandape_maker_core::driver_backup::copy_driver_sources(&picked, &dest) {
+                        Ok(n) if n > 0 => {
+                            self.session.refresh_custom_snapshot();
+                            self.toast(format!("已添加 {n} 个驱动包到内置目录"), false);
+                        }
+                        Ok(_) => self.toast("请选择 .7z/.zip/.cab/.rar 压缩包或含 INF 的驱动文件夹", true),
+                        Err(err) => self.toast(format!("添加驱动失败：{err}"), true),
+                    }
+                }
+            }
             Action::ToggleSettingsAdvanced => {
                 self.settings_advanced_open = !self.settings_advanced_open;
             }
@@ -756,6 +802,21 @@ impl PanDaPeApp {
 
         if now.duration_since(self.last_tick) >= Duration::from_secs(1) {
             self.last_tick = now;
+            // 驱动页：自动加载本机驱动列表（首次）并自动识别目录里新放入/删掉的驱动包。
+            let need_list = self.custom_view == CustomView::Drivers
+                && !self.session.host_drivers_loading
+                && !self.session.driver_backup_running
+                && self.session.host_drivers.is_empty()
+                && self.session.host_drivers_error.is_none();
+            if need_list {
+                self.dispatch_core(Core::LoadHostDrivers, waker);
+            }
+            let dirs_dirty = self.custom_view == CustomView::Drivers
+                && !self.session.driver_backup_running
+                && self.session.custom_driver_dirs_dirty();
+            if dirs_dirty {
+                self.dispatch_core(Core::RefreshCustomFiles, waker);
+            }
             let waiting = self
                 .session
                 .dialog

@@ -92,6 +92,7 @@ struct OpenFileNameW {
 #[link(name = "comdlg32")]
 extern "system" {
     fn GetSaveFileNameW(ofn: *mut OpenFileNameW) -> i32;
+    fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
 }
 
 #[link(name = "user32")]
@@ -182,4 +183,74 @@ pub fn save_file(
     }
 
     Some(PathBuf::from(OsString::from_wide(&file[..length])))
+}
+
+const OFN_ALLOWMULTISELECT: u32 = 0x0000_0200;
+const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+
+/// Multi-select open dialog for driver archives (`*.7z;*.zip;*.cab;*.rar`).
+/// Returns an empty vector when the user cancels. Handles both single-selection
+/// (`full_path\0`) and multi-selection (`dir\0name1\0name2\0\0`) return shapes.
+pub fn open_driver_packs(title: &str) -> Vec<PathBuf> {
+    let mut filter: Vec<u16> = Vec::new();
+    filter.extend("驱动压缩包".encode_utf16());
+    filter.push(0);
+    filter.extend("*.7z;*.zip;*.cab;*.rar".encode_utf16());
+    filter.push(0);
+    filter.push(0);
+
+    let mut file: Vec<u16> = vec![0; 65536];
+    let title = wide(title);
+    let def_ext = wide("7z");
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: unsafe { GetActiveWindow() },
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file.as_mut_ptr(),
+        n_max_file: file.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null_mut(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let accepted = unsafe { GetOpenFileNameW(&mut ofn) };
+    if accepted == 0 {
+        return Vec::new();
+    }
+
+    // Extract NUL-separated strings up to the first double-NUL terminator.
+    let mut parts: Vec<&[u16]> = Vec::new();
+    let mut start = 0usize;
+    while start < file.len() {
+        let Some(end) = file[start..].iter().position(|u| *u == 0) else { break };
+        let slice = &file[start..start + end];
+        if slice.is_empty() {
+            break;
+        }
+        parts.push(slice);
+        start += end + 1;
+    }
+    match parts.len() {
+        0 => Vec::new(),
+        1 => vec![PathBuf::from(OsString::from_wide(parts[0]))],
+        _ => {
+            let dir = PathBuf::from(OsString::from_wide(parts[0]));
+            parts[1..].iter().map(|name| dir.join(OsString::from_wide(name))).collect()
+        }
+    }
 }
