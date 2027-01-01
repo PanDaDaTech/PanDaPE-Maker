@@ -106,6 +106,11 @@ pub fn pack_dir() -> PathBuf {
     bin_dir().join("Pack")
 }
 
+/// `Bin\Components\PowerShell` — bundled PS7 payload root (contains `pwsh.exe`).
+pub fn ps7_payload_dir() -> PathBuf {
+    bin_dir().join("Components").join("PowerShell")
+}
+
 /// `Bin\ventoy` — the Ventoy package the user drops in to enable Ventoy mode.
 pub fn ventoy_dir() -> PathBuf {
     bin_dir().join("ventoy")

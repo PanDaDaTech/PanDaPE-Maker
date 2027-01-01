@@ -250,6 +250,8 @@ jobs:
             "Tools\libwim-15.dll",
             "Tools\ru.exe",
             "Tools\DriverIndexer.exe",
+            "Components\PowerShell\pwsh.exe",
+            "Components\PowerShell\System.Management.Automation.dll",
             "Tools\Licenses\wimlib-COPYING.LGPL.txt",
             "Tools\Licenses\Sysinternals-Eula.txt",
             "Tools\Licenses\DriverIndexer-GPL-3.0.txt",

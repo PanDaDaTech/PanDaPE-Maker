@@ -1482,7 +1482,7 @@ fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Acti
 
     kit::card(ui, skin).children(|ui| {
         kit::section(ui, "组件写入内核", skin);
-        component_row(ui, "PowerShell 7", "拷入 Program Files\\PowerShell\\7", c.ps, &c.ps_dir, 0, skin, out);
+        component_row(ui, "PowerShell 7", "拷入 Program Files\\PowerShell（含注册表关联）", c.ps, &c.ps_dir, 0, skin, out);
         kit::divider(ui, skin);
         component_row(ui, "HRime 输入法", "拷入 PanDaPE\\HRime", c.ime, &c.ime_dir, 1, skin, out);
         kit::divider(ui, skin);
@@ -1552,7 +1552,11 @@ fn component_row(
         1 => Glyph::Type,
         _ => Glyph::Keyboard,
     };
-    let exists = !dir.trim().is_empty() && std::path::Path::new(dir.trim()).is_dir();
+    let exists = if which == 0 {
+        custom::ps_source_dir(dir).is_dir()
+    } else {
+        !dir.trim().is_empty() && std::path::Path::new(dir.trim()).is_dir()
+    };
     let desc = if on && !exists {
         "源目录不存在，保存时将跳过".to_string()
     } else {

@@ -38,7 +38,7 @@ pub struct Custom {
     pub taskbar_centered: bool,
     /// 锁定任务栏（`TaskbarSizeMove`）。
     pub taskbar_locked: bool,
-    /// 拷入 PowerShell 7 目录（源目录为 `ps_dir`）。
+    /// 拷入 PS7 目录并导入内嵌关联注册表（`ps_dir` 留空时用 `Bin\Components\PowerShell`）。
     pub ps: bool,
     pub ps_dir: String,
     /// 拷入 HRime 输入法目录。
@@ -282,6 +282,8 @@ impl FileItem {
 
 const EMBEDDED_REG_NAME: &str = "01-PanDaPE-Custom.reg";
 const EMBEDDED_REG_BYTES: &[u8] = include_bytes!("../assets/reg/01-PanDaPE-Custom.reg");
+/// 绑定 PS7 开关的内嵌关联注册表（源文件使用 `PE_SW` 占位根，导入时映射到 `map.software`）。
+const PS7_REG_BYTES: &[u8] = include_bytes!("../assets/reg/Pwsh7PE-offline.reg");
 
 /// 确保 `data\reg` 存在；目录里没有任何 `.reg` 时释放内嵌默认文件兜底。
 pub fn ensure_reg_dir(store_dir: &Path) -> io::Result<()> {
@@ -515,9 +517,16 @@ pub fn retarget_section_line(line: &str, map: &HiveRoots) -> Option<String> {
         ("", inner)
     };
 
-    if let Some(tail) =
-        match_hive_prefix(key_path, &["HKEY_LOCAL_MACHINE\\SOFTWARE", "HKLM\\SOFTWARE"])
-    {
+    // `PE_SW` is the PE SOFTWARE root placeholder; unify it onto our mounted SOFTWARE hive.
+    if let Some(tail) = match_hive_prefix(
+        key_path,
+        &[
+            "HKEY_LOCAL_MACHINE\\SOFTWARE",
+            "HKLM\\SOFTWARE",
+            "HKEY_LOCAL_MACHINE\\PE_SW",
+            "HKLM\\PE_SW",
+        ],
+    ) {
         return Some(format!("[{delete_marker}{}{tail}]", map.software));
     }
     if let Some(tail) =
@@ -720,27 +729,52 @@ pub fn blocker(write: &Write, custom: &Custom) -> Option<Failure> {
     None
 }
 
+/// PS7 source directory: explicit `ps_dir` override, else bundled `Bin\Components\PowerShell`.
+pub fn ps_source_dir(ps_dir: &str) -> PathBuf {
+    let trimmed = ps_dir.trim();
+    if trimmed.is_empty() {
+        crate::paths::ps7_payload_dir()
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
 fn selected_component_dirs(custom: &Custom) -> Vec<(String, PathBuf, PathBuf)> {
     let groups = [
-        (custom.ps, custom.ps_dir.trim(), r"Program Files\PowerShell\7"),
-        (custom.ime, custom.ime_dir.trim(), r"PanDaPE\HRime"),
-        (custom.keyboard, custom.kbd_dir.trim(), r"PanDaPE\HKeyboard"),
+        (
+            custom.ps,
+            ps_source_dir(&custom.ps_dir),
+            r"Program Files\PowerShell",
+            "PowerShell 7",
+        ),
+        (
+            custom.ime,
+            PathBuf::from(custom.ime_dir.trim()),
+            r"PanDaPE\HRime",
+            "HRime 输入法",
+        ),
+        (
+            custom.keyboard,
+            PathBuf::from(custom.kbd_dir.trim()),
+            r"PanDaPE\HKeyboard",
+            "屏幕键盘",
+        ),
     ];
     groups
-        .iter()
-        .filter(|(on, dir, _)| *on && !dir.is_empty())
-        .map(|(_, dir, target)| ((*dir).to_string(), PathBuf::from(dir), PathBuf::from(target)))
+        .into_iter()
+        .filter(|(on, src, _, _)| *on && !src.as_os_str().is_empty())
+        .map(|(_, src, dst, label)| (label.to_string(), src, PathBuf::from(dst)))
         .collect()
 }
 
 /// Returns `(enabled, on_disk_exists)` for each component source folder (UI hints).
 pub fn component_source_status(custom: &Custom) -> [(bool, bool); 3] {
-    let pairs = [
-        (custom.ps, custom.ps_dir.trim()),
-        (custom.ime, custom.ime_dir.trim()),
-        (custom.keyboard, custom.kbd_dir.trim()),
+    let dirs = [
+        (custom.ps, ps_source_dir(&custom.ps_dir)),
+        (custom.ime, PathBuf::from(custom.ime_dir.trim())),
+        (custom.keyboard, PathBuf::from(custom.kbd_dir.trim())),
     ];
-    pairs.map(|(on, dir)| (on, !dir.is_empty() && Path::new(dir).is_dir()))
+    dirs.map(|(on, dir)| (on, !dir.as_os_str().is_empty() && dir.is_dir()))
 }
 
 pub fn selected_builtin_drivers(custom: &Custom) -> Vec<PathBuf> {
@@ -1034,6 +1068,19 @@ fn build_unpacked(
         )?;
     }
 
+    if custom.ps {
+        report(Progress::new("导入 PS7 关联注册表", 0.5));
+        let ps_prepared = prepare_reg_import(&decode_reg_bytes(PS7_REG_BYTES), &map);
+        let ps_path = side.join("ps7-offline.reg");
+        write_utf16le_reg(&ps_path, &ps_prepared)
+            .map_err(|err| failure("PD-6004", format!("写入 PS7 注册表失败：{err}")))?;
+        run_checked(
+            &CommandSpec::new(reg_command()).arg("import").arg(&ps_path),
+            "PD-6004",
+            "导入 PS7 关联注册表",
+        )?;
+    }
+
     report(Progress::new("写入界面外观注册表", 0.52));
     let ui_reg = build_ui_tweaks_reg(custom, &map);
     let ui_path = side.join("ui-tweaks.reg");
@@ -1242,6 +1289,15 @@ mod tests {
             retarget_section_line(r"[HKCR\.txt]", &map).unwrap(),
             r"[HKLM\Tmp_SOFTWARE\Classes\.txt]"
         );
+        assert_eq!(
+            retarget_section_line(r"[HKEY_LOCAL_MACHINE\PE_SW\Classes\.ps1]", &map).unwrap(),
+            r"[HKLM\Tmp_SOFTWARE\Classes\.ps1]"
+        );
+        assert_eq!(
+            retarget_section_line(r"[HKLM\PE_SW\Microsoft\Windows]", &map).unwrap(),
+            r"[HKLM\Tmp_SOFTWARE\Microsoft\Windows]"
+        );
+        assert!(retarget_section_line(r"[HKLM\PE_SW2\Foo]", &map).is_none());
         assert!(retarget_section_line(r"[HKLM\SOFTWARE2\Foo]", &map).is_none());
         assert!(retarget_section_line(r"[HKLM\HARDWARE\DESCRIPTION]", &map).is_none());
         assert!(retarget_section_line(r"  ; [HKLM\SOFTWARE\Comment]", &map).is_none());
@@ -1287,6 +1343,40 @@ mod tests {
         assert!(off.contains("\"TaskbarAl\"=dword:00000000"));
         assert!(off.contains("\"TaskbarSizeMove\"=dword:00000001"));
         assert!(!off.contains("HKEY_CURRENT_USER"));
+    }
+
+    #[test]
+    fn ps7_embedded_reg_targets_powershell_root_and_maps_all_pe_sw_sections() {
+        let map = HiveRoots::under("HKLM");
+        let decoded = decode_reg_bytes(PS7_REG_BYTES);
+        let out = prepare_reg_import(&decoded, &map);
+        assert!(!out.contains("PE_SW"), "no PE_SW placeholder may survive: {out}");
+        assert!(
+            out.contains(r"[HKLM\Tmp_SOFTWARE\Classes\Pwsh.ScriptFile]"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                r"[HKLM\Tmp_SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe]"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"X:\\Program Files\\PowerShell\\pwsh.exe"#),
+            "{out}"
+        );
+
+        let mut c = Custom::default();
+        c.ps = true;
+        let dirs = selected_component_dirs(&c);
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0].1, crate::paths::ps7_payload_dir());
+        assert_eq!(dirs[0].2, PathBuf::from(r"Program Files\PowerShell"));
+        assert!(!dirs[0].2.ends_with("7"));
+
+        c.ps_dir = r"D:\custom\ps".into();
+        let dirs = selected_component_dirs(&c);
+        assert_eq!(dirs[0].1, PathBuf::from(r"D:\custom\ps"));
     }
 
     #[test]
