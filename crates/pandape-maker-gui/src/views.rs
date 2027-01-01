@@ -1423,8 +1423,6 @@ fn kernel_source_section(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mu
 // ---------------------------------------------------------------------------
 
 const COMPONENT_INPUT_W: f32 = 220.0;
-const CUSTOM_CARD_PY: f32 = 12.0;
-const CUSTOM_CARD_GAP: f32 = 8.0;
 
 pub fn custom_body(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     match app.custom_view {
@@ -1435,18 +1433,6 @@ pub fn custom_body(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
     }
 }
 
-fn custom_card<'u, 'a>(ui: &'u mut Ui<'a>, skin: Skin) -> cpui::Container<'u, 'a> {
-    ui.container(
-        Style::column()
-            .w_fill()
-            .px(kit::CARD_PX)
-            .py(CUSTOM_CARD_PY)
-            .gap(CUSTOM_CARD_GAP)
-            .bg(skin.card())
-            .rounded(card_radius(skin)),
-    )
-}
-
 fn custom_entry_card(ui: &mut Ui<'_>, glyph: Glyph, title: &str, detail: &str, skin: Skin) -> bool {
     let (_, resp) = ui
         .container(
@@ -1454,7 +1440,7 @@ fn custom_entry_card(ui: &mut Ui<'_>, glyph: Glyph, title: &str, detail: &str, s
                 .w_fill()
                 .px(kit::CARD_PX)
                 .py(kit::CARD_PY)
-                .gap(CUSTOM_CARD_GAP)
+                .gap(8.0)
                 .items_start()
                 .bg(skin.card())
                 .rounded(card_radius(skin)),
@@ -1475,7 +1461,7 @@ fn custom_entry_card(ui: &mut Ui<'_>, glyph: Glyph, title: &str, detail: &str, s
 fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     let c = &app.session.custom;
 
-    custom_card(ui, skin).children(|ui| {
+    kit::card(ui, skin).children(|ui| {
         kit::section(ui, "内核与输出", skin);
         kit::setting_row(ui, Some(Glyph::Drive), "原版底本", "Bin\\boot\\BOOT\\boot.wim（只读）", skin, |ui| {
             if app.session.builtin_kernel_present {
@@ -1494,7 +1480,7 @@ fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Acti
         });
     });
 
-    custom_card(ui, skin).children(|ui| {
+    kit::card(ui, skin).children(|ui| {
         kit::section(ui, "组件写入内核", skin);
         component_row(ui, "PowerShell 7", "拷入 Program Files\\PowerShell\\7", c.ps, &c.ps_dir, 0, skin, out);
         kit::divider(ui, skin);
