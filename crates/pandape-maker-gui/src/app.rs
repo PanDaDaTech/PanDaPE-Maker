@@ -501,11 +501,11 @@ impl PanDaPeApp {
                         }
                     });
                 }
-                Effect::LoadHostDrivers { include_system } => {
+                Effect::LoadHostDrivers => {
                     let tx = self.tx.clone();
                     let waker = waker.clone();
                     thread::spawn(move || {
-                        let result = pandape_maker_core::driver_backup::list_system_drivers(include_system);
+                        let result = pandape_maker_core::driver_backup::list_system_drivers();
                         if tx.send(Core::HostDriversLoaded(result)).is_ok() {
                             waker.wake();
                         }

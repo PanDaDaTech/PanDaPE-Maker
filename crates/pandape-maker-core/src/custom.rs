@@ -51,8 +51,6 @@ pub struct Custom {
     pub disabled_regs: Vec<String>,
     /// `data\drivers\builtin` 下被取消勾选（不集成进内核）的驱动包名。
     pub disabled_builtin_drivers: Vec<String>,
-    /// 本机驱动备份列表显示系统自带（inbox）驱动（关闭时只列第三方驱动）。
-    pub backup_include_system: bool,
 }
 
 impl Default for Custom {
@@ -70,7 +68,6 @@ impl Default for Custom {
             kbd_dir: String::new(),
             disabled_regs: Vec::new(),
             disabled_builtin_drivers: Vec::new(),
-            backup_include_system: false,
         }
     }
 }
@@ -90,7 +87,6 @@ pub enum Edit {
     SetKbdDir(String),
     ToggleReg(String),
     ToggleBuiltinDriver(String),
-    ToggleBackupIncludeSystem,
 }
 
 fn toggle_in(list: &mut Vec<String>, key: &str) {
@@ -130,7 +126,6 @@ impl Custom {
             Edit::ToggleBuiltinDriver(name) => {
                 toggle_in(&mut self.disabled_builtin_drivers, &name)
             }
-            Edit::ToggleBackupIncludeSystem => self.backup_include_system = !self.backup_include_system,
         }
     }
 
@@ -157,10 +152,6 @@ impl Custom {
         o.insert(
             "disabledBuiltinDrivers".into(),
             Value::String(encode_list(&self.disabled_builtin_drivers)),
-        );
-        o.insert(
-            "backupIncludeSystem".into(),
-            Value::Bool(self.backup_include_system),
         );
         o
     }
@@ -205,9 +196,6 @@ impl Custom {
         if let Some(v) = text("disabledBuiltinDrivers") {
             c.disabled_builtin_drivers = decode_list(v);
         }
-        if let Some(v) = flag("backupIncludeSystem") {
-            c.backup_include_system = v;
-        }
         c
     }
 
@@ -237,7 +225,6 @@ impl Custom {
                 "kbdDir" => "屏幕键盘源目录路径",
                 "disabledRegs" => "不导入的注册表文件名（换行分隔，留空全导入）",
                 "disabledBuiltinDrivers" => "不内置的驱动包文件名（换行分隔，留空全选）",
-                "backupIncludeSystem" => "本机驱动备份列表显示系统自带驱动：true / false",
                 _ => "",
             };
             if !comment.is_empty() {
@@ -1296,7 +1283,6 @@ mod tests {
         c.ps_dir = r"D:\tools\ps7".into();
         c.disabled_regs = vec!["a.reg".into(), "b c.reg".into()];
         c.disabled_builtin_drivers = vec!["net.7z".into()];
-        c.backup_include_system = true;
         let back = Custom::from_json(&c.to_json());
         assert_eq!(back, c);
     }

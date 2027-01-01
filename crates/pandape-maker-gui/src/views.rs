@@ -1780,22 +1780,10 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
 
         if s.host_drivers_loading {
             ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
-                ui.text("正在读取本机驱动列表（约 10–15 秒）…").text_size(12).text_color(skin.t50());
+                ui.text("正在读取本机驱动列表…").text_size(12).text_color(skin.t50());
             });
             return;
         }
-
-        kit::toggle_row(
-            ui,
-            Some(Glyph::Drive),
-            "显示内置驱动",
-            "同时包含 Windows 自带驱动并重新读取列表",
-            c.backup_include_system,
-            skin,
-            out,
-            |_| Action::Core(Core::EditCustom(CustomEdit::ToggleBackupIncludeSystem)),
-        );
-        kit::divider(ui, skin);
 
         let groups = backup_groups(&s.host_drivers);
         if groups.is_empty() {
@@ -1803,7 +1791,7 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
             let desc = if let Some(err) = s.host_drivers_error.as_deref() {
                 err.to_string()
             } else if loaded {
-                "本机未找到这几类第三方驱动（可开启上方「显示内置驱动」查看系统自带驱动）".to_string()
+                "本机未找到网卡、磁盘控制器、蓝牙、音频或触摸板第三方驱动，可点击重新读取".to_string()
             } else {
                 "仅整理网卡（有线/无线分开）、磁盘控制器、蓝牙、音频、触摸板驱动，其余不备份".to_string()
             };

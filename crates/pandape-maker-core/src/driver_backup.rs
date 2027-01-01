@@ -1,7 +1,8 @@
 //! 本机驱动读取、常用硬件驱动分组备份为 7z，以及外部驱动包导入内置目录。
 //!
 //! 参考 Dism++ 驱动管理，但只整理装机常用类别（其余类别一律不列）：
-//! - `list_system_drivers` 调 `DriverIndexer list` 读取当前系统驱动（只读）；
+//! - `list_system_drivers` 调系统自带 `pnputil /enum-drivers`（约 0.4 秒，不卡）读取第三方驱动，
+//!   再从 DriverStore 目录索引定位 INF 路径与包体积；不用 `DriverIndexer list`（实测 15–60 秒）；
 //! - `backup_groups` / `driver_bucket` 只保留有线网卡、无线网卡、磁盘控制器、蓝牙、音频、触摸板
 //!   （网卡按 INF 区分有线/无线并剔除 VMware/VirtualBox 等虚拟网卡）；
 //! - `export_to_7z` 直接把选中分组的 DriverStore 驱动包目录复制到暂存区，
@@ -61,49 +62,65 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
-/// 解析 `DriverIndexer list` 输出的键值块（以 `Driver Info:` 分隔）。
-pub fn parse_driver_list(output: &str) -> Vec<HostDriver> {
+/// `pnputil /enum-drivers` 单条第三方驱动包记录（只列 `oemN.inf`，天然不含 inbox 驱动）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PnPDriverEntry {
+    pub oem_name: String,
+    pub orig_name: String,
+    pub provider: String,
+    pub class_name: String,
+    pub class_guid: String,
+}
+
+/// 解析 `pnputil /enum-drivers` 键值块（兼容中英文标签、`扩展 ID` 等多余行、`\r\r\n` 换行）。
+pub fn parse_pnputil_list(output: &str) -> Vec<PnPDriverEntry> {
     let mut out = Vec::new();
-    for block in output.split("Driver Info:").skip(1) {
-        let mut inf_path = None;
-        let mut oem_name = String::new();
-        let mut class_name = String::new();
-        let mut class_guid = String::new();
-        let mut class_desc = String::new();
-        let mut provider = String::new();
-        let mut size_bytes = 0u64;
-        let mut inbox = false;
-        for line in block.lines() {
-            let Some((key, value)) = line.split_once(':') else { continue };
-            let value = value.trim();
-            match key.trim() {
-                "Inf Path" => inf_path = Some(value.to_string()),
-                "OEM Name" => oem_name = value.to_string(),
-                "Class Name" => class_name = value.to_string(),
-                "Class GUID" => class_guid = value.to_ascii_lowercase(),
-                "Class Desc" => class_desc = value.to_string(),
-                "Provider" => provider = value.to_string(),
-                "Size" => size_bytes = value.parse().unwrap_or(0),
-                "Inbox" => inbox = value.eq_ignore_ascii_case("true"),
-                _ => {}
+    let mut cur: Option<PnPDriverEntry> = None;
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "发布名称" | "Published Name" => {
+                if let Some(entry) = cur.take() {
+                    if !entry.oem_name.is_empty() {
+                        out.push(entry);
+                    }
+                }
+                cur = Some(PnPDriverEntry {
+                    oem_name: value.to_string(),
+                    orig_name: String::new(),
+                    provider: String::new(),
+                    class_name: String::new(),
+                    class_guid: String::new(),
+                });
             }
+            "原始名称" | "Original Name" => {
+                if let Some(c) = cur.as_mut() {
+                    c.orig_name = value.to_string();
+                }
+            }
+            "提供程序名称" | "Provider Name" => {
+                if let Some(c) = cur.as_mut() {
+                    c.provider = value.to_string();
+                }
+            }
+            "类名" | "Class Name" => {
+                if let Some(c) = cur.as_mut() {
+                    c.class_name = value.to_string();
+                }
+            }
+            "类 GUID" | "Class GUID" => {
+                if let Some(c) = cur.as_mut() {
+                    c.class_guid = value.to_ascii_lowercase();
+                }
+            }
+            _ => {}
         }
-        if let Some(path) = inf_path {
-            let display_class = if class_desc.is_empty() {
-                if class_name.is_empty() { "其他设备".to_string() } else { class_name.clone() }
-            } else {
-                class_desc
-            };
-            out.push(HostDriver {
-                inf_path: path,
-                oem_name,
-                class_name,
-                class_guid,
-                class_desc: display_class,
-                provider,
-                size_bytes,
-                inbox,
-            });
+    }
+    if let Some(entry) = cur {
+        if !entry.oem_name.is_empty() {
+            out.push(entry);
         }
     }
     out
@@ -240,9 +257,19 @@ pub fn backup_groups(drivers: &[HostDriver]) -> Vec<DriverBackupGroup> {
     out
 }
 
-fn system_root() -> PathBuf {
-    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
-    PathBuf::from(format!("{}\\", drive.trim_end_matches('\\')))
+fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size(&p);
+            } else if let Ok(m) = entry.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
 }
 
 fn fail_detail(err: crate::error::Failure) -> String {
@@ -250,21 +277,60 @@ fn fail_detail(err: crate::error::Failure) -> String {
     err.context.detail.unwrap_or(code)
 }
 
-/// 后台线程执行：列出当前系统驱动（`include_system` 对应 `DriverIndexer list -s`）。
-pub fn list_system_drivers(include_system: bool) -> Result<Vec<HostDriver>, String> {
-    let indexer = custom::find_helper("DriverIndexer.exe")
-        .ok_or_else(|| "找不到 DriverIndexer.exe（应在 Bin\\Tools）".to_string())?;
-    let mut spec = CommandSpec::new(indexer).arg("list").arg(system_root());
-    if include_system {
-        spec = spec.arg("-s");
-    }
-    let out = process::run(&spec);
+/// 后台线程执行：用 `pnputil /enum-drivers`（实测 <1 秒）列出第三方驱动，
+/// 关联 DriverStore 包目录后只保留 `driver_bucket` 命中的常用类别并统计体积。
+pub fn list_system_drivers() -> Result<Vec<HostDriver>, String> {
+    use std::collections::HashMap;
+
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let sys32 = PathBuf::from(&sysroot).join("System32");
+    let pnputil = sys32.join("pnputil.exe");
+    let program = if pnputil.is_file() { pnputil } else { PathBuf::from("pnputil") };
+
+    let out = process::run(&CommandSpec::new(program).arg("/enum-drivers"));
     if !out.succeeded() {
         return Err(format!("读取驱动列表失败（退出码 {}）：{}", out.exit_code, out.tail(4)));
     }
-    let drivers = parse_driver_list(&out.output);
-    if drivers.is_empty() && !out.output.trim().is_empty() {
-        return Err("驱动列表解析为空".to_string());
+    let entries = parse_pnputil_list(&out.output);
+
+    // FileRepository 子目录命名形如 `<原始inf>_amd64_<hash>`，按 `<原始inf>` 小写建索引一次。
+    let repo_root = sys32.join("DriverStore").join("FileRepository");
+    let mut repo_dirs: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(rd) = fs::read_dir(&repo_root) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if let Some(pos) = lower.find(".inf_") {
+                repo_dirs.entry(lower[..pos + 4].to_string()).or_insert(path);
+            }
+        }
+    }
+
+    let mut drivers = Vec::new();
+    for e in entries {
+        let Some(pkg_dir) = repo_dirs.get(&e.orig_name.to_ascii_lowercase()) else { continue };
+        let inf_path = pkg_dir.join(&e.orig_name);
+        if !inf_path.is_file() {
+            continue;
+        }
+        let mut d = HostDriver {
+            inf_path: inf_path.to_string_lossy().into_owned(),
+            oem_name: e.oem_name,
+            class_name: e.class_name.clone(),
+            class_guid: e.class_guid,
+            class_desc: e.class_name,
+            provider: e.provider,
+            size_bytes: 0,
+            inbox: false,
+        };
+        if driver_bucket(&d).is_none() {
+            continue;
+        }
+        d.size_bytes = dir_size(pkg_dir);
+        drivers.push(d);
     }
     Ok(drivers)
 }
@@ -411,11 +477,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_real_key_value_blocks_including_class_guid() {
-        let sample = "Driver Info:\nInf Path: C:\\Windows\\System32\\DriverStore\\FileRepository\\a\\a.inf\nOEM Name: oem0.inf\nClass Name: Net\nClass Desc: 网络适配器\nClass GUID: {4D36E972-E325-11CE-BFC1-08002BE10318}\nProvider: Realtek\nSize: 24576\nInbox: false\n";
-        let list = parse_driver_list(sample);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].class_guid, "{4d36e972-e325-11ce-bfc1-08002be10318}");
+    fn parses_pnputil_chinese_and_english_blocks() {
+        let zh = "Microsoft PnP 工具\r\r\n\r\r\n发布名称:     oem35.inf\r\r\n原始名称:      amd.inf\r\r\n提供程序名称:      AMD\r\r\n类名:         Extension\r\r\n类 GUID:         {E2F84CE7-8EFA-411C-AA69-97454CA4CB57}\r\r\n扩展 ID:       {AC815A7C-0000-0000-0000-000000000000}\r\r\n属性:        Universal\r\r\n\r\r\n发布名称:     oem6.inf\r\r\n原始名称:      netrt.inf\r\r\n提供程序名称:      Realtek\r\r\n类名:         Net\r\r\n类 GUID:         {4D36E972-E325-11CE-BFC1-08002BE10318}\r\r\n";
+        let en = "Microsoft PnP Utility\n\nPublished Name: oem6.inf\nOriginal Name: netrt.inf\nProvider Name: Realtek\nClass Name: Net\nClass GUID: {4D36E972-E325-11CE-BFC1-08002BE10318}\n";
+        let list = parse_pnputil_list(zh);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].oem_name, "oem35.inf");
+        assert_eq!(list[0].orig_name, "amd.inf");
+        assert_eq!(list[0].class_name, "Extension");
+        assert_eq!(list[1].class_guid, "{4d36e972-e325-11ce-bfc1-08002be10318}");
+        let en_list = parse_pnputil_list(en);
+        assert_eq!(en_list.len(), 1);
+        assert_eq!(en_list[0].orig_name, "netrt.inf");
         assert_eq!(size_text(45244416), "43 MB");
     }
 

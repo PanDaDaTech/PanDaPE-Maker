@@ -456,7 +456,7 @@ pub enum Effect {
     /// Raise a notification outside the window, reporting how a job ended.
     Notify(NativeNotice),
     /// Background thread: read host driver list (`DriverIndexer list`).
-    LoadHostDrivers { include_system: bool },
+    LoadHostDrivers,
     /// Background thread: export selected curated driver groups to `.7z` packs in `dest_dir`.
     ExportHostDrivers { group_keys: Vec<String>, drivers: Vec<crate::driver_backup::HostDriver>, dest_dir: PathBuf },
     Minimize,
@@ -1584,14 +1584,9 @@ impl Session {
                 vec![Effect::Run(JobKind::Customize)]
             }
             Message::EditCustom(edit) => {
-                let reload_drivers = matches!(edit, crate::custom::Edit::ToggleBackupIncludeSystem);
                 self.custom.apply(edit);
                 let _ = self.custom.save(self.store.directory());
-                if reload_drivers {
-                    self.update(Message::LoadHostDrivers)
-                } else {
-                    Vec::new()
-                }
+                Vec::new()
             }
             Message::ResetCustom => {
                 self.custom = crate::custom::Custom::default();
@@ -1691,7 +1686,7 @@ impl Session {
                 }
                 self.host_drivers_loading = true;
                 self.host_drivers_error = None;
-                vec![Effect::LoadHostDrivers { include_system: self.custom.backup_include_system }]
+                vec![Effect::LoadHostDrivers]
             }
             Message::HostDriversLoaded(result) => {
                 self.host_drivers_loading = false;
