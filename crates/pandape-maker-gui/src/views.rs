@@ -11,7 +11,7 @@ use pandape_maker_core::model::{
 };
 use pandape_maker_core::session::{Broken, Confirm, Dialog, Finished, Message as Core, Running};
 use pandape_maker_core::tokens::{HUE_TOLERANCE, MAX_CORNER_SCALE, PRESET_HUES, RADIUS_LARGE, metrics};
-use pandape_maker_core::{kernel, local, os};
+use pandape_maker_core::{local, os};
 
 use crate::app::{Action, CustomView, PanDaPeApp};
 use crate::icons::Glyph;
@@ -1423,6 +1423,8 @@ fn kernel_source_section(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mu
 // ---------------------------------------------------------------------------
 
 const COMPONENT_INPUT_W: f32 = 220.0;
+const CUSTOM_CARD_PY: f32 = 12.0;
+const CUSTOM_CARD_GAP: f32 = 8.0;
 
 pub fn custom_body(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     match app.custom_view {
@@ -1433,16 +1435,50 @@ pub fn custom_body(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
     }
 }
 
+fn custom_card<'u, 'a>(ui: &'u mut Ui<'a>, skin: Skin) -> cpui::Container<'u, 'a> {
+    ui.container(
+        Style::column()
+            .w_fill()
+            .px(kit::CARD_PX)
+            .py(CUSTOM_CARD_PY)
+            .gap(CUSTOM_CARD_GAP)
+            .bg(skin.card())
+            .rounded(card_radius(skin)),
+    )
+}
+
+fn custom_entry_card(ui: &mut Ui<'_>, glyph: Glyph, title: &str, detail: &str, skin: Skin) -> bool {
+    let (_, resp) = ui
+        .container(
+            Style::column()
+                .w_fill()
+                .px(kit::CARD_PX)
+                .py(kit::CARD_PY)
+                .gap(CUSTOM_CARD_GAP)
+                .items_start()
+                .bg(skin.card())
+                .rounded(card_radius(skin)),
+        )
+        .hover(|s| s.bg(skin.card_hover()))
+        .active(|s| s.bg(skin.card_active()))
+        .children_with_response(|ui| {
+            kit::row_tile(ui, glyph, skin);
+            ui.text(title).text_size(15).text_color(skin.t90()).w_fill().truncate();
+            ui.text(detail).text_size(12).text_color(skin.t50()).w_fill().truncate();
+        });
+    if resp.hovered() {
+        ui.set_cursor(cpui::CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
 fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     let c = &app.session.custom;
 
-    kit::card(ui, skin).children(|ui| {
+    custom_card(ui, skin).children(|ui| {
         kit::section(ui, "内核与输出", skin);
-        kit::setting_row(ui, Some(Glyph::Drive), "原版底本", "Bin\\boot\\BOOT\\boot.wim（只读，不修改原文件）", skin, |ui| {
+        kit::setting_row(ui, Some(Glyph::Drive), "原版底本", "Bin\\boot\\BOOT\\boot.wim（只读）", skin, |ui| {
             if app.session.builtin_kernel_present {
-                if let Some(k) = kernel::builtin_kernel() {
-                    ui.text(format!("已就位 · {} MB", k.mib())).text_size(12).text_color(skin.t60());
-                }
                 kit::chip(ui, "已就位", ChipTone::Ready, skin);
             } else {
                 kit::chip(ui, "未找到", ChipTone::Caution, skin);
@@ -1451,30 +1487,37 @@ fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Acti
         kit::divider(ui, skin);
 
         let mut name = c.output_name.clone();
-        kit::setting_row(ui, Some(Glyph::Folder), "自定义内核文件名", "生成后保存在 data\\wim，可自定义名称", skin, |ui| {
-            if ui.text_input(&mut name).placeholder("boot_custom.wim").w(240).changed() {
+        kit::setting_row(ui, Some(Glyph::Folder), "自定义内核文件名", "保存在 data\\wim 目录", skin, |ui| {
+            if ui.text_input(&mut name).placeholder("boot_custom.wim").w(COMPONENT_INPUT_W).changed() {
                 out.push(Action::Core(Core::EditCustom(CustomEdit::SetOutputName(name))));
             }
         });
     });
 
-    kit::card(ui, skin).children(|ui| {
-        kit::section(ui, "工具环境", skin);
+    custom_card(ui, skin).children(|ui| {
+        kit::section(ui, "组件写入内核", skin);
+        component_row(ui, "PowerShell 7", "拷入 Program Files\\PowerShell\\7", c.ps, &c.ps_dir, 0, skin, out);
+        kit::divider(ui, skin);
+        component_row(ui, "HRime 输入法", "拷入 PanDaPE\\HRime", c.ime, &c.ime_dir, 1, skin, out);
+        kit::divider(ui, skin);
+        component_row(ui, "屏幕键盘", "拷入 PanDaPE\\HKeyboard", c.keyboard, &c.kbd_dir, 2, skin, out);
+        kit::divider(ui, skin);
+
         let wim_ok = custom::wimlib_tool().is_ok();
         let ru_ok = custom::find_helper("ru.exe").is_some();
         let mut missing = Vec::new();
         if !wim_ok {
-            missing.push("wimlib-imagex / libwim-15");
+            missing.push("wimlib/libwim");
         }
         if !ru_ok {
             missing.push("ru.exe");
         }
         let desc = if missing.is_empty() {
-            "wimlib-imagex 与 ru.exe 已就位（Bin\\Tools）".to_string()
+            "wimlib-imagex 与 ru.exe（Bin\\Tools）".to_string()
         } else {
-            format!("缺少：{}（放 Bin\\Tools\\x64 或 Bin\\Tools，libwim-15.dll 与 wimlib 同目录）", missing.join("、"))
+            format!("缺少 {}，放入 Bin\\Tools", missing.join("、"))
         };
-        kit::setting_row(ui, Some(Glyph::Gear), "写入工具（wimlib / ru.exe）", &desc, skin, |ui| {
+        kit::setting_row(ui, Some(Glyph::Gear), "写入工具", &desc, skin, |ui| {
             kit::chip(
                 ui,
                 if missing.is_empty() { "已就绪" } else { "缺工具" },
@@ -1484,25 +1527,16 @@ fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Acti
         });
     });
 
-    kit::card(ui, skin).children(|ui| {
-        kit::section(ui, "组件写入内核", skin);
-        component_row(ui, "PowerShell 7", "拷入 Program Files\\PowerShell\\7", c.ps, &c.ps_dir, 0, skin, out);
-        kit::divider(ui, skin);
-        component_row(ui, "HRime 输入法", "拷入 PanDaPE\\HRime", c.ime, &c.ime_dir, 1, skin, out);
-        kit::divider(ui, skin);
-        component_row(ui, "屏幕键盘", "拷入 PanDaPE\\HKeyboard", c.keyboard, &c.kbd_dir, 2, skin, out);
-    });
-
     ui.row().w_fill().gap(GAP_CARD_H).items_stretch().children(|ui| {
         ui.container(Style::column().w_fill()).children(|ui| {
-            if kit::quick_card(ui, Glyph::Palette, "外观与任务栏", "回收站 · 任务栏居中 · 锁定", skin) {
+            if custom_entry_card(ui, Glyph::Palette, "外观与任务栏", "回收站 · 任务栏居中 · 锁定", skin) {
                 out.push(Action::CustomView(CustomView::Appearance));
             }
         });
         ui.container(Style::column().w_fill()).children(|ui| {
             let reg_n = app.session.custom_reg_files.len();
             let detail = format!("{reg_n} 个 .reg 文件");
-            if kit::quick_card(ui, Glyph::Doc, "自定义注册表", &detail, skin) {
+            if custom_entry_card(ui, Glyph::Doc, "自定义注册表", &detail, skin) {
                 out.push(Action::CustomView(CustomView::Registry));
             }
         });
@@ -1510,7 +1544,7 @@ fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Acti
             let bn = app.session.custom_builtin_packs.len();
             let en = app.session.custom_external_packs.len();
             let detail = format!("内置 {bn} · 外置 {en}");
-            if kit::quick_card(ui, Glyph::Drive, "驱动包", &detail, skin) {
+            if custom_entry_card(ui, Glyph::Drive, "驱动包", &detail, skin) {
                 out.push(Action::CustomView(CustomView::Drivers));
             }
         });
@@ -1527,15 +1561,18 @@ fn component_row(
     skin: Skin,
     out: &mut Vec<Action>,
 ) {
-    let exists = !dir.trim().is_empty() && std::path::Path::new(dir.trim()).is_dir();
-    let desc = if !on {
-        target_hint.to_string()
-    } else if exists {
-        format!("{target_hint} · 源目录已就绪")
-    } else {
-        "源目录不存在或为空，保存时将跳过".to_string()
+    let glyph = match which {
+        0 => Glyph::Terminal,
+        1 => Glyph::Type,
+        _ => Glyph::Keyboard,
     };
-    kit::setting_row(ui, Some(Glyph::Install), title, &desc, skin, |ui| {
+    let exists = !dir.trim().is_empty() && std::path::Path::new(dir.trim()).is_dir();
+    let desc = if on && !exists {
+        "源目录不存在，保存时将跳过".to_string()
+    } else {
+        target_hint.to_string()
+    };
+    kit::setting_row(ui, Some(glyph), title, &desc, skin, |ui| {
         ui.container(
             Style::row()
                 .items_center()
