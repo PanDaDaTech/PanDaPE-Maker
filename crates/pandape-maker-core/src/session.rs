@@ -662,6 +662,8 @@ impl Session {
     /// Re-reads custom folders from `store` directory from disk.
     pub fn refresh_custom_snapshot(&mut self) {
         let dir = self.store.directory().to_path_buf();
+        let _ = std::fs::create_dir_all(dir.join("drivers").join("builtin"));
+        let _ = std::fs::create_dir_all(dir.join("drivers").join("external"));
         self.custom_reg_files = crate::custom::scan_reg_files(&dir);
         self.custom_builtin_packs =
             crate::custom::scan_driver_packs(&dir.join("drivers").join("builtin"));
@@ -1534,16 +1536,12 @@ impl Session {
 
             Message::Customize => {
                 self.dialog = None;
-                let output = crate::paths::custom_wim_path(&self.custom.output_name);
                 let _ = self.custom.save(self.store.directory());
                 self.screen = Screen::Running(Running {
                     job: JobKind::Customize,
                     percent: 0.0,
                     remaining: "正在准备…".to_string(),
-                    params: vec![
-                        ("底本".to_string(), crate::paths::boot_wim().display().to_string()),
-                        ("输出".to_string(), output.display().to_string()),
-                    ],
+                    params: self.running_params(JobKind::Customize),
                 });
                 vec![Effect::Run(JobKind::Customize)]
             }

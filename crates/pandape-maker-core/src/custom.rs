@@ -7,7 +7,7 @@
 //! 3. 导入 `data\reg` 下用户可编辑的 `.reg`（内嵌文件兜底）和界面开关生成的 `.reg`，
 //!    所有节标题前缀一律改写到 `Tmp_*` 挂载点，绝不写当前系统 hive；再拷入选中的组件文件；
 //! 4. 勾选的内置驱动包用 `DriverIndexer import` 导入解包目录的驱动存储区；
-//! 5. 卸载全部 `Tmp_*` hive（失败/取消也强制卸载），再用 `ru.exe -accepteula -h` 压缩并清理 `.LOG*`；
+//! 5. 卸载全部 `Tmp_*` hive（失败/取消也强制卸载），再用 `ru.exe -accepteula -h` 压缩并清理事务日志；
 //! 6. `wimlib-imagex capture` 打包到临时文件，成功后原子改名为目标 `data\wim\<名字>.wim` 并清理工作目录。
 
 use std::ffi::c_void;
@@ -823,6 +823,40 @@ fn run_checked(spec: &CommandSpec, code: &str, what: &str) -> Result<process::Co
     }
 }
 
+/// Long-running step wrapper: keeps reporting smooth sub-step progress in
+/// `[start, end]` while the helper runs instead of freezing at one percent for
+/// minutes. The bar always lands below `end` until the process actually exits.
+fn run_checked_span(
+    spec: &CommandSpec,
+    code: &str,
+    what: &str,
+    caption: &str,
+    start: f32,
+    end: f32,
+    expected_secs: f32,
+    report: &mut dyn FnMut(Progress),
+) -> Result<(), Failure> {
+    report(Progress::new(caption, start));
+    let t0 = std::time::Instant::now();
+    let mut last_sent = start;
+    let out = process::run_with_heartbeat(spec, || {
+        let frac = 1.0 - (-t0.elapsed().as_secs_f32() / expected_secs).exp();
+        let p = start + (end - start) * frac.min(0.95);
+        if p - last_sent >= 0.005 {
+            last_sent = p;
+            report(Progress::new(caption, p));
+        }
+    });
+    if out.succeeded() {
+        Ok(())
+    } else {
+        Err(failure(
+            code,
+            format!("{what}失败（退出码 {:?}）：\n{}", out.exit_code, out.tail(8)),
+        ))
+    }
+}
+
 fn unload_hive(point: &str) {
     for _ in 0..4 {
         let out = process::run(
@@ -928,7 +962,6 @@ pub fn write(write: &Write, custom: &Custom, report: Reporter<'_>) -> Result<Pat
         }
     }
 
-    report(Progress::new("封装新内核镜像", 0.82));
     let partial = write
         .store_dir
         .join("wim")
@@ -943,8 +976,9 @@ pub fn write(write: &Write, custom: &Custom, report: Reporter<'_>) -> Result<Pat
         .arg("WindowsPE")
         .arg("--boot")
         .arg("--compress=lzx")
-        .arg("--rebuild");
-    if let Err(err) = run_checked(&capture, "PD-6006", "wimlib 封装内核") {
+        .arg("--rebuild")
+        .arg("--no-progress");
+    if let Err(err) = run_checked_span(&capture, "PD-6006", "wimlib 封装内核", "封装新内核镜像", 0.82, 0.98, 120.0, report) {
         let _ = fs::remove_file(&partial);
         let _ = fs::remove_dir_all(&work_root);
         return Err(err);
@@ -993,15 +1027,15 @@ fn build_unpacked(
     mounted_points: &mut Vec<String>,
     report: &mut dyn FnMut(Progress),
 ) -> Result<(), Failure> {
-    report(Progress::new("解包原版内核到临时目录", 0.04));
     let wimlib = wimlib_tool()?;
     let apply = CommandSpec::new(&wimlib)
         .arg("apply")
         .arg(&write.source_wim)
         .arg("1")
         .arg(root_x)
-        .arg("--no-acls");
-    run_checked(&apply, "PD-6002", "wimlib 解包内核")?;
+        .arg("--no-acls")
+        .arg("--no-progress");
+    run_checked_span(&apply, "PD-6002", "wimlib 解包内核", "解包原版内核到临时目录", 0.04, 0.30, 90.0, report)?;
 
     let hive_specs = [
         ("Tmp_SOFTWARE", r"Windows\System32\config\SOFTWARE"),
@@ -1118,17 +1152,21 @@ fn build_unpacked(
             .ok_or_else(|| failure("PD-6005", "找不到 DriverIndexer.exe"))?;
         let total_p = packs.len() as f32;
         for (index, pack) in packs.iter().enumerate() {
-            report(Progress::new(
-                format!(
-                    "集成驱动包 {}",
-                    pack.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                0.6 + 0.08 * (index as f32 / total_p),
-            ));
-            run_checked(
+            let span_start = 0.6 + 0.16 * (index as f32 / total_p);
+            let span_end = 0.6 + 0.16 * ((index + 1) as f32 / total_p);
+            let caption = format!(
+                "集成驱动包 {}",
+                pack.file_name().unwrap_or_default().to_string_lossy()
+            );
+            run_checked_span(
                 &CommandSpec::new(&indexer).arg("import").arg(root_x).arg(pack),
                 "PD-6005",
                 "DriverIndexer 导入驱动",
+                &caption,
+                span_start,
+                span_end,
+                30.0,
+                report,
             )?;
         }
     }

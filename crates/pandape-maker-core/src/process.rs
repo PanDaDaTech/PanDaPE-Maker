@@ -7,9 +7,11 @@
 
 use crate::wide::{from_wide_string, to_wide};
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdout, ChildStderr, Command, Stdio};
+use std::time::Duration;
 
 /// `CREATE_NO_WINDOW`. Keeps the helper tools from flashing a console.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -149,8 +151,7 @@ impl CommandOutput {
     }
 }
 
-/// Runs a command and waits for it to finish.
-pub fn run(spec: &CommandSpec) -> CommandOutput {
+fn build_command(spec: &CommandSpec) -> Command {
     let mut command = Command::new(&spec.program);
     command.args(&spec.arguments);
     command.creation_flags(CREATE_NO_WINDOW);
@@ -169,6 +170,52 @@ pub fn run(spec: &CommandSpec) -> CommandOutput {
             }
         }
     }
+    command
+}
+
+fn merge_streams(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut merged = decode_console(stdout);
+    let errors = decode_console(stderr);
+    if !errors.trim().is_empty() {
+        if !merged.is_empty() && !merged.ends_with('\n') {
+            merged.push_str("\r\n");
+        }
+        merged.push_str(&errors);
+    }
+    merged
+}
+
+fn drain_stdout(pipe: Option<ChildStdout>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn drain_stderr(pipe: Option<ChildStderr>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn write_child_stdin(child: &mut Child, text: &str) {
+    use std::io::Write;
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(&encode_console(text));
+        let _ = pipe.flush();
+    }
+}
+
+/// Runs a command and waits for it to finish.
+pub fn run(spec: &CommandSpec) -> CommandOutput {
+    let mut command = build_command(spec);
 
     if spec.capture_output {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -198,41 +245,89 @@ pub fn run(spec: &CommandSpec) -> CommandOutput {
         Some(ref text) => {
             // Feed stdin first, then collect the output.
             let mut child = child;
-            if let Some(mut pipe) = child.stdin.take() {
-                use std::io::Write;
-                let _ = pipe.write_all(&encode_console(text));
-                let _ = pipe.flush();
-                // The pipe is dropped here, which closes the child's stdin and
-                // lets it finish.
-            }
+            write_child_stdin(&mut child, text);
             child.wait_with_output()
         }
         None => child.wait_with_output(),
     };
 
     match result {
-        Ok(output) => {
-            let mut merged = decode_console(&output.stdout);
-            let errors = decode_console(&output.stderr);
-            if !errors.trim().is_empty() {
-                if !merged.is_empty() && !merged.ends_with('\n') {
-                    merged.push_str("\r\n");
-                }
-                merged.push_str(&errors);
-            }
-            CommandOutput {
-                started: true,
-                exit_code: output.status.code().unwrap_or(1) as u32,
-                output: merged,
-                win32_error: None,
-            }
-        }
+        Ok(output) => CommandOutput {
+            started: true,
+            exit_code: output.status.code().unwrap_or(1) as u32,
+            output: merge_streams(&output.stdout, &output.stderr),
+            win32_error: None,
+        },
         Err(error) => CommandOutput {
             started: true,
             exit_code: 1,
             output: format!("读取子进程输出失败: {error}"),
             win32_error: error.raw_os_error().map(|code| code as u32),
         },
+    }
+}
+
+/// Like [`run`], but calls `on_tick` roughly every 300 ms while the child is
+/// still running so callers can advance a progress bar during long tool runs
+/// (e.g. `wimlib apply` / `capture`). Pipes are drained on reader threads so a
+/// chatty helper can never fill its pipe buffer and deadlock.
+pub fn run_with_heartbeat(spec: &CommandSpec, mut on_tick: impl FnMut()) -> CommandOutput {
+    let mut command = build_command(spec);
+    if spec.capture_output {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    } else {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    command.stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return CommandOutput {
+                started: false,
+                exit_code: 0,
+                output: String::new(),
+                win32_error: error.raw_os_error().map(|code| code as u32),
+            }
+        }
+    };
+
+    let out_handle = drain_stdout(child.stdout.take());
+    let err_handle = drain_stderr(child.stderr.take());
+    if let Some(ref text) = spec.stdin {
+        write_child_stdin(&mut child, text);
+    }
+
+    let (exit_code, poll_err) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (status.code().unwrap_or(1) as u32, None),
+            Ok(None) => {
+                on_tick();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break (1, Some(error));
+            }
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    if let Some(error) = poll_err {
+        return CommandOutput {
+            started: true,
+            exit_code,
+            output: format!("等待子进程结束失败: {error}"),
+            win32_error: error.raw_os_error().map(|code| code as u32),
+        };
+    }
+    CommandOutput {
+        started: true,
+        exit_code,
+        output: merge_streams(&stdout, &stderr),
+        win32_error: None,
     }
 }
 
@@ -484,6 +579,22 @@ mod tests {
         assert!(output.output.contains("oops"), "got {:?}", output.output);
         assert_eq!(output.exit_code, 3);
         assert!(!output.succeeded());
+    }
+
+    #[test]
+    fn heartbeat_runs_during_long_child_and_captures_merged_output() {
+        use std::cell::Cell;
+        let ticks = Cell::new(0u32);
+        let spec = CommandSpec::new("ping.exe").args(["-n", "2", "127.0.0.1"]);
+        let output = run_with_heartbeat(&spec, || ticks.set(ticks.get() + 1));
+        assert!(output.started && output.succeeded(), "{output:?}");
+        assert!(ticks.get() >= 1, "expected at least one heartbeat tick, got {ticks:?}");
+
+        let spec = CommandSpec::new("cmd.exe")
+            .args(["/c", "echo hello & echo oops 1>&2 & exit /b 3"]);
+        let out2 = run_with_heartbeat(&spec, || {});
+        assert_eq!(out2.exit_code, 3);
+        assert!(out2.output.contains("hello") && out2.output.contains("oops"), "{}", out2.output);
     }
 
     #[test]

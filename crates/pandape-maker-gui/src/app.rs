@@ -94,6 +94,9 @@ pub struct PanDaPeApp {
     rail_w: Ease,
     page_fade: Ease,
     page_key: (Section, CustomView),
+    /// `--demo-running[=usb|custom]` preview: cycles progress locally without running a job.
+    demo_running: Option<JobKind>,
+    demo_clock: f32,
 
     dialog_t: Ease,
     dialog_open_seen: bool,
@@ -298,6 +301,37 @@ impl PanDaPeApp {
         if initial_custom != CustomView::Closed {
             session.section = Section::Custom;
         }
+
+        // Preview flag: `--demo-running` / `--demo-running=usb` previews the U 盘
+        // making progress screen, `--demo-running=custom` previews the kernel-pack
+        // progress screen. Cycles locally on the UI thread; never touches a disk.
+        let demo_job = std::env::args().find_map(|arg| match arg.as_str() {
+            "--demo-running" | "--demo-running=usb" => Some(JobKind::Create),
+            "--demo-running=custom" => Some(JobKind::Customize),
+            _ => None,
+        });
+        if let Some(job) = demo_job {
+            session.section = if job == JobKind::Customize { Section::Custom } else { Section::Usb };
+            let params = if job == JobKind::Customize {
+                vec![
+                    ("底本".to_string(), "内置原版 boot.wim".to_string()),
+                    ("输出".to_string(), session.custom.clean_output_name()),
+                ]
+            } else {
+                vec![
+                    ("目标设备".to_string(), "金士顿 DTX (E:)".to_string()),
+                    ("制作模式".to_string(), "双分区".to_string()),
+                    ("文件系统".to_string(), "FAT32".to_string()),
+                    ("U 盘卷标".to_string(), "PanDaPE".to_string()),
+                ]
+            };
+            session.screen = pandape_maker_core::session::Screen::Running(pandape_maker_core::session::Running {
+                job,
+                percent: 0.12,
+                remaining: "正在准备…".to_string(),
+                params,
+            });
+        }
         let system_dark = os::system_prefers_dark();
         let (tx, rx) = mpsc::channel();
         let initial_w = if session.prefs.sidebar_folded {
@@ -328,6 +362,8 @@ impl PanDaPeApp {
             rail_w: Ease::new(initial_w, EASE_TAU, 0.4),
             page_fade: Ease::fade(),
             page_key: (section, initial_custom),
+            demo_running: demo_job,
+            demo_clock: 0.0,
             dialog_t: Ease::new(0.0, EASE_TAU, 0.004),
             dialog_open_seen: false,
             last_dialog: None,
@@ -699,6 +735,23 @@ impl PanDaPeApp {
         let messages: Vec<Core> = self.rx.try_iter().collect();
         for msg in messages {
             self.dispatch_core(msg, waker);
+        }
+
+        if let Some(job) = self.demo_running {
+            if let pandape_maker_core::session::Screen::Running(r) = &mut self.session.screen {
+                self.demo_clock += dt;
+                let cycle = (self.demo_clock % 16.0) as f32 / 16.0;
+                let stages = if job == JobKind::Customize {
+                    ["解包原版内核到临时目录", "挂载并导入离线注册表", "写入组件与内置驱动", "压缩离线注册表", "封装新内核镜像"]
+                } else {
+                    ["正在分区并格式化磁盘", "正在写入 EFI 证书与引导", "正在拷贝 PE 内核文件", "正在配置 BCD 启动项", "正在校验写入结果"]
+                };
+                r.percent = 0.02 + 0.96 * cycle;
+                let idx = ((cycle * 5.0).floor() as usize).min(stages.len() - 1);
+                r.remaining = format!("{}…", stages[idx]);
+            } else {
+                self.demo_running = None;
+            }
         }
 
         if now.duration_since(self.last_tick) >= Duration::from_secs(1) {

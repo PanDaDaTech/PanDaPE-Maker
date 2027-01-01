@@ -160,6 +160,8 @@ jobs:
           $linkerVar = if ("${{ matrix.target }}" -eq "i686-pc-windows-msvc") { "CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER" } else { "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER" }
           Set-Item -Path ("Env:\" + $linkerVar) -Value (Join-Path $env:GITHUB_WORKSPACE "thunks-linker\link.cmd")
           $env:PANDAPE_LINK_ARGV_LOG = Join-Path $env:GITHUB_WORKSPACE "link-args-last.txt"
+          # Build stamp baked into version_tag() via option_env!("PANDAPE_BUILD").
+          $env:PANDAPE_BUILD = Get-Date -Format "yyyyMMdd"
           # Force relinking this crate so cached artifacts never skip the wrapper.
           cargo clean -p pandape-maker-gui --release --target ${{ matrix.target }}
           cargo build --release -p pandape-maker-gui --target ${{ matrix.target }} --locked

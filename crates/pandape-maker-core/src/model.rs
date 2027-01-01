@@ -39,8 +39,8 @@ impl PartitionMode {
     pub fn hint(self) -> &'static str {
         match self {
             PartitionMode::Single => "单分区：整盘一个分区，结构最简单，兼容性一般",
-            PartitionMode::Double => "双分区: 数据区 + 每个证书链一个 EFI 分区，UEFI 启动最稳",
-            PartitionMode::Triple => "三分区: 双分区 + UD 隐藏区，UEFI 与老主板 BIOS 都能启动",
+            PartitionMode::Double => "双分区：数据区 + 每个证书链一个 EFI 分区，UEFI 启动最稳",
+            PartitionMode::Triple => "三分区：双分区 + UD 隐藏区，UEFI 与老主板 BIOS 都能启动",
             PartitionMode::Ventoy => "Ventoy：可放多个 ISO 直接启动，无需重复制作",
         }
     }
@@ -147,9 +147,9 @@ impl CertPlan {
 
     pub fn label(self) -> &'static str {
         match self {
-            CertPlan::DefaultPca2011 => "使用默认证书",
-            CertPlan::NewCa2023 => "使用新证书",
-            CertPlan::MultiCert => "多证书支持",
+            CertPlan::DefaultPca2011 => "仅 UEFI PCA 2011",
+            CertPlan::NewCa2023 => "仅 UEFI CA 2023",
+            CertPlan::MultiCert => "PCA 2011 + CA 2023 证书",
         }
     }
 

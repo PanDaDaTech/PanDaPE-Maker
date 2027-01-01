@@ -166,11 +166,14 @@ pub fn footer_bar(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
         return;
     }
     if app.custom_view != CustomView::Closed {
+        let save_ready = app.session.builtin_kernel_present
+            && custom::wimlib_tool().is_ok()
+            && custom::find_helper("ru.exe").is_some();
         ui.container(
             Style::row()
                 .w_fill()
                 .h(60)
-                .px(12)
+                .px(16)
                 .items_center()
                 .gap(10)
                 .bg(skin.card())
@@ -183,10 +186,10 @@ pub fn footer_bar(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
                 .text_color(skin.t60())
                 .w_fill()
                 .truncate();
-            if kit::action(ui, "还原默认", None, BtnKind::Plain, BtnWidth::Fixed(kit::BAR_BUTTON_W), true, skin) {
+            if kit::action(ui, "还原默认", None, BtnKind::Regular, BtnWidth::Fixed(kit::BAR_BUTTON_W), true, skin) {
                 out.push(Action::Core(Core::ResetCustom));
             }
-            if kit::action(ui, "保存到内核", Some(Glyph::Check), BtnKind::Primary, BtnWidth::Fixed(kit::BAR_BUTTON_W), true, skin) {
+            if kit::action(ui, "保存到内核", Some(Glyph::Check), BtnKind::Primary, BtnWidth::Fixed(kit::BAR_BUTTON_W), save_ready, skin) {
                 out.push(Action::SaveCustomKernel);
             }
         });
@@ -318,27 +321,16 @@ fn home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
         .children(|ui| {
             ui.container(Style::column().w_fill().gap(6)).children(|ui| {
                 ui.text("制作专属于你的 PanDa PE 启动盘").text_size(20).text_color(skin.t90()).w_fill();
-                ui.text(
-                    "四种分区布局可选：单分区最省事；双分区按证书链各配一个 EFI 卷；\
-                     三分区多留一段 UD 区给老主板；Ventoy 则把镜像拖进数据盘即用。\
-                     EFI 证书可用默认 2011、新 2023 或两者并存，全程无需准备安装镜像。",
-                )
-                .text_size(13)
-                .text_color(skin.t60())
-                .w_fill();
-            });
-            ui.row().items_center().gap(10).children(|ui| {
-                if kit::action(ui, "ISO 制作", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-                    out.push(Action::Navigate(Section::Iso));
-                }
-                if kit::action(ui, "开始制作", None, BtnKind::Primary, BtnWidth::Shrink, true, skin) {
-                    out.push(Action::Navigate(Section::Usb));
-                }
+                ui.text("支持单分区、双分区、三分区与 Ventoy 四种布局，内置 2011 与 2023 双证书方案，无需准备安装镜像。")
+                    .text_size(13)
+                    .text_color(skin.t60())
+                    .w_fill()
+                    .truncate();
             });
         });
     }
 
-    ui.container(Style::column().w_fill().gap(10)).children(|ui| {
+    ui.container(Style::column().w_fill().gap(GAP_SECTION)).children(|ui| {
         kit::section(ui, "当前设备", skin);
         match session.selected_device().or_else(|| session.devices.first()) {
             Some(device) => {
@@ -376,7 +368,7 @@ fn home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
         }
     });
 
-    ui.container(Style::column().w_fill().gap(10)).children(|ui| {
+    ui.container(Style::column().w_fill().gap(GAP_SECTION)).children(|ui| {
         kit::section(ui, "快捷开始", skin);
         ui.row().w_fill().gap(GAP_CARD_H).items_stretch().children(|ui| {
             ui.container(Style::column().w_fill()).children(|ui| {
@@ -502,9 +494,10 @@ fn usb(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     ui.container(Style::column().w_fill().gap(GAP_SECTION)).children(|ui| {
         kit::section(ui, "制作参数", skin);
         kit::card(ui, skin).children(|ui| {
-            kit::setting_row(ui, Some(Glyph::Shield), "EFI 证书方案", prefs.cert_plan.hint(), skin, |ui| {
+            ui.container(Style::column().w_fill().gap(GAP_INLINE)).children(|ui| {
+                kit::setting_row(ui, Some(Glyph::Shield), "EFI 证书方案", prefs.cert_plan.hint(), skin, |_| {});
                 let opts: Vec<(CertPlan, &str)> = CertPlan::ALL.iter().map(|p| (*p, p.label())).collect();
-                if let Some(v) = kit::segmented(ui, &opts, prefs.cert_plan, false, skin) {
+                if let Some(v) = kit::segmented(ui, &opts, prefs.cert_plan, true, skin) {
                     out.push(Action::Core(Core::SetCertPlan(v)));
                 }
             });
@@ -942,7 +935,7 @@ fn settings(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>
             if m_preview {
                 ui.container(Style::row().w_fill().items_center().justify_between()).children(|ui| {
                     ui.text("主题模式").text_size(14).text_color(skin.t90());
-                    ui.text("点击预览图切换；跟随系统时按桌面当前明暗自动调整")
+                    ui.text("点击预览卡片切换主题明暗")
                         .text_size(12)
                         .text_color(skin.t50());
                 });
@@ -957,7 +950,7 @@ fn settings(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>
                 if !first {
                     kit::divider(ui, skin);
                 }
-                let hue_desc = format!("当前 {:.0}° · 拖动滑条或点右侧色板调整主色", prefs.hue);
+                let hue_desc = format!("当前 {:.0}° · 点色板或拖滑条调整", prefs.hue);
                 kit::setting_row(ui, Some(Glyph::Palette), "主题色相", &hue_desc, skin, |ui| {
                     right_slot(ui, |ui| {
                         ui.row().items_center().gap(8).children(|ui| {
@@ -1309,7 +1302,7 @@ fn about(ui: &mut Ui<'_>, _app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) 
         });
         kit::divider(ui, skin);
         ui.row().w_fill().items_center().justify_between().children(|ui| {
-            ui.text(format!("许可证 {} · 构建 {}", brand::LICENSE_NAME, brand::BUILD))
+            ui.text(format!("许可证 {}", brand::LICENSE_NAME))
                 .text_size(12)
                 .text_color(skin.t50());
             ui.row().items_center().gap(10).children(|ui| {
@@ -1461,8 +1454,8 @@ fn custom_entry_card(ui: &mut Ui<'_>, glyph: Glyph, title: &str, detail: &str, s
 fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     let c = &app.session.custom;
 
+    kit::section(ui, "内核与输出", skin);
     kit::card(ui, skin).children(|ui| {
-        kit::section(ui, "内核与输出", skin);
         kit::setting_row(ui, Some(Glyph::Drive), "原版底本", "Bin\\boot\\BOOT\\boot.wim（只读）", skin, |ui| {
             if app.session.builtin_kernel_present {
                 kit::chip(ui, "已就位", ChipTone::Ready, skin);
@@ -1480,8 +1473,8 @@ fn custom_home(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Acti
         });
     });
 
+    kit::section(ui, "组件写入内核", skin);
     kit::card(ui, skin).children(|ui| {
-        kit::section(ui, "组件写入内核", skin);
         component_row(ui, "PowerShell 7", "拷入 Program Files\\PowerShell（含注册表关联）", c.ps, &c.ps_dir, 0, skin, out);
         kit::divider(ui, skin);
         component_row(ui, "HRime 输入法", "拷入 PanDaPE\\HRime", c.ime, &c.ime_dir, 1, skin, out);
@@ -1635,20 +1628,21 @@ fn custom_registry(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
         if kit::action(ui, "打开 reg 目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
             out.push(Action::RevealPath(app.session.store.directory().join("reg")));
         }
-        if kit::action(ui, "刷新列表", None, BtnKind::Plain, BtnWidth::Shrink, true, skin) {
+        if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
             out.push(Action::Core(Core::RefreshCustomFiles));
         }
         ui.spacer();
-        if kit::action(ui, "恢复内置默认", None, BtnKind::Plain, BtnWidth::Shrink, true, skin) {
+        if kit::action(ui, "恢复内置默认", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
             out.push(Action::Core(Core::RestoreDefaultReg));
         }
     });
 
+    kit::section(ui, "注册表文件", skin);
     kit::card(ui, skin).children(|ui| {
         let files = &app.session.custom_reg_files;
         if files.is_empty() {
             ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
-                ui.text("data\\reg 目录下暂无 .reg 文件").text_size(13).text_color(skin.t50());
+                ui.text("data\\reg 目录下暂无 .reg 文件").text_size(12).text_color(skin.t50());
             });
         } else {
             for (i, item) in files.iter().enumerate() {
@@ -1656,7 +1650,7 @@ fn custom_registry(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
                     kit::divider(ui, skin);
                 }
                 let on = !app.session.custom.disabled_regs.contains(&item.name);
-                let desc = format!("{} · 导入时自动改写键名到离线镜像", item.size_label());
+                let desc = format!("{} · 导入时改写键名到离线挂载点", item.size_label());
                 kit::toggle_row(
                     ui,
                     Some(Glyph::Doc),
@@ -1671,33 +1665,47 @@ fn custom_registry(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
         }
     });
 
-    kit::notice_strip(ui, "支持 UTF-16 / UTF-8 / ANSI 编码；键名前缀自动改写为 Tmp_* 挂载点，不会写入当前系统注册表。", skin);
+    ui.text("支持 UTF-16 / UTF-8 / ANSI；导入只作用于离线镜像，不写当前系统注册表。")
+        .text_size(12)
+        .text_color(skin.t50())
+        .w_fill()
+        .truncate();
 }
 
 fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
     let c = &app.session.custom;
     let prefs = &app.session.prefs;
 
-    // Built-in packs -> integrated into the new wim via DriverIndexer import.
+    ui.container(Style::row().w_fill().items_center().gap(10)).children(|ui| {
+        if kit::action(ui, "内置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+            out.push(Action::RevealPath(app.session.store.directory().join("drivers").join("builtin")));
+        }
+        if kit::action(ui, "外置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+            out.push(Action::RevealPath(app.session.store.directory().join("drivers").join("external")));
+        }
+        ui.spacer();
+        if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+            out.push(Action::Core(Core::RefreshCustomFiles));
+        }
+    });
+
+    kit::section(ui, "内置驱动包", skin);
     kit::card(ui, skin).children(|ui| {
-        kit::section(ui, "内置驱动包", skin);
-        ui.container(Style::row().w_fill().items_center().gap(10).px(16).pb(8)).children(|ui| {
-            ui.text("打进内核驱动存储区（需 DriverIndexer.exe）").text_size(12).text_color(skin.t50()).w_fill();
-            if kit::action_inline(ui, "打开目录", Some(Glyph::FolderOpen), BtnKind::Plain, true, skin) {
-                out.push(Action::RevealPath(app.session.store.directory().join("drivers").join("builtin")));
-            }
-        });
-        if app.session.custom_builtin_packs.is_empty() {
-            ui.container(Style::row().w_fill().h(56).items_center().px(24)).children(|ui| {
-                ui.text("把 .7z 等驱动包放进 data\\drivers\\builtin 后点刷新").text_size(12).text_color(skin.t50());
+        let packs = &app.session.custom_builtin_packs;
+        if packs.is_empty() {
+            ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
+                ui.text("data\\drivers\\builtin 暂无驱动包，放入 .7z 等包后点刷新（用 DriverIndexer 打进内核）")
+                    .text_size(12)
+                    .text_color(skin.t50())
+                    .truncate();
             });
         } else {
-            for (i, item) in app.session.custom_builtin_packs.iter().enumerate() {
+            for (i, item) in packs.iter().enumerate() {
                 if i > 0 {
                     kit::divider(ui, skin);
                 }
                 let on = !c.disabled_builtin_drivers.contains(&item.name);
-                let desc = format!("{} · 打进内核", item.size_label());
+                let desc = format!("{} · DriverIndexer 打进内核", item.size_label());
                 kit::toggle_row(
                     ui,
                     Some(Glyph::Drive),
@@ -1712,26 +1720,23 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
         }
     });
 
-    // External packs -> copied straight to external PanDaPE\Drivers root.
+    kit::section(ui, "外置驱动包", skin);
     kit::card(ui, skin).children(|ui| {
-        kit::section(ui, "外置驱动包", skin);
-        ui.container(Style::row().w_fill().items_center().gap(10).px(16).pb(8)).children(|ui| {
-            ui.text("制作 U 盘 / ISO 时原包拷入外置 PanDaPE\\Drivers 目录，由进 PE 后的驱动工具自行加载").text_size(12).text_color(skin.t50()).w_fill();
-            if kit::action_inline(ui, "打开目录", Some(Glyph::FolderOpen), BtnKind::Plain, true, skin) {
-                out.push(Action::RevealPath(app.session.store.directory().join("drivers").join("external")));
-            }
-        });
-        if app.session.custom_external_packs.is_empty() {
-            ui.container(Style::row().w_fill().h(56).items_center().px(24)).children(|ui| {
-                ui.text("把驱动包放进 data\\drivers\\external 后点刷新").text_size(12).text_color(skin.t50());
+        let packs = &app.session.custom_external_packs;
+        if packs.is_empty() {
+            ui.container(Style::row().w_fill().h(64).items_center().justify_center()).children(|ui| {
+                ui.text("data\\drivers\\external 暂无驱动包，制作时原包拷入外置 PanDaPE\\Drivers")
+                    .text_size(12)
+                    .text_color(skin.t50())
+                    .truncate();
             });
         } else {
-            for (i, item) in app.session.custom_external_packs.iter().enumerate() {
+            for (i, item) in packs.iter().enumerate() {
                 if i > 0 {
                     kit::divider(ui, skin);
                 }
                 let on = !prefs.external_drivers_off.split(';').any(|off| off.trim() == item.name);
-                let desc = format!("{} · 拷入外置 Drivers", item.size_label());
+                let desc = format!("{} · 原包拷入外置 Drivers，进 PE 后由驱动工具加载", item.size_label());
                 kit::toggle_row(
                     ui,
                     Some(Glyph::Usb),
@@ -1743,12 +1748,6 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
                     move |_| Action::Core(Core::ToggleExternalDriver(item.name.clone())),
                 );
             }
-        }
-    });
-
-    ui.container(Style::row().w_fill().items_center().justify_end()).children(|ui| {
-        if kit::action_inline(ui, "刷新列表", None, BtnKind::Plain, true, skin) {
-            out.push(Action::Core(Core::RefreshCustomFiles));
         }
     });
 }
@@ -1802,9 +1801,18 @@ fn dialog_icon(ui: &mut Ui<'_>, glyph: Glyph, warning: bool, skin: Skin) {
 
 pub fn running(ui: &mut Ui<'_>, r: &Running, skin: Skin, _out: &mut Vec<Action>) {
     ui.column().w_fill().gap(14).pt(8).children(|ui| {
+        let headline = if r.job == JobKind::Customize {
+            "正在打包自定义内核"
+        } else {
+            pandape_maker_core::model::MAKING_HEADLINE
+        };
+        let note = match r.job {
+            JobKind::Customize | JobKind::BuildIso | JobKind::FetchKernel => "请勿关闭程序，完成后会自动返回",
+            _ => pandape_maker_core::model::MAKING_NOTE,
+        };
         ui.column().w_fill().gap(6).children(|ui| {
-            ui.text(pandape_maker_core::model::MAKING_HEADLINE).text_size(26).text_color(skin.t90());
-            ui.text(pandape_maker_core::model::MAKING_NOTE).text_size(13).text_color(skin.t60());
+            ui.text(headline).text_size(26).text_color(skin.t90());
+            ui.text(note).text_size(13).text_color(skin.t60());
         });
 
         kit::card(ui, skin).children(|ui| {
@@ -1821,7 +1829,20 @@ pub fn running(ui: &mut Ui<'_>, r: &Running, skin: Skin, _out: &mut Vec<Action>)
 
                 ui.container(Style::column().w_fill().gap(3)).children(|ui| {
                     ui.text(r.job.progress_title()).text_size(metrics::JOB_TITLE).text_color(skin.t90()).w_fill();
-                    let facts: Vec<String> = r.params.iter().map(|(_, v)| v.clone()).collect();
+                    let facts: Vec<String> = r
+                        .params
+                        .iter()
+                        .map(|(_, v)| {
+                            if v.contains('\\') || v.contains('/') {
+                                std::path::Path::new(v)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| v.clone())
+                            } else {
+                                v.clone()
+                            }
+                        })
+                        .collect();
                     ui.text(facts.join(META_SEP)).text_size(12).text_color(skin.t50()).w_fill().truncate();
                 });
                 ui.text(format!("{}%", (r.percent * 100.0).round() as i32))
