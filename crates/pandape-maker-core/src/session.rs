@@ -457,8 +457,8 @@ pub enum Effect {
     Notify(NativeNotice),
     /// Background thread: read host driver list (`DriverIndexer list`).
     LoadHostDrivers { include_system: bool },
-    /// Background thread: export selected classes to `.7z` packs in `dest_dir`.
-    ExportHostDrivers { class_names: Vec<String>, include_system: bool, dest_dir: PathBuf },
+    /// Background thread: export selected curated driver groups to `.7z` packs in `dest_dir`.
+    ExportHostDrivers { group_keys: Vec<String>, drivers: Vec<crate::driver_backup::HostDriver>, dest_dir: PathBuf },
     Minimize,
     Close,
 }
@@ -604,7 +604,7 @@ pub struct Session {
     pub host_drivers: Vec<crate::driver_backup::HostDriver>,
     pub host_drivers_loading: bool,
     pub host_drivers_error: Option<String>,
-    /// 本机驱动备份中被取消勾选的英文类别名（`class_name`），默认全选。
+    /// 本机驱动备份中被取消勾选的分组 key（`BACKUP_BUCKETS`），默认全选。
     pub backup_unselected_classes: Vec<String>,
     pub driver_backup_running: bool,
     pub driver_backup_percent: f32,
@@ -1721,9 +1721,9 @@ impl Session {
                     self.backup_unselected_classes.clear();
                 } else {
                     self.backup_unselected_classes =
-                        crate::driver_backup::group_classes(&self.host_drivers)
+                        crate::driver_backup::backup_groups(&self.host_drivers)
                             .into_iter()
-                            .map(|g| g.class_name)
+                            .map(|g| g.key)
                             .collect();
                 }
                 Vec::new()
@@ -1732,22 +1732,22 @@ impl Session {
                 if self.driver_backup_running || self.host_drivers_loading {
                     return Vec::new();
                 }
-                let class_names: Vec<String> = crate::driver_backup::group_classes(&self.host_drivers)
+                let group_keys: Vec<String> = crate::driver_backup::backup_groups(&self.host_drivers)
                     .into_iter()
-                    .filter(|g| !self.backup_unselected_classes.contains(&g.class_name))
-                    .map(|g| g.class_name)
+                    .filter(|g| !self.backup_unselected_classes.contains(&g.key))
+                    .map(|g| g.key)
                     .collect();
-                if class_names.is_empty() {
-                    self.raise(ToastKind::General, "请先勾选要导出的驱动类别".to_string(), true, None);
+                if group_keys.is_empty() {
+                    self.raise(ToastKind::General, "请先勾选要备份的驱动分组".to_string(), true, None);
                     return Vec::new();
                 }
                 self.driver_backup_running = true;
                 self.driver_backup_percent = 0.02;
-                self.driver_backup_stage = "正在准备导出驱动…".to_string();
+                self.driver_backup_stage = "正在准备备份驱动…".to_string();
                 let dest_dir = self.store.directory().join("drivers").join("builtin");
                 vec![Effect::ExportHostDrivers {
-                    class_names,
-                    include_system: self.custom.backup_include_system,
+                    group_keys,
+                    drivers: self.host_drivers.clone(),
                     dest_dir,
                 }]
             }

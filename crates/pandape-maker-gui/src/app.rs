@@ -511,7 +511,7 @@ impl PanDaPeApp {
                         }
                     });
                 }
-                Effect::ExportHostDrivers { class_names, include_system, dest_dir } => {
+                Effect::ExportHostDrivers { group_keys, drivers, dest_dir } => {
                     let tx = self.tx.clone();
                     let waker = waker.clone();
                     thread::spawn(move || {
@@ -522,8 +522,8 @@ impl PanDaPeApp {
                             waker_p.wake();
                         };
                         let result = pandape_maker_core::driver_backup::export_to_7z(
-                            &class_names,
-                            include_system,
+                            &drivers,
+                            &group_keys,
                             &dest_dir,
                             &mut report,
                         );

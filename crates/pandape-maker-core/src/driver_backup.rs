@@ -1,12 +1,13 @@
-//! 本机驱动读取、按类别分组导出备份为 7z，以及外部驱动包导入内置目录。
+//! 本机驱动读取、常用硬件驱动分组备份为 7z，以及外部驱动包导入内置目录。
 //!
-//! 参考 Dism++ 驱动管理：
+//! 参考 Dism++ 驱动管理，但只整理装机常用类别（其余类别一律不列）：
 //! - `list_system_drivers` 调 `DriverIndexer list` 读取当前系统驱动（只读）；
-//! - `export_to_7z` 按选中的 `Class Name` 调 `DriverIndexer export` 导出一次到临时目录，
-//!   再用独立 `7za.exe` 把每个类别目录压成 `<类别>.7z` 放进内置驱动目录（不覆盖已有同名文件）；
+//! - `backup_groups` / `driver_bucket` 只保留有线网卡、无线网卡、磁盘控制器、蓝牙、音频、触摸板
+//!   （网卡按 INF 区分有线/无线并剔除 VMware/VirtualBox 等虚拟网卡）；
+//! - `export_to_7z` 直接把选中分组的 DriverStore 驱动包目录复制到暂存区，
+//!   再用 `7za.exe` 压成 `<分组>.7z` 放进内置驱动目录（不覆盖已有同名文件）；
 //! - `copy_driver_sources` 把用户自己提供的压缩包或驱动文件夹拷进 `data\drivers\builtin`。
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,21 +20,33 @@ use crate::process::{self, CommandSpec};
 pub struct HostDriver {
     /// DriverStore 中的 INF 完整路径（唯一标识一个驱动包）。
     pub inf_path: String,
-    /// 发布后的 INF 名（第三方为 `oemX.inf`），`export -i` 用。
+    /// 发布后的 INF 名（第三方为 `oemX.inf`）。
     pub oem_name: String,
-    /// 英文类别名（如 `Display`、`System`、`MEDIA`），`export -c` 用。
+    /// 英文类别名（如 `Net`、`MEDIA`、`SCSIAdapter`）。
     pub class_name: String,
-    /// 本地化类别描述（如 `显示适配器`、`系统设备`），界面展示用。
+    /// 类别 GUID（小写花括号形式，如 `{4d36e972-...}`）。
+    pub class_guid: String,
+    /// 本地化类别描述（如 `网络适配器`、`系统设备`）。
     pub class_desc: String,
     pub provider: String,
     pub size_bytes: u64,
     pub inbox: bool,
 }
 
+/// 固定展示顺序的常用驱动分组定义：`(key, 显示名/压缩包名)`。
+pub const BACKUP_BUCKETS: [(&str, &str); 6] = [
+    ("nic_wired", "有线网卡"),
+    ("nic_wireless", "无线网卡"),
+    ("storage", "磁盘控制器"),
+    ("bluetooth", "蓝牙"),
+    ("audio", "音频"),
+    ("touchpad", "触摸板"),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DriverClassGroup {
-    pub class_name: String,
-    pub class_desc: String,
+pub struct DriverBackupGroup {
+    pub key: String,
+    pub label: String,
     pub count: usize,
     pub bytes: u64,
 }
@@ -55,6 +68,7 @@ pub fn parse_driver_list(output: &str) -> Vec<HostDriver> {
         let mut inf_path = None;
         let mut oem_name = String::new();
         let mut class_name = String::new();
+        let mut class_guid = String::new();
         let mut class_desc = String::new();
         let mut provider = String::new();
         let mut size_bytes = 0u64;
@@ -66,6 +80,7 @@ pub fn parse_driver_list(output: &str) -> Vec<HostDriver> {
                 "Inf Path" => inf_path = Some(value.to_string()),
                 "OEM Name" => oem_name = value.to_string(),
                 "Class Name" => class_name = value.to_string(),
+                "Class GUID" => class_guid = value.to_ascii_lowercase(),
                 "Class Desc" => class_desc = value.to_string(),
                 "Provider" => provider = value.to_string(),
                 "Size" => size_bytes = value.parse().unwrap_or(0),
@@ -83,6 +98,7 @@ pub fn parse_driver_list(output: &str) -> Vec<HostDriver> {
                 inf_path: path,
                 oem_name,
                 class_name,
+                class_guid,
                 class_desc: display_class,
                 provider,
                 size_bytes,
@@ -93,20 +109,135 @@ pub fn parse_driver_list(output: &str) -> Vec<HostDriver> {
     out
 }
 
-/// 按英文 `class_name` 聚合类别（`-c` 过滤要用英文类名），按中文显示名排序。
-pub fn group_classes(drivers: &[HostDriver]) -> Vec<DriverClassGroup> {
-    let mut map: BTreeMap<String, (String, usize, u64)> = BTreeMap::new();
-    for d in drivers {
-        let entry = map.entry(d.class_name.clone()).or_insert_with(|| (d.class_desc.clone(), 0, 0));
-        entry.1 += 1;
-        entry.2 += d.size_bytes;
+const GUID_NET: &str = "{4d36e972-e325-11ce-bfc1-08002be10318}";
+const GUID_SCSI: &str = "{4d36e97b-e325-11ce-bfc1-08002be10318}";
+const GUID_HDC: &str = "{4d36e96a-e325-11ce-bfc1-08002be10318}";
+const GUID_BLUETOOTH: &str = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
+const GUID_MEDIA: &str = "{4d36e96c-e325-11ce-bfc1-08002be10318}";
+const GUID_APO: &str = "{5989fce8-9cd0-467d-8a6a-5419e31529d4}";
+const GUID_MOUSE: &str = "{4d36e96f-e325-11ce-bfc1-08002be10318}";
+const GUID_HIDCLASS: &str = "{745a17a0-74d3-11d0-b6fe-00a0c90f57da}";
+
+/// 非物理/虚拟网卡特征（避免把 VMware VMnet、VirtualBox Host-Only、TAP、回环网卡打进 PE）。
+const VIRTUAL_NIC_MARKERS: [&str; 8] = [
+    "vmware",
+    "vmnetadapter",
+    "virtualbox",
+    "vboxnet",
+    "tap-windows",
+    "tap adapter",
+    "root\\net\\",
+    "netvsc",
+];
+
+const WIRELESS_NIC_MARKERS: [&str; 7] = [
+    "wireless",
+    "wi-fi",
+    "wifi",
+    "wlan",
+    "802.11",
+    "无线网卡",
+    "无线局域网",
+];
+
+const TOUCHPAD_MARKERS: [&str; 5] = ["touchpad", "touch pad", "touch-pad", "触摸板", "elantp"];
+
+fn class_is(cn: &str, cg: &str, name: &str, guid: &str) -> bool {
+    cn == name || (!cg.is_empty() && cg == guid)
+}
+
+/// 纯文本分类（便于单测）：返回 `BACKUP_BUCKETS` 中的 key，不属于常用类别则 `None`。
+pub fn classify_driver_parts(
+    class_name: &str,
+    class_guid: &str,
+    inf_path: &str,
+    inf_text: &str,
+) -> Option<&'static str> {
+    let cn = class_name.to_ascii_lowercase();
+    let cg = class_guid.to_ascii_lowercase();
+    let t = inf_text.to_ascii_lowercase();
+
+    if class_is(&cn, &cg, "net", GUID_NET) {
+        let inf_name = Path::new(inf_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if VIRTUAL_NIC_MARKERS.iter().any(|m| t.contains(m)) || inf_name.contains("wwan") || inf_name.contains("mbb") {
+            return None;
+        }
+        return Some(if WIRELESS_NIC_MARKERS.iter().any(|m| t.contains(m)) {
+            "nic_wireless"
+        } else {
+            "nic_wired"
+        });
     }
-    let mut groups: Vec<DriverClassGroup> = map
-        .into_iter()
-        .map(|(class_name, (class_desc, count, bytes))| DriverClassGroup { class_name, class_desc, count, bytes })
-        .collect();
-    groups.sort_by(|a, b| a.class_desc.cmp(&b.class_desc).then_with(|| a.class_name.cmp(&b.class_name)));
-    groups
+    if class_is(&cn, &cg, "scsiadapter", GUID_SCSI) || class_is(&cn, &cg, "hdc", GUID_HDC) {
+        return Some("storage");
+    }
+    if class_is(&cn, &cg, "bluetooth", GUID_BLUETOOTH) {
+        return Some("bluetooth");
+    }
+    if class_is(&cn, &cg, "media", GUID_MEDIA) || class_is(&cn, &cg, "audioprocessingobject", GUID_APO) {
+        return Some("audio");
+    }
+    if class_is(&cn, &cg, "mouse", GUID_MOUSE) || class_is(&cn, &cg, "hidclass", GUID_HIDCLASS) {
+        if TOUCHPAD_MARKERS.iter().any(|m| t.contains(m)) {
+            return Some("touchpad");
+        }
+    }
+    None
+}
+
+/// 读取 INF 文本（兼容 UTF-16LE 带/不带 BOM、UTF-8）；失败返回空串。
+fn read_inf_text(inf_path: &str) -> String {
+    let Ok(bytes) = fs::read(inf_path) else { return String::new() };
+    let decode_u16 = |be: bool, skip: usize| -> String {
+        let u16s: Vec<u16> = bytes[skip..]
+            .chunks_exact(2)
+            .map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    };
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        return decode_u16(false, 2);
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        return decode_u16(true, 2);
+    }
+    if bytes.len() > 64 && bytes.iter().take(200).filter(|&&b| b == 0).count() > 50 {
+        return decode_u16(false, 0);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// 单个驱动的归属分组（仅网卡/指针类按需读取 INF 文本判断，其他类不读盘）。
+pub fn driver_bucket(d: &HostDriver) -> Option<&'static str> {
+    let cn = d.class_name.to_ascii_lowercase();
+    let needs_inf = matches!(cn.as_str(), "net" | "mouse" | "hidclass");
+    let inf_text = if needs_inf { read_inf_text(&d.inf_path) } else { String::new() };
+    classify_driver_parts(&d.class_name, &d.class_guid, &d.inf_path, &inf_text)
+}
+
+/// 汇总常用驱动分组：按 `BACKUP_BUCKETS` 固定顺序返回非空分组，其余类别不返回。
+pub fn backup_groups(drivers: &[HostDriver]) -> Vec<DriverBackupGroup> {
+    let mut out = Vec::new();
+    for (key, label) in BACKUP_BUCKETS {
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for d in drivers.iter().filter(|d| driver_bucket(d) == Some(key)) {
+            count += 1;
+            bytes += d.size_bytes;
+        }
+        if count > 0 {
+            out.push(DriverBackupGroup {
+                key: key.to_string(),
+                label: label.to_string(),
+                count,
+                bytes,
+            });
+        }
+    }
+    out
 }
 
 fn system_root() -> PathBuf {
@@ -160,89 +291,86 @@ fn unique_7z_path(dir: &Path, base_name: &str) -> PathBuf {
     dir.join(format!("{stem}-{}.7z", std::process::id()))
 }
 
-/// 按选中 `class_names` 导出并逐类别压成 `.7z` 写入 `dest_dir`（不覆盖已有同名文件）。返回生成的包数。
+/// 把选中分组的驱动包目录（直接取自 DriverStore 包目录，与 `DriverIndexer export` 内容一致）
+/// 按分组各压成一个 `<分组>.7z` 写入 `dest_dir`（不覆盖已有同名文件）。返回生成的包数。
 pub fn export_to_7z(
-    class_names: &[String],
-    include_system: bool,
+    drivers: &[HostDriver],
+    group_keys: &[String],
     dest_dir: &Path,
     report: Reporter<'_>,
 ) -> Result<usize, String> {
-    if class_names.is_empty() {
-        return Err("没有勾选要导出的驱动类别".to_string());
+    if group_keys.is_empty() {
+        return Err("没有勾选要导出的驱动分组".to_string());
     }
-    let indexer = custom::find_helper("DriverIndexer.exe")
-        .ok_or_else(|| "找不到 DriverIndexer.exe".to_string())?;
     let sevenza = custom::find_helper("7za.exe")
         .ok_or_else(|| "找不到 7za.exe（应在 Bin\\Tools）".to_string())?;
     fs::create_dir_all(dest_dir).map_err(|e| format!("无法创建内置驱动目录：{e}"))?;
+
+    // 按固定分组顺序整理本轮实际要打包的 (label, drivers)
+    let mut jobs: Vec<(&str, Vec<&HostDriver>)> = Vec::new();
+    for (key, label) in BACKUP_BUCKETS {
+        if !group_keys.iter().any(|k| k == key) {
+            continue;
+        }
+        let members: Vec<&HostDriver> = drivers.iter().filter(|d| driver_bucket(d) == Some(key)).collect();
+        if !members.is_empty() {
+            jobs.push((label, members));
+        }
+    }
+    if jobs.is_empty() {
+        return Err("选中的分组在本机未找到对应驱动".to_string());
+    }
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("pandape-drv-export-{}-{stamp}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("pandape-drv-backup-{}-{stamp}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).map_err(|e| format!("无法创建导出临时目录：{e}"))?;
+    fs::create_dir_all(&tmp).map_err(|e| format!("无法创建备份临时目录：{e}"))?;
     let _guard = TempDirGuard(tmp.clone());
 
-    let export_root = tmp.join("export");
-    let mut spec = CommandSpec::new(&indexer)
-        .arg("export")
-        .arg(system_root())
-        .arg(&export_root);
-    if include_system {
-        spec = spec.arg("-s");
-    }
-    for c in class_names {
-        spec = spec.arg("-c").arg(c);
-    }
-    custom::run_checked_span(
-        &spec,
-        "PD-6005",
-        "导出驱动",
-        "正在导出选中类别的驱动文件",
-        0.04,
-        0.45,
-        60.0,
-        report,
-    )
-    .map_err(fail_detail)?;
-
-    let mut cat_dirs: Vec<PathBuf> = fs::read_dir(&export_root)
-        .map_err(|e| format!("读取导出目录失败：{e}"))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    cat_dirs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    if cat_dirs.is_empty() {
-        return Err("未导出到任何驱动文件（选中类别可能不存在）".to_string());
-    }
-
-    let total = cat_dirs.len() as f32;
+    let total = jobs.len() as f32;
     let mut written = 0usize;
-    for (i, cat_dir) in cat_dirs.iter().enumerate() {
-        let folder_name = cat_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().replace(['/', '\\', ':'], "_"))
-            .unwrap_or_else(|| format!("drivers-{i}"));
-        let target = unique_7z_path(dest_dir, &format!("{folder_name}.7z"));
-        let caption = format!("打包 {}（{}/{}）", folder_name, i + 1, cat_dirs.len());
-        let start = 0.45 + 0.53 * (i as f32 / total);
-        let end = 0.45 + 0.53 * ((i + 1) as f32 / total);
+    for (i, (label, members)) in jobs.iter().enumerate() {
+        let span_start = 0.03 + 0.95 * (i as f32 / total);
+        let zip_start = 0.03 + 0.95 * ((i as f32 + 0.35) / total);
+        let span_end = 0.03 + 0.95 * ((i + 1) as f32 / total);
+
+        let stage = tmp.join(format!("stage-{i}"));
+        fs::create_dir_all(&stage).map_err(|e| format!("创建暂存目录失败：{e}"))?;
+        report(Progress::new(format!("整理 {label} 驱动文件"), span_start));
+        for d in members.iter() {
+            let src = Path::new(&d.inf_path).parent().unwrap_or(Path::new(&d.inf_path)).to_path_buf();
+            if !src.is_dir() {
+                return Err(format!("驱动目录不存在：{}", src.display()));
+            }
+            let folder = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.oem_name.clone());
+            let mut dst = stage.join(&folder);
+            let mut suffix = 2u32;
+            while dst.exists() {
+                dst = stage.join(format!("{folder}-{suffix}"));
+                suffix += 1;
+            }
+            custom::copy_dir_recursive(&src, &dst)
+                .map_err(|e| format!("复制驱动 {} 失败：{e}", folder))?;
+        }
+
+        let target = unique_7z_path(dest_dir, &format!("{label}.7z"));
+        let caption = format!("打包 {}（{}/{}）", label, i + 1, jobs.len());
         let spec7z = CommandSpec::new(&sevenza)
             .arg("a")
             .arg("-t7z")
             .arg("-mx5")
             .arg(&target)
-            .arg(cat_dir.join("*"));
-        if let Err(err) = custom::run_checked_span(&spec7z, "PD-6005", "压缩驱动包", &caption, start, end, 30.0, report) {
+            .arg(stage.join("*"));
+        if let Err(err) = custom::run_checked_span(&spec7z, "PD-6005", "压缩驱动包", &caption, zip_start, span_end, 60.0, report) {
             let _ = fs::remove_file(&target);
             return Err(fail_detail(err));
         }
         written += 1;
     }
-    report(Progress::new("驱动导出完成", 1.0));
+    report(Progress::new("驱动备份完成", 1.0));
     Ok(written)
 }
 
@@ -283,19 +411,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_real_key_value_blocks_and_groups_by_class_name() {
-        let sample = "Driver Info:\nInf Path: C:\\Windows\\System32\\DriverStore\\FileRepository\\a\\a.inf\nOEM Name: oem0.inf\nClass Name: System\nClass Desc: 系统设备\nProvider: AMD\nSize: 24576\nInbox: false\n\nDriver Info:\nInf Path: C:\\Windows\\System32\\DriverStore\\FileRepository\\b\\b.inf\nOEM Name: oem10.inf\nClass Name: Camera\nClass Desc: 照相机\nProvider: Realtek\nSize: 45244416\nInbox: false\n\nDriver Info:\nInf Path: C:\\Windows\\System32\\DriverStore\\FileRepository\\c\\c.inf\nOEM Name: oem12.inf\nClass Name: System\nClass Desc: 系统设备\nProvider: AMD\nSize: 512000\nInbox: false\n";
+    fn parses_real_key_value_blocks_including_class_guid() {
+        let sample = "Driver Info:\nInf Path: C:\\Windows\\System32\\DriverStore\\FileRepository\\a\\a.inf\nOEM Name: oem0.inf\nClass Name: Net\nClass Desc: 网络适配器\nClass GUID: {4D36E972-E325-11CE-BFC1-08002BE10318}\nProvider: Realtek\nSize: 24576\nInbox: false\n";
         let list = parse_driver_list(sample);
-        assert_eq!(list.len(), 3);
-        assert_eq!(list[0].class_desc, "系统设备");
-        assert_eq!(list[1].size_bytes, 45244416);
-        let groups = group_classes(&list);
-        assert_eq!(groups.len(), 2);
-        let sys = groups.iter().find(|g| g.class_name == "System").unwrap();
-        assert_eq!(sys.class_desc, "系统设备");
-        assert_eq!(sys.count, 2);
-        assert_eq!(sys.bytes, 24576 + 512000);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].class_guid, "{4d36e972-e325-11ce-bfc1-08002be10318}");
         assert_eq!(size_text(45244416), "43 MB");
+    }
+
+    #[test]
+    fn classifies_only_curated_buckets_and_splits_nic_wired_wireless() {
+        // 有线网卡
+        assert_eq!(classify_driver_parts("Net", GUID_NET, "C:\\e.inf", "Realtek PCIe GbE Family Controller"), Some("nic_wired"));
+        // 无线网卡
+        assert_eq!(classify_driver_parts("Net", "", "C:\\w.inf", "Realtek 8852BE Wireless LAN 802.11ax"), Some("nic_wireless"));
+        // VMware / VirtualBox / TAP 等虚拟网卡剔除
+        assert_eq!(classify_driver_parts("Net", GUID_NET, "C:\\netadapter.inf", "VMware Virtual Ethernet Adapter *VMnetAdapter0"), None);
+        assert_eq!(classify_driver_parts("Net", "", "C:\\vbox.inf", "VirtualBox Host-Only Ethernet Adapter"), None);
+        // 存储 / 蓝牙 / 音频
+        assert_eq!(classify_driver_parts("SCSIAdapter", "", "C:\\s.inf", ""), Some("storage"));
+        assert_eq!(classify_driver_parts("HDC", "", "C:\\h.inf", ""), Some("storage"));
+        assert_eq!(classify_driver_parts("Bluetooth", "", "C:\\b.inf", ""), Some("bluetooth"));
+        assert_eq!(classify_driver_parts("MEDIA", "", "C:\\a.inf", ""), Some("audio"));
+        assert_eq!(classify_driver_parts("AudioProcessingObject", "", "C:\\apo.inf", ""), Some("audio"));
+        // 触摸板 vs 普通鼠标
+        assert_eq!(classify_driver_parts("HIDClass", "", "C:\\t.inf", "HID-compliant touch pad"), Some("touchpad"));
+        assert_eq!(classify_driver_parts("Mouse", "", "C:\\m.inf", "USB Optical Mouse"), None);
+        // 显卡、打印机等其它类别一律不备份
+        assert_eq!(classify_driver_parts("Display", "", "C:\\d.inf", "GPU"), None);
+        assert_eq!(classify_driver_parts("System", "", "C:\\sys.inf", ""), None);
+        assert_eq!(classify_driver_parts("Camera", "", "C:\\cam.inf", ""), None);
+    }
+
+    #[test]
+    fn backup_groups_reads_utf16_inf_and_orders_by_fixed_buckets() {
+        let dir = std::env::temp_dir().join(format!("pandape-bucket-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let write_u16 = |name: &str, text: &str| {
+            let p = dir.join(name);
+            let mut bytes = vec![0xFF, 0xFE];
+            for u in text.encode_utf16() {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            fs::write(&p, bytes).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let wifi = write_u16("wifi.inf", "; Realtek RTL8852 Wireless LAN");
+        let bt = write_u16("bt.inf", "Bluetooth adapter");
+        let mk = |inf: &str, cls: &str| HostDriver {
+            inf_path: inf.to_string(),
+            oem_name: "oem1.inf".into(),
+            class_name: cls.into(),
+            class_guid: String::new(),
+            class_desc: cls.into(),
+            provider: String::new(),
+            size_bytes: 1024,
+            inbox: false,
+        };
+        let drivers = vec![mk(&bt, "Bluetooth"), mk(&wifi, "Net"), mk("C:\\nonexistent\\d.inf", "Display")];
+        let groups = backup_groups(&drivers);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].key, "nic_wireless");
+        assert_eq!(groups[0].label, "无线网卡");
+        assert_eq!(groups[1].key, "bluetooth");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

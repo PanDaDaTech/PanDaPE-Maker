@@ -1675,7 +1675,7 @@ fn custom_registry(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<
 }
 
 fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
-    use pandape_maker_core::driver_backup::{group_classes, size_text};
+    use pandape_maker_core::driver_backup::{backup_groups, size_text};
 
     let c = &app.session.custom;
     let s = &app.session;
@@ -1785,25 +1785,11 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
             return;
         }
 
-        let groups = group_classes(&s.host_drivers);
-        if groups.is_empty() {
-            let desc = s
-                .host_drivers_error
-                .as_deref()
-                .unwrap_or("列出当前系统驱动供按类别勾选导出（只读，不修改系统）");
-            kit::setting_row(ui, Some(Glyph::Drive), "本机驱动列表", desc, skin, |ui| {
-                if kit::action(ui, "读取驱动列表", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-                    out.push(Action::Core(Core::LoadHostDrivers));
-                }
-            });
-            return;
-        }
-
         kit::toggle_row(
             ui,
             Some(Glyph::Drive),
             "显示内置驱动",
-            "同时列出 Windows 自带驱动并重新读取列表",
+            "同时包含 Windows 自带驱动并重新读取列表",
             c.backup_include_system,
             skin,
             out,
@@ -1811,9 +1797,27 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
         );
         kit::divider(ui, skin);
 
+        let groups = backup_groups(&s.host_drivers);
+        if groups.is_empty() {
+            let loaded = s.host_drivers_error.is_none() && !s.host_drivers.is_empty();
+            let desc = if let Some(err) = s.host_drivers_error.as_deref() {
+                err.to_string()
+            } else if loaded {
+                "本机未找到这几类第三方驱动（可开启上方「显示内置驱动」查看系统自带驱动）".to_string()
+            } else {
+                "仅整理网卡（有线/无线分开）、磁盘控制器、蓝牙、音频、触摸板驱动，其余不备份".to_string()
+            };
+            kit::setting_row(ui, Some(Glyph::Drive), "本机驱动列表", &desc, skin, |ui| {
+                if kit::action(ui, if loaded { "重新读取" } else { "读取驱动列表" }, None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                    out.push(Action::Core(Core::LoadHostDrivers));
+                }
+            });
+            return;
+        }
+
         let mut selected_groups = 0usize;
         for (i, g) in groups.iter().enumerate() {
-            let on = !s.backup_unselected_classes.contains(&g.class_name);
+            let on = !s.backup_unselected_classes.contains(&g.key);
             if on {
                 selected_groups += 1;
             }
@@ -1821,15 +1825,15 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
                 kit::divider(ui, skin);
             }
             let desc = format!("{} 个驱动 · {}", g.count, size_text(g.bytes));
-            kit::toggle_row(ui, Some(Glyph::Drive), &g.class_desc, &desc, on, skin, out, move |_| {
-                Action::Core(Core::ToggleDriverBackupClass(g.class_name.clone()))
+            kit::toggle_row(ui, Some(Glyph::Drive), &g.label, &desc, on, skin, out, move |_| {
+                Action::Core(Core::ToggleDriverBackupClass(g.key.clone()))
             });
         }
 
         kit::divider(ui, skin);
         let all_selected = selected_groups == groups.len();
         ui.container(Style::row().w_fill().items_center().gap(10)).children(|ui| {
-            ui.text(format!("已选 {selected_groups} / {} 类 · 导出 7z 到内置目录", groups.len()))
+            ui.text(format!("已选 {selected_groups} / {} 项 · 备份 7z 到内置目录", groups.len()))
                 .text_size(12)
                 .text_color(skin.t60())
                 .w_fill()
@@ -1840,7 +1844,7 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
             if kit::action(ui, "重新读取", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
                 out.push(Action::Core(Core::LoadHostDrivers));
             }
-            if kit::action(ui, "导出驱动", Some(Glyph::Export), BtnKind::Primary, BtnWidth::Shrink, selected_groups > 0, skin) {
+            if kit::action(ui, "备份驱动", Some(Glyph::Export), BtnKind::Primary, BtnWidth::Shrink, selected_groups > 0, skin) {
                 out.push(Action::Core(Core::ExportHostDrivers));
             }
         });
