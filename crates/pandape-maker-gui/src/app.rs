@@ -375,7 +375,7 @@ impl PanDaPeApp {
             notice_deadline: None,
             island_yield: Spring::new(0.0, ISLAND_YIELD_OMEGA, 0.003),
             last_win_w: std::cell::Cell::new(metrics::WINDOW_W),
-            scroll_reset: std::cell::Cell::new(false),
+            scroll_reset: std::cell::Cell::new(true),
             device_tab_rect: std::cell::Cell::new(None),
             usb_tab_rect: std::cell::Cell::new(None),
             about_tab_rect: std::cell::Cell::new(None),

@@ -1624,17 +1624,19 @@ fn custom_appearance(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Ve
 }
 
 fn custom_registry(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<Action>) {
-    ui.container(Style::row().w_fill().items_center().gap(10)).children(|ui| {
-        if kit::action(ui, "打开 reg 目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::RevealPath(app.session.store.directory().join("reg")));
-        }
-        if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::Core(Core::RefreshCustomFiles));
-        }
-        ui.spacer();
-        if kit::action(ui, "恢复内置默认", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::Core(Core::RestoreDefaultReg));
-        }
+    kit::card(ui, skin).children(|ui| {
+        ui.row().w_fill().items_center().gap(10).children(|ui| {
+            if kit::action(ui, "打开 reg 目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::RevealPath(app.session.store.directory().join("reg")));
+            }
+            if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::Core(Core::RefreshCustomFiles));
+            }
+            ui.spacer();
+            if kit::action(ui, "恢复内置默认", None, BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::Core(Core::RestoreDefaultReg));
+            }
+        });
     });
 
     kit::section(ui, "注册表文件", skin);
@@ -1679,20 +1681,22 @@ fn custom_drivers(ui: &mut Ui<'_>, app: &PanDaPeApp, skin: Skin, out: &mut Vec<A
     let s = &app.session;
     let prefs = &app.session.prefs;
 
-    ui.container(Style::row().w_fill().items_center().gap(10)).children(|ui| {
-        if kit::action(ui, "添加驱动包", Some(Glyph::FolderUp), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::AddDriverPacks);
-        }
-        if kit::action(ui, "内置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::RevealPath(s.store.directory().join("drivers").join("builtin")));
-        }
-        if kit::action(ui, "外置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::RevealPath(s.store.directory().join("drivers").join("external")));
-        }
-        ui.spacer();
-        if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
-            out.push(Action::Core(Core::RefreshCustomFiles));
-        }
+    kit::card(ui, skin).children(|ui| {
+        ui.row().w_fill().items_center().gap(10).children(|ui| {
+            if kit::action(ui, "添加驱动包", Some(Glyph::FolderUp), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::AddDriverPacks);
+            }
+            if kit::action(ui, "内置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::RevealPath(s.store.directory().join("drivers").join("builtin")));
+            }
+            if kit::action(ui, "外置目录", Some(Glyph::FolderOpen), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::RevealPath(s.store.directory().join("drivers").join("external")));
+            }
+            ui.spacer();
+            if kit::action(ui, "刷新列表", Some(Glyph::Retry), BtnKind::Regular, BtnWidth::Shrink, true, skin) {
+                out.push(Action::Core(Core::RefreshCustomFiles));
+            }
+        });
     });
 
     kit::section(ui, "内置驱动包", skin);
