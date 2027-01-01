@@ -38,7 +38,7 @@ pub struct Custom {
     pub taskbar_centered: bool,
     /// 锁定任务栏（`TaskbarSizeMove`）。
     pub taskbar_locked: bool,
-    /// 拷入 PS7 目录并导入内嵌关联注册表（`ps_dir` 留空时用 `Bin\Components\PowerShell`）。
+    /// 开关开启即导入内嵌 PS7 关联注册表；`ps_dir` 非空时额外拷入源目录。
     pub ps: bool,
     pub ps_dir: String,
     /// 拷入 HRime 输入法目录。
@@ -230,7 +230,7 @@ impl Custom {
                 "taskbarCentered" => "任务栏图标居中：true / false",
                 "taskbarLocked" => "锁定任务栏：true / false",
                 "ps" => "集成 PowerShell 7：true / false",
-                "psDir" => "PowerShell 7 源目录路径",
+                "psDir" => "PS7 源目录路径（留空只注入关联注册表）",
                 "ime" => "集成输入法：true / false",
                 "imeDir" => "输入法源目录路径",
                 "keyboard" => "集成屏幕键盘：true / false",
@@ -742,21 +742,11 @@ pub fn blocker(write: &Write, custom: &Custom) -> Option<Failure> {
     None
 }
 
-/// PS7 source directory: explicit `ps_dir` override, else bundled `Bin\Components\PowerShell`.
-pub fn ps_source_dir(ps_dir: &str) -> PathBuf {
-    let trimmed = ps_dir.trim();
-    if trimmed.is_empty() {
-        crate::paths::ps7_payload_dir()
-    } else {
-        PathBuf::from(trimmed)
-    }
-}
-
 fn selected_component_dirs(custom: &Custom) -> Vec<(String, PathBuf, PathBuf)> {
     let groups = [
         (
             custom.ps,
-            ps_source_dir(&custom.ps_dir),
+            PathBuf::from(custom.ps_dir.trim()),
             r"Program Files\PowerShell",
             "PowerShell 7",
         ),
@@ -783,7 +773,7 @@ fn selected_component_dirs(custom: &Custom) -> Vec<(String, PathBuf, PathBuf)> {
 /// Returns `(enabled, on_disk_exists)` for each component source folder (UI hints).
 pub fn component_source_status(custom: &Custom) -> [(bool, bool); 3] {
     let dirs = [
-        (custom.ps, ps_source_dir(&custom.ps_dir)),
+        (custom.ps, PathBuf::from(custom.ps_dir.trim())),
         (custom.ime, PathBuf::from(custom.ime_dir.trim())),
         (custom.keyboard, PathBuf::from(custom.kbd_dir.trim())),
     ];
@@ -1420,15 +1410,14 @@ mod tests {
 
         let mut c = Custom::default();
         c.ps = true;
-        let dirs = selected_component_dirs(&c);
-        assert_eq!(dirs.len(), 1);
-        assert_eq!(dirs[0].1, crate::paths::ps7_payload_dir());
-        assert_eq!(dirs[0].2, PathBuf::from(r"Program Files\PowerShell"));
-        assert!(!dirs[0].2.ends_with("7"));
+        // PS7 not bundled: empty ps_dir copies no files; bound reg import still runs via custom.ps.
+        assert!(selected_component_dirs(&c).is_empty());
 
         c.ps_dir = r"D:\custom\ps".into();
         let dirs = selected_component_dirs(&c);
+        assert_eq!(dirs.len(), 1);
         assert_eq!(dirs[0].1, PathBuf::from(r"D:\custom\ps"));
+        assert_eq!(dirs[0].2, PathBuf::from(r"Program Files\PowerShell"));
     }
 
     #[test]

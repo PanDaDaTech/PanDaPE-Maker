@@ -254,8 +254,6 @@ jobs:
             "Tools\DriverIndexer.exe",
             "Tools\7za.exe",
             "Tools\Licenses\7-Zip-License.txt",
-            "Components\PowerShell\pwsh.exe",
-            "Components\PowerShell\System.Management.Automation.dll",
             "Tools\Licenses\wimlib-COPYING.LGPL.txt",
             "Tools\Licenses\Sysinternals-Eula.txt",
             "Tools\Licenses\DriverIndexer-GPL-3.0.txt",
